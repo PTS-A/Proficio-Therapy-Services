@@ -85,6 +85,7 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
   const [currentStep, setCurrentStep] = useState<WizardStep>(1);
 
   // STEP 1 FIELDS (Initial Information) - Clean, empty defaults for all users
+  const [field0Entity, setField0Entity] = useState<string>(entities[0]?.id || 'ent-1');
   const [field1Name, setField1Name] = useState<string>('');
   const [field2Contact, setField2Contact] = useState<string>('');
   const [field4Location, setField4Location] = useState<string>('');
@@ -151,6 +152,7 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
     // Only reset state when transitioning strictly from closed to open
     if (!prevIsOpenRef.current && isOpen) {
       setCurrentStep(1);
+      setField0Entity(entities[0]?.id || 'ent-1');
       setField1Name('');
       setField2Contact('');
       setField4Location(locations[0]?.id || '');
@@ -262,6 +264,7 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
       field5_discipline: field5Discipline,
       field3_npi_license: field3NpiLicense,
       field6_caqh_specialty: field6CaqhSpecialty,
+      target_entity_id: field0Entity,
       isUtah,
       utahLicenseNumber,
       documents: documents.map((d) => ({
@@ -529,6 +532,30 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
                   </div>
                   <p className="text-[11px] text-slate-500">
                     Used for payer credentialing communications, committee notifications, and provider roster filing.
+                  </p>
+                </div>
+
+                {/* Field 0: Primary Legal Entity */}
+                <div className="space-y-1.5 md:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                    Primary Legal Entity <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <Building2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <select
+                      value={field0Entity}
+                      onChange={(e) => setField0Entity(e.target.value)}
+                      className="w-full pl-10 pr-4 py-2.5 text-sm bg-white border border-slate-300 rounded-xl focus:ring-2 focus:ring-[#2B4C9D] focus:border-[#2B4C9D] text-slate-800 font-medium"
+                    >
+                      {entities.map((ent) => (
+                        <option key={ent.id} value={ent.id}>
+                          {ent.legalName} ({ent.dba || 'Group'}) — EIN: {ent.ein || 'Tax ID Verified'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Assigns the clinician directly to this corporate entity across Staff Trackers, Dashboard, and Reports.
                   </p>
                 </div>
 

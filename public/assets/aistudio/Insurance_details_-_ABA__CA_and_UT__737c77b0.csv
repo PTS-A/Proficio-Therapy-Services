@@ -1,0 +1,80 @@
+Insurances ,Discipline,State
+Aetna CA,ABA,CA
+Blue Shield of California,ABA,CA
+Magellan,ABA,CA
+Anthem,ABA,CA
+Valley Health Plan,ABA,CA
+Select Health,ABA,CA
+UHC,ABA,CA
+Santa Clara Family Health Plan,ABA,CA
+Tricare,ABA,CA
+Medi-Cal (Pave),ABA,CA
+Anthem Medi-Cal,ABA,CA
+Health Plan of San Mateo,ABA,CA
+Contra Costa Health Plan,ABA,CA
+Alameda Alliance for Health,ABA,CA
+Partnership HealthPlan of California,ABA,CA
+Catalight,ABA,CA
+Carelon,ABA,CA
+Select Health,ABA,UT
+University of Utah,ABA,UT
+Molina Utah,ABA,UT
+UHC,ABA,UT
+Cigna ,ABA,UT
+Aetna UT,ABA,UT
+Tricare,ABA,UT
+Magellan,ABA,UT
+Medicaid UT,ABA,UT
+California,PSTG,CA
+Aetna Preferred Therapy,PSTG,CA
+Cigna,PSTG,CA
+Blue Shield of California,PSTG,CA
+Anthem,PSTG,CA
+Valley Health Plan,PSTG,CA
+Select Health,PSTG,CA
+UHC,PSTG,CA
+Santa Clara Family Health Plan,PSTG,CA
+TriWest,PSTG,CA
+Medi-Cal (Pave),PSTG,CA
+Health Plan of San Mateo,PSTG,CA
+Contra Costa Health Plan,PSTG,CA
+Partnership HealthPlan of California,PSTG,CA
+Sutter Health,PSTG,CA
+Health Plan of San Joaquin,PSTG,CA
+Vivant Health,PSTG,CA
+ASH,PSTG,CA
+Hill Physicians Group,PSTG,CA
+Alameda Alliance,PSTG,CA
+CHCN,PSTG,CA
+UT Medicaid,PSTG,UT
+Molina UT,PSTG,UT
+University of UT,PSTG,UT
+Regence of UT,PSTG,UT
+Aetna (Western Rehab),PSTG,UT
+Cigna,PSTG,UT
+Select Health,PSTG,UT
+UHC,PSTG,UT
+Aetna Preferred Therapy,CPTS,CA
+Cigna/ASH,CPTS,CA
+Blue Shield of California,CPTS,CA
+Anthem,CPTS,CA
+Valley Health Plan,CPTS,CA
+UHC,CPTS,CA
+Santa Clara Family Health Plan,CPTS,CA
+TriWest,CPTS,CA
+Medi-Cal,CPTS,CA
+Health Plan of San Mateo,CPTS,CA
+Contra Costa Health Plan,CPTS,CA
+Partnership HealthPlan of California,CPTS,CA
+Sutter Health,CPTS,CA
+Vivant Health,CPTS,CA
+Hill Physicians Group,CPTS,CA
+Alameda Alliance,CPTS,CA
+CHCN,CPTS,CA
+Aetna UT,CPTS,UT
+Cigna/ASH,CPTS,UT
+Regence of UT,CPTS,UT
+Select Health,CPTS,UT
+Molina UT,CPTS,UT
+UT Medicaid,CPTS,UT
+University of UT,CPTS,UT

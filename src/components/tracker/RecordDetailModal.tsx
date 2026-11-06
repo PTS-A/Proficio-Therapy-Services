@@ -59,6 +59,8 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
     adminVerifyDocument,
     adminVerifyAllDocuments,
     adminCompleteAllChecklist,
+    updatePayer,
+    addToast,
   } = useCredentialing();
 
   const record = records.find((r) => r.id === recordId);
@@ -550,7 +552,24 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                     </div>
                     <div>
                       <span className="text-slate-400">Payer Submission Method</span>
-                      <div className="font-semibold text-slate-800 mt-0.5">{payer?.submissionMethod}</div>
+                      {payer && isAdmin ? (
+                        <select
+                          value={payer.submissionMethod || 'Online Portal'}
+                          onChange={(e) => {
+                            updatePayer(payer.id, { submissionMethod: e.target.value as any });
+                            addToast(`Payer submission method updated to "${e.target.value}" and saved to Supabase.`, 'success');
+                          }}
+                          className="mt-0.5 block w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+                          title="Change submission method for this insurance payer (persists to Supabase)"
+                        >
+                          <option value="Online Portal">Online Portal</option>
+                          <option value="Availity">Availity</option>
+                          <option value="Email">Email</option>
+                          <option value="Mail">Mail</option>
+                        </select>
+                      ) : (
+                        <div className="font-semibold text-slate-800 mt-0.5">{payer?.submissionMethod || 'Online Portal'}</div>
+                      )}
                     </div>
                   </div>
                 </div>

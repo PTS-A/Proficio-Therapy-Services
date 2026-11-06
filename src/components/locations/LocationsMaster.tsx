@@ -60,7 +60,8 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedTypeFilter, setSelectedTypeFilter] = useState<'all' | 'in-home' | 'clinic' | 'school' | 'telehealth'>('all');
+  const [clinicsOnly, setClinicsOnly] = useState(false);
+  const [selectedTypeFilter, setSelectedTypeFilter] = useState<'all' | 'clinic' | 'in-home'>('all');
   const [selectedEntityFilter, setSelectedEntityFilter] = useState<string>('all');
   const [selectedStateFilter, setSelectedStateFilter] = useState<string>('all');
   const [selectedPaveFilter, setSelectedPaveFilter] = useState<string>('all');
@@ -72,11 +73,12 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
   const [deleteConfirmLocation, setDeleteConfirmLocation] = useState<Location | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Form State
+  // Form State with Shared Multiple Entity Affiliations
   const [formData, setFormData] = useState({
     name: '',
     locationType: 'Physical Clinic' as LocationType,
     entityId: entities[0]?.id || 'ent-1',
+    entityIds: entities.map((e) => e.id),
     dba: entities[0]?.dba || '',
     address: '',
     city: '',
@@ -135,6 +137,12 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
         }
       }
 
+      // Clinics Only Filter
+      if (clinicsOnly) {
+        const isClinic = loc.locationType === 'Physical Clinic' || (!loc.locationType && loc.serviceTypes?.includes('In-Clinic'));
+        if (!isClinic) return false;
+      }
+
       // Modality / Type Filter
       if (selectedTypeFilter === 'in-home') {
         const isInHome = loc.locationType === 'In-Home / Mobile' || loc.serviceTypes?.includes('In-Home');
@@ -142,17 +150,12 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
       } else if (selectedTypeFilter === 'clinic') {
         const isClinic = loc.locationType === 'Physical Clinic' || (!loc.locationType && loc.serviceTypes?.includes('In-Clinic'));
         if (!isClinic) return false;
-      } else if (selectedTypeFilter === 'school') {
-        const isSchool = loc.locationType === 'School District' || loc.serviceTypes?.includes('In-School');
-        if (!isSchool) return false;
-      } else if (selectedTypeFilter === 'telehealth') {
-        const isTele = loc.locationType === 'Telehealth Virtual' || loc.serviceTypes?.includes('Telehealth');
-        if (!isTele) return false;
       }
 
-      // Entity Filter
-      if (selectedEntityFilter !== 'all' && loc.entityId !== selectedEntityFilter) {
-        return false;
+      // Entity Filter (Checks shared entityIds OR primary entityId)
+      if (selectedEntityFilter !== 'all') {
+        const matchesEntity = loc.entityId === selectedEntityFilter || (loc.entityIds && loc.entityIds.includes(selectedEntityFilter));
+        if (!matchesEntity) return false;
       }
 
       // State Filter
@@ -167,7 +170,7 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
 
       return true;
     });
-  }, [locations, searchQuery, selectedTypeFilter, selectedEntityFilter, selectedStateFilter, selectedPaveFilter]);
+  }, [locations, searchQuery, clinicsOnly, selectedTypeFilter, selectedEntityFilter, selectedStateFilter, selectedPaveFilter]);
 
   // Open Add Modal with Preset
   const handleOpenAddModal = (presetType: LocationType = 'Physical Clinic') => {
@@ -181,6 +184,7 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
       name: isInHomePreset ? 'New In-Home & Mobile Therapy Territory' : '',
       locationType: presetType,
       entityId: defaultEntity?.id || 'ent-1',
+      entityIds: entities.map((e) => e.id),
       dba: defaultEntity?.dba || '',
       address: isInHomePreset ? 'Regional In-Home & Community Coverage Network' : '',
       city: isInHomePreset ? 'San Jose' : '',
@@ -212,6 +216,7 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
       name: loc.name,
       locationType: loc.locationType || (loc.serviceTypes?.includes('In-Home') && !loc.serviceTypes.includes('In-Clinic') ? 'In-Home / Mobile' : 'Physical Clinic'),
       entityId: loc.entityId,
+      entityIds: loc.entityIds && loc.entityIds.length > 0 ? loc.entityIds : [loc.entityId],
       dba: loc.dba || '',
       address: loc.address || loc.addressLine1 || '',
       city: loc.city,
@@ -301,6 +306,7 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
       zipCode: formData.zip.trim() || '95124',
       phone: formData.phone.trim() || selectedEntity?.phone || '',
       entityId: formData.entityId,
+      entityIds: formData.entityIds.length > 0 ? formData.entityIds : [formData.entityId],
       dba: formData.dba || selectedEntity?.dba || '',
       serviceTypes: formData.serviceTypes,
       payerApplicability: formData.payerApplicability,
@@ -445,40 +451,62 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
 
       {/* Filter and Search Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-        {/* Modality Category Tabs */}
+        {/* Simplified Filter Tabs with Clinics-Only Filter */}
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
           <div className="flex flex-wrap items-center gap-1.5">
-            {[
-              { id: 'all', label: 'All Supported Locations', count: locations.length, icon: Layers },
-              { id: 'in-home', label: 'In-Home & Mobile Coverage', count: stats.inHomeCount, icon: Home, highlight: true },
-              { id: 'clinic', label: 'Physical Clinics', count: stats.clinicCount, icon: Building2 },
-              { id: 'school', label: 'School Districts', count: locations.filter(l => l.serviceTypes?.includes('In-School')).length, icon: School },
-              { id: 'telehealth', label: 'Telehealth Virtual', count: locations.filter(l => l.serviceTypes?.includes('Telehealth')).length, icon: Laptop },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              const isSelected = selectedTypeFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setSelectedTypeFilter(tab.id as any)}
-                  className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                    isSelected
-                      ? tab.highlight 
-                        ? 'bg-emerald-600 text-white shadow-xs' 
-                        : 'bg-[#2B4C9D] text-white shadow-xs'
-                      : tab.highlight
-                      ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200'
-                      : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{tab.label}</span>
-                  <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${isSelected ? 'bg-white/25 text-white' : 'bg-slate-200 text-slate-700'}`}>
-                    {tab.count}
-                  </span>
-                </button>
-              );
-            })}
+            <button
+              onClick={() => {
+                setSelectedTypeFilter('all');
+                setClinicsOnly(false);
+              }}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                selectedTypeFilter === 'all' && !clinicsOnly
+                  ? 'bg-[#2B4C9D] text-white shadow-xs'
+                  : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>All Locations</span>
+              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-200 text-slate-700">
+                {locations.length}
+              </span>
+            </button>
+
+            <button
+              onClick={() => {
+                setSelectedTypeFilter('clinic');
+                setClinicsOnly(true);
+              }}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                clinicsOnly || selectedTypeFilter === 'clinic'
+                  ? 'bg-sky-600 text-white shadow-xs'
+                  : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              <span>Physical Clinics Only</span>
+              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-sky-100 text-sky-800">
+                {stats.clinicCount}
+              </span>
+            </button>
+
+            <button
+              onClick={() => {
+                setSelectedTypeFilter('in-home');
+                setClinicsOnly(false);
+              }}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                selectedTypeFilter === 'in-home' && !clinicsOnly
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200'
+              }`}
+            >
+              <Home className="w-3.5 h-3.5 text-emerald-600" />
+              <span>In-Home & Mobile</span>
+              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-200 text-emerald-800">
+                {stats.inHomeCount}
+              </span>
+            </button>
           </div>
 
           {/* View Toggle */}
@@ -950,27 +978,101 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-800">Associated Legal Entity *</label>
-                  <select
-                    value={formData.entityId}
-                    onChange={(e) => {
-                      const ent = entities.find(en => en.id === e.target.value);
-                      setFormData({ 
-                        ...formData, 
-                        entityId: e.target.value,
-                        dba: ent?.dba || formData.dba 
-                      });
-                    }}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-[#2B4C9D] focus:bg-white text-xs"
-                  >
-                    {entities.map(e => (
-                      <option key={e.id} value={e.id}>{e.legalName} ({e.dba})</option>
-                    ))}
-                  </select>
+                {/* Shared Clinic Locations: Multi-Entity Affiliations */}
+                <div className="space-y-2 sm:col-span-2 p-3 bg-slate-50 rounded-xl border border-slate-200">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <label className="font-bold text-slate-800 block text-xs">
+                        Shared Clinic Location: Affiliated Legal Entities *
+                      </label>
+                      <p className="text-[10px] text-slate-500">
+                        Physical sites can be shared across multiple entities without creating duplicate location records.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const allIds = entities.map((e) => e.id);
+                        setFormData({
+                          ...formData,
+                          entityIds: allIds,
+                          entityId: formData.entityId || allIds[0] || 'ent-1',
+                        });
+                      }}
+                      className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[10px] font-bold cursor-pointer transition-colors"
+                    >
+                      Select All 3 Entities
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                    {entities.map((ent) => {
+                      const isChecked = formData.entityIds.includes(ent.id);
+                      return (
+                        <button
+                          key={ent.id}
+                          type="button"
+                          onClick={() => {
+                            const newIds = isChecked
+                              ? formData.entityIds.filter((id) => id !== ent.id)
+                              : [...formData.entityIds, ent.id];
+                            
+                            // Prevent empty selection
+                            const finalIds = newIds.length > 0 ? newIds : [ent.id];
+                            const newPrimary = finalIds.includes(formData.entityId) ? formData.entityId : finalIds[0];
+                            setFormData({
+                              ...formData,
+                              entityIds: finalIds,
+                              entityId: newPrimary,
+                              dba: entities.find((e) => e.id === newPrimary)?.dba || formData.dba,
+                            });
+                          }}
+                          className={`flex items-center space-x-2 p-2 rounded-lg border text-left transition-all cursor-pointer ${
+                            isChecked
+                              ? 'bg-blue-50 border-blue-400 text-blue-900 font-bold'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                            isChecked ? 'bg-blue-600 border-blue-600 text-white' : 'border-slate-300'
+                          }`}>
+                            {isChecked && <Check className="w-3 h-3" />}
+                          </div>
+                          <div className="truncate text-xs">
+                            <div className="truncate font-semibold">{ent.legalName}</div>
+                            <div className="text-[10px] text-slate-500 truncate">{ent.dba || 'Clinical Group'}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pt-2 flex items-center gap-2">
+                    <label className="text-[11px] font-bold text-slate-700 whitespace-nowrap">Primary Entity:</label>
+                    <select
+                      value={formData.entityId}
+                      onChange={(e) => {
+                        const ent = entities.find((en) => en.id === e.target.value);
+                        setFormData({
+                          ...formData,
+                          entityId: e.target.value,
+                          dba: ent?.dba || formData.dba,
+                        });
+                      }}
+                      className="py-1 px-2.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800"
+                    >
+                      {entities
+                        .filter((e) => formData.entityIds.includes(e.id))
+                        .map((e) => (
+                          <option key={e.id} value={e.id}>
+                            {e.legalName} ({e.dba})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                 </div>
 
-                <div className="space-y-1">
+                <div className="space-y-1 sm:col-span-2">
                   <label className="font-bold text-slate-800">Doing Business As (DBA)</label>
                   <input
                     type="text"

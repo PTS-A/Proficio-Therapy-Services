@@ -119,25 +119,27 @@ export function validateCredentialingRecord(
       }
     }
 
-    // NPI Format & Verification
-    if (!provider.npi || provider.npi.length !== 10 || !/^\d{10}$/.test(provider.npi)) {
-      issues.push({
-        id: 'val-npi-invalid',
-        field: 'National Provider Identifier (NPI)',
-        severity: 'Error',
-        description: `Provider NPI '${provider.npi}' is not a valid 10-digit format.`,
-        ruleReference: 'NPI Format & Verification',
-      });
-    }
+    // NPI Format & Verification (Respect NPI Exemption for BTs and exempted clinicians)
+    if (provider.npiRequired !== false) {
+      if (!provider.npi || provider.npi.length !== 10 || !/^\d{10}$/.test(provider.npi)) {
+        issues.push({
+          id: 'val-npi-invalid',
+          field: 'National Provider Identifier (NPI)',
+          severity: 'Error',
+          description: `Provider NPI '${provider.npi}' is not a valid 10-digit format.`,
+          ruleReference: 'NPI Format & Verification',
+        });
+      }
 
-    if (!provider.npiVerified) {
-      issues.push({
-        id: 'val-npi-unverified',
-        field: 'NPI Registry Verification',
-        severity: 'Warning',
-        description: 'NPI has not been verified against NPPES registry.',
-        ruleReference: 'NPI NPPES Verification',
-      });
+      if (!provider.npiVerified) {
+        issues.push({
+          id: 'val-npi-unverified',
+          field: 'NPI Registry Verification',
+          severity: 'Warning',
+          description: 'NPI has not been verified against NPPES registry.',
+          ruleReference: 'NPI NPPES Verification',
+        });
+      }
     }
 
     // CAQH Attestation Check

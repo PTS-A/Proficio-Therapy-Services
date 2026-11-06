@@ -1,6 +1,8 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useCredentialing } from '../../context/CredentialingContext';
 import * as XLSX from 'xlsx';
+import { extractCleanDate } from '../../services/docxReportParser';
+import { safeStorage } from '../../utils/safeStorage';
 import { 
   AlertCircle, 
   ArrowLeft,
@@ -27,7 +29,10 @@ import {
   ClipboardList,
   Copy,
   Check,
-  Info
+  Info,
+  History,
+  AlertTriangle,
+  Calendar
 } from 'lucide-react';
 import { 
   ApplicationType, 
@@ -59,9 +64,10 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
   onNavigateToTracker,
   onNavigateToProviders
 }) => {
-  const { providers, payers, entities, locations, records, importBulkData, isAdmin } = useCredentialing();
+  const { providers, payers, entities, locations, records, importBulkData, isAdmin, currentUser, currentAccount, showToast } = useCredentialing();
 
   const [category, setCategory] = useState<ImportCategory>('providers');
+  const [manualUploadEntityId, setManualUploadEntityId] = useState<string>(entities[0]?.id || 'ent-1');
   const [file, setFile] = useState<File | null>(null);
   const [fileName, setFileName] = useState<string>('');
   const [parsedRows, setParsedRows] = useState<any[]>([]);
@@ -69,9 +75,24 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
   const [importStatus, setImportStatus] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [pastedText, setPastedText] = useState('');
-  const [activeMode, setActiveMode] = useState<'upload' | 'paste' | 'templates'>('upload');
+  const [activeMode, setActiveMode] = useState<'upload' | 'paste' | 'templates' | 'history'>('upload');
   const [selectedSchemaCategory, setSelectedSchemaCategory] = useState<ImportCategory>('providers');
   const [copiedTemplate, setCopiedTemplate] = useState<string | null>(null);
+  const [showPreviewModal, setShowPreviewModal] = useState(false);
+
+  // Upload History Persistence
+  const [uploadHistory, setUploadHistory] = useState<any[]>(() => {
+    try {
+      const saved = safeStorage.getItem('cred_upload_history');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    safeStorage.setItem('cred_upload_history', JSON.stringify(uploadHistory));
+  }, [uploadHistory]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -211,8 +232,8 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
           // Region and BCBA fields
           const region = String(row['Region'] || row['region'] || '').trim();
           const bcbaCertificationNumber = String(row['BCBA Certification #'] || row['BCBA Certification Number'] || row['BCBA #'] || row['bcbaCertificationNumber'] || '').trim();
-          const bcbaEffectiveDate = String(row['Effective date'] || row['Effective Date'] || row['bcbaEffectiveDate'] || '').trim();
-          const bcbaExpiryDate = String(row['Expiry date'] || row['Expiration date'] || row['Expiration Date'] || row['bcbaExpiryDate'] || '').trim();
+          const bcbaEffectiveDate = extractCleanDate(String(row['Effective date'] || row['Effective Date'] || row['bcbaEffectiveDate'] || '')) || undefined;
+          const bcbaExpiryDate = extractCleanDate(String(row['Expiry date'] || row['Expiration date'] || row['Expiration Date'] || row['bcbaExpiryDate'] || '')) || undefined;
 
           // Conditional Utah logic: if they are Utah, show/save the Utah field, otherwise don't
           const isUtah = region.toLowerCase() === 'utah' || 
@@ -225,19 +246,19 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
           const utStateLicense = isUtah ? String(row['UT State License'] || row['Utah State License'] || row['Utah DOPL License'] || row['utStateLicense'] || '').trim() : undefined;
           const licenseState = isUtah ? 'UT' : String(row['License State'] || row['State'] || 'CA').toUpperCase();
 
-          // Entity Resolution: default to ENT-1 (AGES Learning Solutions) as requested
-          const primaryEntName = String(row['Primary Legal Entity'] || row['Legal Entity'] || row['Entity'] || '').toLowerCase();
-          const matchedEntity = entities.find(e => 
-            e.id === 'ent-1' ||
-            e.legalName.toLowerCase().includes(primaryEntName) || 
-            (e.dba && e.dba.toLowerCase().includes(primaryEntName)) ||
-            e.id === primaryEntName
-          ) || entities.find(e => e.id === 'ent-1') || entities[0];
+          // Accurate Entity Resolution: Never lock or default to Speech / Speech Therapy Group
+          const rawEnt = String(row['Primary Legal Entity'] || row['Legal Entity'] || row['Entity'] || row['Organization'] || row['Group'] || '').toLowerCase().trim();
+          let matchedEntity = entities.find(e => 
+            (rawEnt && e.id.toLowerCase() === rawEnt) ||
+            (rawEnt && e.legalName.toLowerCase().includes(rawEnt)) || 
+            (rawEnt && e.dba && e.dba.toLowerCase().includes(rawEnt))
+          );
           
-          const entityIds: string[] = ['ent-1'];
-          if (matchedEntity?.id && !entityIds.includes(matchedEntity.id)) {
-            entityIds.push(matchedEntity.id);
+          if (!matchedEntity) {
+            matchedEntity = entities.find(e => e.id === manualUploadEntityId) || entities[0];
           }
+          
+          const entityIds: string[] = [matchedEntity.id];
 
           // Service Location Resolution: do NOT put primary location per user instruction ("do not put primary locaton but map them to ENT-1")
           const locationsRaw = String(row['Service Locations'] || row['Locations'] || row['Location'] || '');
@@ -271,6 +292,9 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
               const cleanPayerName = item.replace(/\([^)]+\)/, '').trim();
               
               const matchedPayer = payers.find(p => p.name.toLowerCase().includes(cleanPayerName.toLowerCase())) || payers[enrIdx % payers.length];
+              const rawEnrEff = String(row['Effective Date'] || row['Effective date'] || '');
+              const parsedEnrEff = extractCleanDate(rawEnrEff) || undefined;
+              const parsedEnrRecred = extractCleanDate(String(row['Recredentialing Due Date'] || row['Recredentialing Date'] || '')) || undefined;
               if (matchedPayer) {
                 payerEnrollments.push({
                   id: `enr-imp-${Date.now()}-${idx}-${enrIdx}`,
@@ -279,8 +303,8 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
                   status: extractedStatus,
                   enrollmentStatus: extractedStatus as any,
                   applicationType: 'Initial credentialing',
-                  effectiveDate: row['Effective Date'] || new Date().toISOString().split('T')[0],
-                  recredentialingDueDate: row['Recredentialing Due Date'] || '2028-02-01',
+                  effectiveDate: parsedEnrEff,
+                  recredentialingDueDate: parsedEnrRecred,
                   providerIdNumber: `PRV-${npi.slice(-5)}`,
                   notes: `Ingested from bulk spreadsheet`,
                 });
@@ -291,6 +315,10 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
           const caqhStatus: CAQHStatus = (['Attested', 'Initial', 'Re-attestation Due', 'Expired', 'Draft'] as CAQHStatus[]).find(s => s.toLowerCase() === String(row['CAQH Status']).toLowerCase()) || 'Attested';
           const paveStatus: PAVEStatus = (['Approved', 'In Review', 'Needs Attestation', 'Expired', 'Not Started'] as PAVEStatus[]).find(s => s.toLowerCase() === String(row['PAVE Status']).toLowerCase()) || 'Approved';
           const employmentStatus: EmploymentStatus = (['Full-Time', 'Part-Time', 'Contractor', 'PRN'] as EmploymentStatus[]).find(s => s.toLowerCase() === String(row['Employment Status']).toLowerCase()) || 'Full-Time';
+
+          const rowEffectiveDate = extractCleanDate(String(row['Effective Date'] || row['Effective date'] || row['Effective'] || row['Approval Date'] || '')) || undefined;
+          const rowRecredDate = extractCleanDate(String(row['Recredentialing Due Date'] || row['Recredentialing Date'] || row['Recred Date'] || '')) || undefined;
+          const rowStartDate = extractCleanDate(String(row['Hire Date'] || row['Start Date'] || '')) || rowEffectiveDate || undefined;
 
           return {
             id: `prv-imp-${Date.now()}-${idx}`,
@@ -315,20 +343,20 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
             bcbaExpiryDate: bcbaExpiryDate || undefined,
             utStateLicense: utStateLicense || undefined,
             
-            // Employment & Group: Mapped to ENT-1 without primary location as requested
+            // Employment & Group: Accurately bound to matchedEntity
             entityIds,
-            primaryEntityId: 'ent-1',
-            dba: matchedEntity?.dba || 'AGES Learning Solutions',
+            primaryEntityId: matchedEntity.id,
+            dba: matchedEntity.dba || matchedEntity.legalName,
             employmentStatus,
             contractStatus: row['Contract Classification'] || 'W-2 Full-Time',
-            startDate: row['Hire Date'] || row['Start Date'] || bcbaEffectiveDate || '2026-01-15',
-            groupAffiliation: 'AGES Learning Solutions',
+            startDate: rowStartDate,
+            groupAffiliation: matchedEntity.legalName,
             
-            // Location Assignment: No primary location per user instruction
+            // Location Assignment
             primaryLocationId: undefined,
             locationIds: finalLocationIds,
             serviceTypes,
-            locationEffectiveDate: row['Location Effective Date'] || row['Hire Date'] || '2026-01-15',
+            locationEffectiveDate: rowStartDate,
 
             // Credentialing
             caqhId: String(row['CAQH ID'] || row['caqhId'] || Math.floor(10000000 + Math.random() * 90000000)),
@@ -339,13 +367,13 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
             medicaidId: row['Medicaid ID'] || `MCD-CA-${Math.floor(100000 + Math.random() * 900000)}`,
             npiVerified: true,
             nppesRecordMatch: true,
-            effectiveDate: row['Effective Date'] || '2026-02-01',
-            recredentialingDate: row['Recredentialing Due Date'] || '2028-02-01',
+            effectiveDate: rowEffectiveDate,
+            recredentialingDate: rowRecredDate,
             contractInfo: {
               contractNumber: row['Contract Number'] || `CTR-${Date.now().toString().slice(-4)}`,
               contractType: row['Contract Type'] || 'Group Agreement',
               feeScheduleTier: row['Fee Schedule Tier'] || 'Tier 1 - Standard Clinical',
-              contractEffectiveDate: row['Effective Date'] || '2026-02-01',
+              contractEffectiveDate: rowEffectiveDate || '',
               recredentialingCycleYears: 3,
             },
             payerEnrollments: payerEnrollments.length > 0 ? payerEnrollments : undefined,
@@ -358,10 +386,33 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
         });
 
         importBulkData([], importedProviders);
+
+        const matchedEnt = entities.find((e) => e.id === manualUploadEntityId);
+        const newCount = importedProviders.filter((ip) => !providers.some((p) => p.npi === ip.npi)).length;
+        const updateCount = importedProviders.length - newCount;
+        const missingDates = importedProviders.filter((p) => !p.effectiveDate).length;
+
+        const histEntry = {
+          id: `uph-${Date.now()}`,
+          fileName: fileName || (pastedText ? 'Clipboard Paste Table' : 'Direct Batch Import'),
+          uploadUser: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
+          uploadTimestamp: new Date().toISOString(),
+          effectiveDate: missingDates === 0 ? 'All Dates Extracted' : `${importedProviders.length - missingDates}/${importedProviders.length} Effective Dates`,
+          entity: matchedEnt?.legalName || 'AGES Learning Solutions',
+          recordType: 'Clinical Staff Master Roster',
+          recordsDetected: importedProviders.length,
+          newRecords: newCount,
+          updatedRecords: updateCount,
+          skippedRecords: 0,
+          warnings: missingDates > 0 ? `${missingDates} records missing effective date` : 'None',
+        };
+        setUploadHistory((prev) => [histEntry, ...prev]);
+
         setImportStatus({
           type: 'success',
-          message: `Successfully ingested ${importedProviders.length} Clinical Staff members with multi-location & multi-payer schemas into Master Roster!`,
+          message: `Successfully ingested ${importedProviders.length} Clinical Staff members (${newCount} new, ${updateCount} updated) into Master Roster!`,
         });
+        setShowPreviewModal(false);
         setParsedRows([]);
         setFile(null);
       } else if (category === 'applications') {
@@ -373,11 +424,23 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
           const stage: CredentialingStage = row['Stage'] || row['Status'] || 'Application Submitted';
           const appType: ApplicationType = row['Application Type'] || row['Type'] || 'Initial credentialing';
 
-          const legalEntityName = String(row['Legal Entity'] || '').toLowerCase();
-          const matchedEntity = entities.find(e => e.legalName.toLowerCase().includes(legalEntityName) || (e.dba && e.dba.toLowerCase().includes(legalEntityName))) || entities[0];
+          const rawAppEnt = String(row['Legal Entity'] || row['Entity'] || row['Organization'] || row['Group'] || '').toLowerCase().trim();
+          let matchedEntity = entities.find(e => 
+            (rawAppEnt && e.id.toLowerCase() === rawAppEnt) ||
+            (rawAppEnt && e.legalName.toLowerCase().includes(rawAppEnt)) || 
+            (rawAppEnt && e.dba && e.dba.toLowerCase().includes(rawAppEnt))
+          );
+          if (!matchedEntity) {
+            matchedEntity = entities.find(e => e.id === manualUploadEntityId) || entities[0];
+          }
           
           const locName = String(row['Service Locations'] || row['Location'] || '').toLowerCase();
           const matchedLoc = locations.find(l => l.name.toLowerCase().includes(locName) || l.city.toLowerCase().includes(locName)) || locations[0];
+
+          const parsedEffDate = extractCleanDate(String(row['Effective Date'] || row['Effective date'] || row['Approval Date'] || '')) || undefined;
+          const parsedSubDate = extractCleanDate(String(row['Submission Date'] || row['Submission date'] || '')) || undefined;
+          const parsedIntakeDate = extractCleanDate(String(row['Intake Date'] || row['Intake date'] || '')) || undefined;
+          const parsedRecredDueDate = extractCleanDate(String(row['Recredentialing Due Date'] || row['Recred Date'] || '')) || undefined;
 
           return {
             id: recId,
@@ -390,10 +453,12 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
             stage,
             assignedSpecialistId: 'usr-cred-spec',
             assignedSpecialistName: row['Assigned Specialist'] || row['Specialist'] || 'Centralized Credentialing Specialist',
-            intakeDate: row['Intake Date'] || '2026-01-10',
-            submissionDate: row['Submission Date'] || '2026-01-15',
-            targetTurnaroundDate: row['Target Turnaround Date'] || '2026-04-15',
-            nextFollowUpDate: row['Next Follow-Up Date'] || '2026-03-01',
+            intakeDate: parsedIntakeDate || new Date().toISOString().split('T')[0],
+            submissionDate: parsedSubDate,
+            effectiveDate: parsedEffDate,
+            recredentialDueDate: parsedRecredDueDate,
+            targetTurnaroundDate: row['Target Turnaround Date'] || undefined,
+            nextFollowUpDate: row['Next Follow-Up Date'] || undefined,
             isOverdue: false,
             daysInCurrentStage: 12,
             totalCycleDays: 35,
@@ -420,10 +485,29 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
         });
 
         importBulkData(importedRecords);
+
+        const matchedEnt = entities.find((e) => e.id === manualUploadEntityId);
+        const appHistEntry = {
+          id: `uph-${Date.now()}`,
+          fileName: fileName || (pastedText ? 'Clipboard Paste Table' : 'Direct Batch Import'),
+          uploadUser: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
+          uploadTimestamp: new Date().toISOString(),
+          effectiveDate: 'Multiple Dates Extracted',
+          entity: matchedEnt?.legalName || 'AGES Learning Solutions',
+          recordType: 'Credentialing Applications',
+          recordsDetected: importedRecords.length,
+          newRecords: importedRecords.length,
+          updatedRecords: 0,
+          skippedRecords: 0,
+          warnings: 'None',
+        };
+        setUploadHistory((prev) => [appHistEntry, ...prev]);
+
         setImportStatus({
           type: 'success',
           message: `Successfully imported ${importedRecords.length} Credentialing Records into Active Tracking!`,
         });
+        setShowPreviewModal(false);
         setParsedRows([]);
         setFile(null);
       } else if (category === 'payers') {
@@ -452,10 +536,28 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
         }));
 
         importBulkData([], [], importedPayers);
+
+        const payerHistEntry = {
+          id: `uph-${Date.now()}`,
+          fileName: fileName || (pastedText ? 'Clipboard Paste Table' : 'Direct Batch Import'),
+          uploadUser: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
+          uploadTimestamp: new Date().toISOString(),
+          effectiveDate: 'Not Applicable',
+          entity: 'All Group Affiliations',
+          recordType: 'Payer Plan Directory',
+          recordsDetected: importedPayers.length,
+          newRecords: importedPayers.length,
+          updatedRecords: 0,
+          skippedRecords: 0,
+          warnings: 'None',
+        };
+        setUploadHistory((prev) => [payerHistEntry, ...prev]);
+
         setImportStatus({
           type: 'success',
           message: `Successfully registered ${importedPayers.length} new Payer profiles!`,
         });
+        setShowPreviewModal(false);
         setParsedRows([]);
         setFile(null);
       }
@@ -820,7 +922,45 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
               <Download className="w-3.5 h-3.5" />
               <span>Download Schema Templates & Data Dictionary</span>
             </button>
+
+            <button
+              onClick={() => setActiveMode('history')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer ${
+                activeMode === 'history'
+                  ? 'bg-[#2B4C9D] text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Upload History ({uploadHistory.length})</span>
+            </button>
           </div>
+        </div>
+
+        {/* Operating Legal Entity Selector / Manual Fallback */}
+        <div className="p-3.5 bg-blue-50/70 rounded-xl border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center space-x-2.5">
+            <div className="w-8 h-8 rounded-lg bg-blue-600/10 text-blue-700 flex items-center justify-center font-bold">
+              <Building2 className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-slate-900">Target Operating Legal Entity</div>
+              <div className="text-[10px] text-slate-500">
+                Uploaded rows will bind to this entity if not specified in the file (never defaulted to Speech Therapy).
+              </div>
+            </div>
+          </div>
+          <select
+            value={manualUploadEntityId}
+            onChange={(e) => setManualUploadEntityId(e.target.value)}
+            className="py-1.5 px-3 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]"
+          >
+            {entities.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.legalName} ({e.dba || 'Group'})
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -1134,11 +1274,11 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
 
               <button
                 disabled={isProcessing}
-                onClick={handleExecuteImport}
+                onClick={() => setShowPreviewModal(true)}
                 className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl transition-all shadow-xs flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Commit & Ingest {parsedRows.length} Records</span>
+                <span>Review & Ingest {parsedRows.length} Records</span>
               </button>
             </div>
 
@@ -1173,7 +1313,155 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
             )}
           </div>
         )}
+
+        {/* Upload History View */}
+        {activeMode === 'history' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <div>
+                <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                  <History className="w-4 h-4 text-[#2B4C9D]" />
+                  <span>Spreadsheet Bulk Ingestion History ({uploadHistory.length} Uploads)</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Audit logs of all batch uploads, effective date extractions, target entities, and record counts.
+                </p>
+              </div>
+            </div>
+
+            {uploadHistory.length === 0 ? (
+              <div className="py-12 text-center text-slate-400 text-xs">
+                No upload history records logged yet. Upload or paste a spreadsheet table to create the first ingestion log.
+              </div>
+            ) : (
+              <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
+                    <tr>
+                      <th className="py-2.5 px-3">File Name</th>
+                      <th className="py-2.5 px-3">Uploading User</th>
+                      <th className="py-2.5 px-3">Timestamp</th>
+                      <th className="py-2.5 px-3">Effective Dates</th>
+                      <th className="py-2.5 px-3">Entity</th>
+                      <th className="py-2.5 px-3">Record Type</th>
+                      <th className="py-2.5 px-3 text-center">Detected</th>
+                      <th className="py-2.5 px-3 text-center">New</th>
+                      <th className="py-2.5 px-3 text-center">Updated</th>
+                      <th className="py-2.5 px-3">Warnings</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {uploadHistory.map((item) => (
+                      <tr key={item.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-3 font-semibold text-slate-800">{item.fileName}</td>
+                        <td className="py-2.5 px-3 text-slate-700">{item.uploadUser}</td>
+                        <td className="py-2.5 px-3 text-slate-500 whitespace-nowrap">
+                          {new Date(item.uploadTimestamp).toLocaleString()}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700">{item.effectiveDate}</td>
+                        <td className="py-2.5 px-3 text-slate-700">{item.entity}</td>
+                        <td className="py-2.5 px-3 text-slate-600">{item.recordType}</td>
+                        <td className="py-2.5 px-3 text-center font-bold text-slate-900">{item.recordsDetected}</td>
+                        <td className="py-2.5 px-3 text-center text-blue-700 font-bold">{item.newRecords}</td>
+                        <td className="py-2.5 px-3 text-center text-emerald-700 font-bold">{item.updatedRecords}</td>
+                        <td className="py-2.5 px-3 text-[11px] text-amber-700">{item.warnings}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Upload Preview & Validation Modal */}
+      {showPreviewModal && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden animate-in fade-in duration-150">
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center space-x-2">
+                <ShieldCheck className="w-5 h-5 text-[#2B4C9D]" />
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900">
+                    Upload Preview & Ingestion Confirmation
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Target: {category === 'providers' ? 'Clinical Staff Master Roster' : category === 'applications' ? 'Credentialing Applications' : 'Payers'}
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setShowPreviewModal(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              {/* Quick Metrics */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">Records Detected</div>
+                  <div className="text-lg font-bold text-slate-900 mt-0.5">{parsedRows.length}</div>
+                </div>
+
+                <div className="p-3 bg-blue-50/70 rounded-xl border border-blue-100">
+                  <div className="text-[10px] font-bold text-blue-700 uppercase">New Records</div>
+                  <div className="text-lg font-bold text-blue-900 mt-0.5">
+                    {category === 'providers' 
+                      ? parsedRows.filter(r => !providers.some(p => p.npi === String(r['NPI'] || ''))).length
+                      : parsedRows.length}
+                  </div>
+                </div>
+
+                <div className="p-3 bg-emerald-50/70 rounded-xl border border-emerald-100">
+                  <div className="text-[10px] font-bold text-emerald-700 uppercase">Target Entity</div>
+                  <div className="text-xs font-bold text-emerald-900 mt-1 truncate">
+                    {entities.find(e => e.id === manualUploadEntityId)?.dba || 'AGES Group'}
+                  </div>
+                </div>
+
+                <div className="p-3 bg-amber-50/70 rounded-xl border border-amber-100">
+                  <div className="text-[10px] font-bold text-amber-700 uppercase">Effective Dates</div>
+                  <div className="text-lg font-bold text-amber-900 mt-0.5">
+                    {parsedRows.filter(r => Boolean(extractCleanDate(String(r['Effective Date'] || r['Effective date'] || r['Effective'] || '')))).length} / {parsedRows.length}
+                  </div>
+                </div>
+              </div>
+
+              {/* Data Protection Notice */}
+              <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 text-slate-700 space-y-1 text-xs">
+                <div className="font-bold flex items-center gap-1.5 text-slate-800">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>Existing Data Protection & Effective Date Integrity</span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Missing effective dates will remain unassigned and will <strong>never</strong> be substituted with today's upload timestamp. Existing records matched by NPI will be safely merged without erasing unmapped fields.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowPreviewModal(false)}
+                  className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  disabled={isProcessing}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExecuteImport}
+                  disabled={isProcessing}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{isProcessing ? 'Ingesting Data...' : `Confirm & Commit ${parsedRows.length} Records`}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

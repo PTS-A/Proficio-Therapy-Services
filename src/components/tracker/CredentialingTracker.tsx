@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useCredentialing } from '../../context/CredentialingContext';
 import { 
   CredentialingRecord, 
@@ -8,7 +8,6 @@ import {
 import { 
   AlertCircle, 
   AlertTriangle, 
-  Bookmark, 
   Calendar, 
   CheckCircle2, 
   Clock, 
@@ -23,9 +22,11 @@ import {
   ShieldAlert, 
   ShieldCheck, 
   Table, 
-  X 
+  X,
+  Filter
 } from 'lucide-react';
 import { AdminApproveModal } from '../modals/AdminApproveModal';
+import { MultiSelectDropdown, MultiSelectOption } from '../common/MultiSelectDropdown';
 
 interface CredentialingTrackerProps {
   onSelectRecord: (recordId: string) => void;
@@ -46,16 +47,11 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
     filters,
     setFilters,
     resetFilters,
-    savedFilters,
-    saveCurrentFilter,
-    applySavedFilter,
     getFilteredRecords,
     stageConfigs,
   } = useCredentialing();
 
   const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
-  const [saveFilterModalOpen, setSaveFilterModalOpen] = useState(false);
-  const [newFilterName, setNewFilterName] = useState('');
   const [adminApproveRecord, setAdminApproveRecord] = useState<CredentialingRecord | null>(null);
 
   const filteredRecords = getFilteredRecords();
@@ -172,6 +168,104 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
         );
     }
   };
+
+  // Multi-select option lists
+  const entityOptions: MultiSelectOption[] = useMemo(() => {
+    return entities.map((e) => ({
+      value: e.id,
+      label: e.dba || e.legalName,
+      badge: e.taxId ? `EIN: ${e.taxId}` : undefined,
+    }));
+  }, [entities]);
+
+  const disciplineOptions: MultiSelectOption[] = [
+    { value: 'BCBA', label: 'BCBA' },
+    { value: 'BT', label: 'BT' },
+    { value: 'RBT', label: 'RBT' },
+    { value: 'PS', label: 'PS' },
+    { value: 'SLP', label: 'SLP' },
+    { value: 'OT', label: 'OT' },
+  ];
+
+  const specializationOptions: MultiSelectOption[] = useMemo(() => {
+    const set = new Set<string>();
+    providers.forEach((p) => {
+      if (p.specialty) set.add(p.specialty);
+      if (p.specialties) p.specialties.forEach((s) => set.add(s));
+    });
+    return Array.from(set).map((s) => ({ value: s, label: s }));
+  }, [providers]);
+
+  const stateOptions: MultiSelectOption[] = [
+    { value: 'CA', label: 'California (CA)' },
+    { value: 'UT', label: 'Utah (UT)' },
+  ];
+
+  const clinicOptions: MultiSelectOption[] = useMemo(() => {
+    return locations.map((l) => ({
+      value: l.id,
+      label: l.name,
+      badge: l.state,
+    }));
+  }, [locations]);
+
+  const payerOptions: MultiSelectOption[] = useMemo(() => {
+    return payers.map((p) => ({
+      value: p.id,
+      label: p.name,
+      badge: p.type,
+    }));
+  }, [payers]);
+
+  const stageOptions: MultiSelectOption[] = useMemo(() => {
+    return STAGES.map((s) => ({
+      value: s,
+      label: s,
+    }));
+  }, [STAGES]);
+
+  const clinicianOptions: MultiSelectOption[] = useMemo(() => {
+    return providers.map((p) => ({
+      value: p.id,
+      label: `${p.firstName} ${p.lastName}`,
+      badge: p.npi,
+    }));
+  }, [providers]);
+
+  const staffOptions: MultiSelectOption[] = useMemo(() => {
+    const map = new Map<string, string>();
+    records.forEach((r) => {
+      if (r.assignedSpecialistId && r.assignedSpecialistName) {
+        map.set(r.assignedSpecialistId, r.assignedSpecialistName);
+      }
+    });
+    return Array.from(map.entries()).map(([id, name]) => ({
+      value: id,
+      label: name,
+    }));
+  }, [records]);
+
+  const submissionModeOptions: MultiSelectOption[] = [
+    { value: 'Online Portal', label: 'Online Portal' },
+    { value: 'Availity', label: 'Availity' },
+    { value: 'Email', label: 'Email' },
+    { value: 'Mail', label: 'Mail' },
+  ];
+
+  const activeFiltersCount = (
+    (filters.searchQuery ? 1 : 0) +
+    (filters.entityIds?.length || 0) +
+    (filters.disciplines?.length || 0) +
+    (filters.specializations?.length || 0) +
+    (filters.states?.length || 0) +
+    (filters.locationIds?.length || 0) +
+    (filters.payerIds?.length || 0) +
+    (filters.stages?.length || 0) +
+    (filters.providerIds?.length || 0) +
+    (filters.specialistIds?.length || 0) +
+    (filters.submissionMethods?.length || 0) +
+    (filters.statusCategory !== 'All' ? 1 : 0)
+  );
 
   const exportToCSV = () => {
     const headers = [
@@ -381,204 +475,156 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
           </button>
         </div>
 
-        {/* Filter Bar */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-2.5 pt-2 border-t border-slate-100 text-xs">
-          {/* Free text search */}
-          <div className="relative lg:col-span-2">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              placeholder="Search provider, NPI, payer, or APP-ID..."
-              value={filters.searchQuery}
-              onChange={(e) => setFilters((prev) => ({ ...prev, searchQuery: e.target.value }))}
-              className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+        {/* Global Multi-Select Checkbox Filter Bar */}
+        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+          {/* Row 1: Search & Core Filters */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {/* Search */}
+            <div className="relative lg:col-span-2">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                Quick Search
+              </label>
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  placeholder="Search provider, NPI, payer, or ID..."
+                  value={filters.searchQuery}
+                  onChange={(e) => setFilters((prev) => ({ ...prev, searchQuery: e.target.value }))}
+                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20 focus:border-[#2B4C9D]"
+                />
+                {filters.searchQuery && (
+                  <button
+                    onClick={() => setFilters((prev) => ({ ...prev, searchQuery: '' }))}
+                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Entity Multi-Select */}
+            <MultiSelectDropdown
+              label="Legal Entity"
+              placeholder="All Entities"
+              options={entityOptions}
+              selectedValues={filters.entityIds || []}
+              onChange={(values) => setFilters((prev) => ({ ...prev, entityIds: values }))}
+            />
+
+            {/* Discipline Multi-Select */}
+            <MultiSelectDropdown
+              label="Discipline"
+              placeholder="All Disciplines"
+              options={disciplineOptions}
+              selectedValues={filters.disciplines || []}
+              onChange={(values) => setFilters((prev) => ({ ...prev, disciplines: values }))}
+            />
+
+            {/* Specialization Multi-Select */}
+            <MultiSelectDropdown
+              label="Specialization"
+              placeholder="All Specialities"
+              options={specializationOptions}
+              selectedValues={filters.specializations || []}
+              onChange={(values) => setFilters((prev) => ({ ...prev, specializations: values }))}
+            />
+
+            {/* State Multi-Select (CA, UT) */}
+            <MultiSelectDropdown
+              label="State"
+              placeholder="All States"
+              options={stateOptions}
+              selectedValues={filters.states || []}
+              onChange={(values) => setFilters((prev) => ({ ...prev, states: values }))}
             />
           </div>
 
-          {/* Discipline filter */}
-          <div>
-            <select
-              value={filters.discipline}
-              onChange={(e) => setFilters((prev) => ({ ...prev, discipline: e.target.value as Discipline | 'All' }))}
-              className="w-full py-2 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500 font-medium"
-            >
-              <option value="All">All Disciplines</option>
-              <option value="ABA">ABA (Behavior Analysis)</option>
-              <option value="Speech">Speech Therapy (SLP)</option>
-              <option value="OT">Occupational Therapy (OT)</option>
-            </select>
+          {/* Row 2: Secondary Multi-Select Filters */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {/* Clinic / Location Multi-Select */}
+            <MultiSelectDropdown
+              label="Clinic Location"
+              placeholder="All Clinics"
+              options={clinicOptions}
+              selectedValues={filters.locationIds || []}
+              onChange={(values) => setFilters((prev) => ({ ...prev, locationIds: values }))}
+            />
+
+            {/* Insurance Provider Multi-Select */}
+            <MultiSelectDropdown
+              label="Insurance Provider"
+              placeholder="All Payers"
+              options={payerOptions}
+              selectedValues={filters.payerIds || []}
+              onChange={(values) => setFilters((prev) => ({ ...prev, payerIds: values }))}
+            />
+
+            {/* Credentialing Status / Workflow Stage Multi-Select */}
+            <MultiSelectDropdown
+              label="Credentialing Status"
+              placeholder="All Stages"
+              options={stageOptions}
+              selectedValues={filters.stages || []}
+              onChange={(values) => setFilters((prev) => ({ ...prev, stages: values }))}
+            />
+
+            {/* Clinician Multi-Select */}
+            <MultiSelectDropdown
+              label="Clinician"
+              placeholder="All Clinicians"
+              options={clinicianOptions}
+              selectedValues={filters.providerIds || []}
+              onChange={(values) => setFilters((prev) => ({ ...prev, providerIds: values }))}
+            />
+
+            {/* Credentialing Staff Multi-Select */}
+            <MultiSelectDropdown
+              label="Credentialing Staff"
+              placeholder="All Staff"
+              options={staffOptions}
+              selectedValues={filters.specialistIds || []}
+              onChange={(values) => setFilters((prev) => ({ ...prev, specialistIds: values }))}
+            />
+
+            {/* Submission Mode Multi-Select */}
+            <MultiSelectDropdown
+              label="Submission Mode"
+              placeholder="All Modes"
+              options={submissionModeOptions}
+              selectedValues={filters.submissionMethods || []}
+              onChange={(values) => setFilters((prev) => ({ ...prev, submissionMethods: values }))}
+            />
           </div>
 
-          {/* Payer Filter */}
-          <div>
-            <select
-              value={filters.payerId}
-              onChange={(e) => setFilters((prev) => ({ ...prev, payerId: e.target.value }))}
-              className="w-full py-2 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-            >
-              <option value="All">All Payers ({payers.length})</option>
-              {payers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.type})
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* Filter Status Summary & Clear All Action */}
+          <div className="flex items-center justify-between pt-1 text-xs text-slate-500">
+            <div className="flex items-center space-x-2">
+              <span className="font-medium">
+                {activeFiltersCount > 0 ? (
+                  <span className="text-[#2B4C9D] font-bold">
+                    {activeFiltersCount} active filter criteria applied
+                  </span>
+                ) : (
+                  'No filters active (showing all applications)'
+                )}
+              </span>
+            </div>
 
-          {/* Stage Filter */}
-          <div>
-            <select
-              value={filters.stage}
-              onChange={(e) => setFilters((prev) => ({ 
-                ...prev, 
-                stage: e.target.value as CredentialingStage | 'All',
-                ...(e.target.value !== 'All' ? { statusCategory: 'All' } : {})
-              }))}
-              className="w-full py-2 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500 font-medium"
-            >
-              <option value="All">All Workflow Stages</option>
-              {STAGES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Legal Entity Filter */}
-          <div>
-            <select
-              value={filters.entityId}
-              onChange={(e) => setFilters((prev) => ({ ...prev, entityId: e.target.value }))}
-              className="w-full py-2 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-            >
-              <option value="All">All Legal Entities (3)</option>
-              {entities.map((ent) => (
-                <option key={ent.id} value={ent.id}>
-                  {ent.legalName}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {/* Secondary Filter Chips & Saved Filter Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => setFilters((prev) => ({ ...prev, isOverdueOnly: !prev.isOverdueOnly }))}
-              className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer ${
-                filters.isOverdueOnly
-                  ? 'bg-rose-600 text-white shadow-xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              <ShieldAlert className="w-3.5 h-3.5" />
-              <span>Overdue Follow-ups</span>
-            </button>
-
-            <button
-              onClick={() => setFilters((prev) => ({ ...prev, needsActionOnly: !prev.needsActionOnly }))}
-              className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer ${
-                filters.needsActionOnly
-                  ? 'bg-amber-600 text-white shadow-xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Needs Attention / RFI</span>
-            </button>
-
-            <button
-              onClick={() => setFilters((prev) => ({ ...prev, linkingPendingOnly: !prev.linkingPendingOnly }))}
-              className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer ${
-                filters.linkingPendingOnly
-                  ? 'bg-purple-600 text-white shadow-xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              <Link2 className="w-3.5 h-3.5" />
-              <span>Linking Pending</span>
-            </button>
-
-            {(filters.searchQuery ||
-              filters.discipline !== 'All' ||
-              filters.payerId !== 'All' ||
-              filters.stage !== 'All' ||
-              filters.entityId !== 'All' ||
-              filters.statusCategory !== 'All' ||
-              filters.isOverdueOnly ||
-              filters.needsActionOnly ||
-              filters.linkingPendingOnly) && (
+            {activeFiltersCount > 0 && (
               <button
+                type="button"
                 onClick={resetFilters}
-                className="text-slate-500 hover:text-slate-800 flex items-center space-x-1 underline text-xs ml-2 cursor-pointer"
+                className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-lg text-xs font-bold text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 transition-colors cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
-                <span>Clear Filters</span>
+                <span>Clear All Filters</span>
               </button>
             )}
           </div>
-
-          {/* Saved Filters Dropdown */}
-          <div className="flex items-center space-x-2">
-            <span className="text-slate-400 text-[11px]">Saved Views:</span>
-            {savedFilters.map((sf) => (
-              <button
-                key={sf.id}
-                onClick={() => applySavedFilter(sf)}
-                className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 rounded text-[11px] font-medium text-slate-700 transition-colors"
-              >
-                {sf.name}
-              </button>
-            ))}
-            <button
-              onClick={() => setSaveFilterModalOpen(true)}
-              className="text-sky-600 hover:text-sky-800 text-[11px] font-semibold flex items-center space-x-0.5"
-            >
-              <Bookmark className="w-3 h-3" />
-              <span>Save Current</span>
-            </button>
-          </div>
         </div>
       </div>
-
-      {/* Save Filter Modal */}
-      {saveFilterModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs">
-          <div className="bg-white p-5 rounded-2xl max-w-sm w-full shadow-2xl border border-slate-200">
-            <h3 className="text-sm font-bold text-slate-900">Save Current Filter Preset</h3>
-            <p className="text-xs text-slate-500 mt-1">Name this view for quick 1-click access later.</p>
-            <input
-              type="text"
-              placeholder="e.g. My Urgent ABA Overdues"
-              value={newFilterName}
-              onChange={(e) => setNewFilterName(e.target.value)}
-              className="w-full mt-3 px-3 py-2 border border-slate-200 rounded-lg text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none"
-            />
-            <div className="flex justify-end space-x-2 mt-4">
-              <button
-                onClick={() => setSaveFilterModalOpen(false)}
-                className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-lg"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  if (newFilterName.trim()) {
-                    saveCurrentFilter(newFilterName.trim());
-                    setNewFilterName('');
-                    setSaveFilterModalOpen(false);
-                  }
-                }}
-                className="px-3.5 py-1.5 text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 rounded-lg"
-              >
-                Save Filter
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* VIEW MODE 1: DATA TABLE */}
       {viewMode === 'table' && (

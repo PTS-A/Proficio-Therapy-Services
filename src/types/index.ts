@@ -54,10 +54,24 @@ export type UserRole =
   | 'Billing' 
   | 'Clinical';
 
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole | string;
+  accessLevel: AccessLevel;
+  assignedDisciplines?: Discipline[];
+  createdAt?: string;
+  systemRole?: SystemRole;
+  password?: string;
+  passwordHash?: string;
+}
+
 export interface AppAccount {
   id: string;
   name: string;
   email: string;
+  role?: string;
   password?: string;
   passwordHash?: string;
   accessLevel: AccessLevel;
@@ -153,18 +167,64 @@ export interface ComplianceTelemetryStatus {
   failedAuthAttempts24h: number;
 }
 
-export interface User {
-  id: string;
-  name: string;
-  email: string;
-  role: UserRole;
-  accessLevel?: AccessLevel;
-  avatar?: string;
-  assignedDisciplines?: Discipline[];
-  assignedEntities?: string[];
+export type Discipline = 'BCBA' | 'BT' | 'RBT' | 'PS' | 'SLP' | 'OT' | 'ABA' | 'Speech';
+
+export interface NpiExemptionConfig {
+  npiRequired: boolean;
+  npiNumber?: string;
+  exemptionComment?: string;
+  overrideReason?: string;
+  overrideStatus?: 'Exempt' | 'Required' | 'Overridden';
+  overriddenBy?: string;
+  overriddenAt?: string;
 }
 
-export type Discipline = 'ABA' | 'Speech' | 'OT' | 'RBT';
+export interface ClinicEntityLocation {
+  id: string;
+  locationId: string;
+  entityId: string;
+  isPrimary?: boolean;
+  createdAt?: string;
+}
+
+export interface ReportCommentItem {
+  id: string;
+  reportId?: string;
+  commentType: 'GENERAL' | 'INSURANCE' | 'CLINICIAN' | 'LOCATION' | 'CREDENTIALING_UPDATE' | 'FOLLOW_UP' | 'PAYER_COMMUNICATION' | 'ESCALATION';
+  commentText: string;
+  relatedPayerId?: string;
+  relatedPayerName?: string;
+  relatedClinicianId?: string;
+  relatedClinicianName?: string;
+  relatedLocationId?: string;
+  relatedLocationName?: string;
+  authorId: string;
+  authorName: string;
+  authorEmail: string;
+  authorRole?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface UploadHistoryRecord {
+  id: string;
+  fileName: string;
+  uploadedBy: string;
+  uploadedByEmail?: string;
+  uploadTimestamp: string;
+  effectiveDate?: string;
+  entityId?: string;
+  entityName?: string;
+  recordType: 'providers' | 'applications' | 'docx_report' | 'payers';
+  totalDetected: number;
+  newRecordsCount: number;
+  updatedRecordsCount: number;
+  skippedRecordsCount: number;
+  warningsCount: number;
+  errorsCount: number;
+  errorsList?: string[];
+  rawSummary?: any;
+}
 
 export type ProviderType = 
   | 'BCBA' 
@@ -221,6 +281,12 @@ export interface ClinicalStaff {
   licenseState: string;
   licenseExpiration?: string;
   npi?: string;
+  npiRequired?: boolean;
+  npiExemptionComment?: string;
+  npiOverrideReason?: string;
+  npiOverrideStatus?: 'Exempt' | 'Required' | 'Overridden';
+  npiOverriddenBy?: string;
+  npiOverriddenAt?: string;
   isDemo?: boolean;
   ownerAccountEmail?: string;
   taxonomy?: string;
@@ -441,6 +507,14 @@ export interface Provider {
   isUtah?: boolean;
   utahLicenseNumber?: string;
 
+  // NPI Exemption & Override System (Part 7)
+  npiRequired?: boolean; // Yes / No
+  npiExemptionComment?: string;
+  npiOverrideReason?: string;
+  npiOverrideStatus?: 'Exempt' | 'Required' | 'Overridden';
+  npiOverriddenBy?: string;
+  npiOverriddenAt?: string;
+
   // 2. Employment / Group Information
   entityIds: string[]; // Legal entities provider works under
   primaryEntityId?: string;
@@ -591,6 +665,7 @@ export interface Location {
   zip: string;
   phone: string;
   entityId: string; // Associated legal entity
+  entityIds?: string[]; // Multiple shared legal entities (Part 5)
   dba: string;
   serviceTypes: ServiceType[];
   payerApplicability: string[]; // Payer IDs or 'All'
@@ -749,6 +824,8 @@ export interface CredentialingRecord {
   providerLinkDate?: string;
   revalidationDate?: string;
   expirationDate?: string;
+  recredentialingDueDate?: string;
+  internalNotes?: string;
   
   // Follow-up & Cycle Time Tracking (SLA-002, SLA-003)
   followUps: FollowUpEntry[];

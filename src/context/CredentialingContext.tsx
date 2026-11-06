@@ -93,31 +93,55 @@ export interface Toast {
 interface FilterState {
   searchQuery: string;
   discipline: Discipline | 'All';
+  disciplines?: string[]; // Multi-select disciplines (BCBA, BT, RBT, PS, SLP, OT)
+  specializations?: string[]; // Multi-select specializations
   payerId: string | 'All';
+  payerIds?: string[]; // Multi-select insurance payers
   entityId: string | 'All';
+  entityIds?: string[]; // Multi-select legal entities
   locationId: string | 'All';
+  locationIds?: string[]; // Multi-select clinics
   stage: CredentialingStage | 'All';
+  stages?: string[]; // Multi-select stages
   applicationType: ApplicationType | 'All';
+  applicationTypes?: string[]; // Multi-select application types
   specialistId: string | 'All';
+  specialistIds?: string[]; // Multi-select specialists
+  providerIds?: string[]; // Multi-select clinicians
+  states?: string[]; // Multi-select states (CA, UT)
+  submissionMethods?: string[]; // Multi-select submission modes
   isOverdueOnly: boolean;
   needsActionOnly: boolean;
   linkingPendingOnly: boolean;
   statusCategory: 'All' | 'Approved' | 'Pending' | 'Requiring Action' | 'Overdue';
+  statusCategories?: string[]; // Multi-select status categories
 }
 
 const DEFAULT_FILTERS: FilterState = {
   searchQuery: '',
   discipline: 'All',
+  disciplines: [],
+  specializations: [],
   payerId: 'All',
+  payerIds: [],
   entityId: 'All',
+  entityIds: [],
   locationId: 'All',
+  locationIds: [],
   stage: 'All',
+  stages: [],
   applicationType: 'All',
+  applicationTypes: [],
   specialistId: 'All',
+  specialistIds: [],
+  providerIds: [],
+  states: [],
+  submissionMethods: [],
   isOverdueOnly: false,
   needsActionOnly: false,
   linkingPendingOnly: false,
   statusCategory: 'All',
+  statusCategories: [],
 };
 
 interface CredentialingContextType {
@@ -389,6 +413,7 @@ interface CredentialingContextType {
     field5_discipline: string;
     field3_npi_license: string;
     field6_caqh_specialty: string;
+    target_entity_id?: string;
     isUtah?: boolean;
     utahLicenseNumber?: string;
     documents: { name: string; type: string; url: string; expirationDate?: string }[];
@@ -3370,15 +3395,69 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
   // Provider CRUD
   const addProvider = (providerData: Omit<Provider, 'id' | 'createdAt' | 'updatedAt' | 'documents'>): Provider => {
+    // Determine canonical primary entity ID
+    const entityId = providerData.primaryEntityId || providerData.entityIds?.[0] || 'ent-1';
+    const entityIds = Array.isArray(providerData.entityIds) && providerData.entityIds.length > 0 
+      ? providerData.entityIds 
+      : [entityId];
+
     const newProvider: Provider = {
       id: `prv-${Date.now()}`,
       ...providerData,
+      primaryEntityId: entityId,
+      entityIds,
       documents: [],
       createdAt: new Date().toISOString().split('T')[0],
       updatedAt: new Date().toISOString().split('T')[0],
     };
-    setProviders((prev) => [newProvider, ...prev]);
+
+    setProviders((prev) => {
+      const next = [newProvider, ...prev];
+      safeStorage.setItem('cred_providers', JSON.stringify(next));
+      return next;
+    });
     saveDocument('providers', newProvider.id, newProvider).catch(console.error);
+
+    // Synchronize into Clinical Staff hub immediately (Part 3 requirement)
+    const matchingStaff: ClinicalStaff = {
+      id: `cs-${newProvider.id}`,
+      providerId: newProvider.id,
+      firstName: newProvider.firstName,
+      lastName: newProvider.lastName,
+      fullName: `${newProvider.firstName} ${newProvider.lastName}`.trim(),
+      credentials: newProvider.credentials || 'BCBA',
+      disciplines: newProvider.disciplines || ['ABA'],
+      providerType: newProvider.providerType || 'BCBA',
+      licenseNumber: newProvider.licenseNumber || '',
+      licenseState: newProvider.licenseState || 'CA',
+      licenseExpiration: newProvider.licenseExpiration,
+      npi: newProvider.npi || undefined,
+      caqhId: newProvider.caqhId,
+      paveStatus: newProvider.paveStatus || 'Approved',
+      status: 'Active',
+      primaryLocationId: newProvider.primaryLocationId,
+      locationIds: newProvider.locationIds || (newProvider.primaryLocationId ? [newProvider.primaryLocationId] : []),
+      entityIds: newProvider.entityIds,
+      primaryEntityId: newProvider.primaryEntityId,
+      taxonomy: newProvider.taxonomy,
+      specialty: newProvider.specialty,
+      region: newProvider.region,
+      bcbaCertificationNumber: newProvider.bcbaCertificationNumber,
+      bcbaEffectiveDate: newProvider.bcbaEffectiveDate,
+      bcbaExpiryDate: newProvider.bcbaExpiryDate,
+      utStateLicense: newProvider.utStateLicense,
+      isUtah: newProvider.isUtah,
+      utahLicenseNumber: newProvider.utahLicenseNumber,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    setClinicalStaff((prev) => {
+      const next = [matchingStaff, ...prev.filter(s => s.providerId !== newProvider.id)];
+      safeStorage.setItem('cred_clinical_staff', JSON.stringify(next));
+      return next;
+    });
+    saveDocument('clinical_staff', matchingStaff.id, matchingStaff).catch(console.error);
 
     // Send notification
     const newNotif: SystemNotification = {
@@ -3797,29 +3876,103 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         if (!matchId && !matchProvider && !matchPayer) return false;
       }
 
-      // Discipline
-      if (filters.discipline !== 'All' && rec.discipline !== filters.discipline) return false;
+      // Discipline Filter (Single or Multi-select: BCBA, BT, RBT, PS, SLP, OT)
+      if (filters.disciplines && filters.disciplines.length > 0) {
+        const matchesMulti = filters.disciplines.some((d) => {
+          if (rec.discipline === d) return true;
+          if (d === 'BCBA' && (rec.discipline === 'ABA' || provider?.providerType === 'BCBA')) return true;
+          if (d === 'BT' && (provider?.providerType === 'ABA Therapist' || provider?.providerType === 'RBT')) return true;
+          if (d === 'RBT' && (rec.discipline === 'RBT' || provider?.providerType === 'RBT')) return true;
+          if (d === 'SLP' && (rec.discipline === 'Speech' || provider?.providerType === 'SLP')) return true;
+          if (d === 'OT' && (rec.discipline === 'OT' || provider?.providerType === 'OTR/L')) return true;
+          if (provider?.disciplines?.includes(d as any)) return true;
+          return false;
+        });
+        if (!matchesMulti) return false;
+      } else if (filters.discipline !== 'All' && rec.discipline !== filters.discipline) {
+        return false;
+      }
 
-      // Payer
-      if (filters.payerId !== 'All' && rec.payerId !== filters.payerId) return false;
+      // Payer Filter (Single or Multi-select)
+      if (filters.payerIds && filters.payerIds.length > 0) {
+        if (!filters.payerIds.includes(rec.payerId)) return false;
+      } else if (filters.payerId !== 'All' && rec.payerId !== filters.payerId) {
+        return false;
+      }
 
-      // Entity
-      if (filters.entityId !== 'All' && rec.entityId !== filters.entityId) return false;
+      // Entity Filter (Single or Multi-select)
+      if (filters.entityIds && filters.entityIds.length > 0) {
+        const norm = (id?: string) => (id === 'ent-2' ? 'ent-pstg-inc' : id);
+        const matchesEntity = filters.entityIds.some(id => norm(rec.entityId) === norm(id));
+        if (!matchesEntity) return false;
+      } else if (filters.entityId !== 'All' && rec.entityId !== filters.entityId) {
+        return false;
+      }
 
-      // Location
-      if (filters.locationId !== 'All' && rec.locationId !== filters.locationId) return false;
+      // Location / Clinic Filter (Single or Multi-select)
+      if (filters.locationIds && filters.locationIds.length > 0) {
+        if (!filters.locationIds.includes(rec.locationId)) return false;
+      } else if (filters.locationId !== 'All' && rec.locationId !== filters.locationId) {
+        return false;
+      }
 
-      // Stage
-      if (filters.stage !== 'All' && rec.stage !== filters.stage) return false;
+      // Stage Filter (Single or Multi-select)
+      if (filters.stages && filters.stages.length > 0) {
+        if (!filters.stages.includes(rec.stage)) return false;
+      } else if (filters.stage !== 'All' && rec.stage !== filters.stage) {
+        return false;
+      }
 
-      // Application Type
-      if (filters.applicationType !== 'All' && rec.applicationType !== filters.applicationType) return false;
+      // Application Type Filter (Single or Multi-select)
+      if (filters.applicationTypes && filters.applicationTypes.length > 0) {
+        if (!filters.applicationTypes.includes(rec.applicationType)) return false;
+      } else if (filters.applicationType !== 'All' && rec.applicationType !== filters.applicationType) {
+        return false;
+      }
 
-      // Specialist
-      if (filters.specialistId !== 'All' && rec.assignedSpecialistId !== filters.specialistId) return false;
+      // Clinician / Provider Filter (Multi-select)
+      if (filters.providerIds && filters.providerIds.length > 0) {
+        if (!filters.providerIds.includes(rec.providerId)) return false;
+      }
+
+      // Specialist Filter (Single or Multi-select)
+      if (filters.specialistIds && filters.specialistIds.length > 0) {
+        if (!filters.specialistIds.includes(rec.assignedSpecialistId)) return false;
+      } else if (filters.specialistId !== 'All' && rec.assignedSpecialistId !== filters.specialistId) {
+        return false;
+      }
+
+      // State Filter (CA, UT)
+      if (filters.states && filters.states.length > 0) {
+        const loc = locations.find((l) => l.id === rec.locationId);
+        const locState = loc?.state || (loc?.address?.includes(', CA') || loc?.address?.includes('California') ? 'CA' : loc?.address?.includes(', UT') || loc?.address?.includes('Utah') ? 'UT' : undefined);
+        const provState = provider?.state || ((provider as any)?.licensedStates?.includes('CA') ? 'CA' : (provider as any)?.licensedStates?.includes('UT') ? 'UT' : undefined);
+        const payerState = payer?.statesServed?.length === 1 ? payer.statesServed[0] : undefined;
+        
+        const recordState = locState || provState || payerState;
+        if (recordState && !filters.states.includes(recordState)) {
+          return false;
+        }
+      }
+
+      // Submission Method Filter (Online Portal, Availity, Email, Mail)
+      if (filters.submissionMethods && filters.submissionMethods.length > 0) {
+        if (!payer?.submissionMethod || !filters.submissionMethods.includes(payer.submissionMethod)) {
+          return false;
+        }
+      }
 
       // Status Category Filter (Approved, Pending, Requiring Action, Overdue)
-      if (filters.statusCategory && filters.statusCategory !== 'All') {
+      if (filters.statusCategories && filters.statusCategories.length > 0) {
+        const matchesCategory = filters.statusCategories.some((cat) => {
+          if (cat === 'Approved') return ['Approved', 'Linked', 'Effective'].includes(rec.stage);
+          if (cat === 'Pending') return ['Intake', 'Documents Pending', 'Documents Complete', 'CAQH Pending', 'PAVE Pending', 'Application Preparation', 'Linking Pending', 'Payer Review', 'Application Submitted', 'Resubmitted'].includes(rec.stage) && !rec.isOverdue;
+          if (cat === 'Requiring Action') return ['Action Required', 'Additional Documents Requested', 'Correction Required', 'Overdue', 'Recredentialing Due'].includes(rec.stage) || rec.isOverdue;
+          if (cat === 'Overdue') return rec.isOverdue || rec.stage === 'Overdue';
+          return true;
+        });
+        if (!matchesCategory) return false;
+      } else if (filters.statusCategory && filters.statusCategory !== 'All') {
         if (filters.statusCategory === 'Approved') {
           if (!['Approved', 'Linked', 'Effective'].includes(rec.stage)) return false;
         } else if (filters.statusCategory === 'Pending') {
@@ -4430,6 +4583,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     field5_discipline: string;
     field3_npi_license: string;
     field6_caqh_specialty: string;
+    target_entity_id?: string;
     isUtah?: boolean;
     utahLicenseNumber?: string;
     documents: { name: string; type: string; url: string; expirationDate?: string }[];
@@ -4468,7 +4622,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       const phoneMatch = contactText.match(/(\+?1[-.\s]?)?(\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4})/);
       const phone = phoneMatch ? phoneMatch[0] : '(408) 555-0199';
 
-      // 4. Resolve Location (Field 4)
+      // 4. Resolve Location (Field 4) & Entity
       let targetLocationId = locations[0]?.id || 'loc-1';
       const locMatch = locations.find(
         (l) =>
@@ -4479,7 +4633,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       if (locMatch) {
         targetLocationId = locMatch.id;
       }
-      const targetEntityId = locMatch?.entityId || entities[0]?.id || 'ent-1';
+      const targetEntityId = data.target_entity_id || locMatch?.entityId || entities[0]?.id || 'ent-1';
 
       // 5. Discipline & Provider Type (Field 5)
       let targetDiscipline: Discipline = 'ABA';

@@ -17,6 +17,7 @@ import {
   FileCheck, 
   ArrowRight, 
   Upload, 
+  Plus,
   FileUp, 
   Filter, 
   Check, 
@@ -45,6 +46,8 @@ import {
 } from 'lucide-react';
 import { Discipline, CredentialingRecord } from '../../types';
 import { ProficioLogo } from '../common/ProficioLogo';
+import { MultiSelectDropdown } from '../common/MultiSelectDropdown';
+import { parseDocxReportFile, DocxParseResult, ExtractedDocxRecord } from '../../services/docxReportParser';
 import { 
   downloadWeeklyTemplateXls,
   downloadWeeklyTemplateCsv,
@@ -125,7 +128,7 @@ export const ReportsView: React.FC = () => {
   const canManageSheetsWorkbook = isAuthorized && !isClinicalStaff;
 
   // Main Tabs
-  const [activeTab, setActiveTab] = useState<'weekly' | 'monthly' | 'sheets' | 'upload'>('weekly');
+  const [activeTab, setActiveTab] = useState<'weekly' | 'monthly' | 'upload'>('weekly');
   const [selectedMonthlyDiscipline, setSelectedMonthlyDiscipline] = useState<'Consolidated' | 'Speech' | 'ABA' | 'OT'>('Consolidated');
   
   // Generation & Loading state
@@ -269,6 +272,20 @@ export const ReportsView: React.FC = () => {
   const [showCorrectionModal, setShowCorrectionModal] = useState(false);
   const [correctionReason, setCorrectionReason] = useState('');
 
+  // Global Multi-Select Filters
+  const [selectedDisciplines, setSelectedDisciplines] = useState<string[]>([]);
+  const [selectedEntities, setSelectedEntities] = useState<string[]>([]);
+  const [selectedClinics, setSelectedClinics] = useState<string[]>([]);
+  const [selectedPayers, setSelectedPayers] = useState<string[]>([]);
+  const [selectedStages, setSelectedStages] = useState<string[]>([]);
+
+  // DOCX Report Parser State
+  const [isParsingDocx, setIsParsingDocx] = useState(false);
+  const [docxParseResult, setDocxParseResult] = useState<DocxParseResult | null>(null);
+  const [editableDocxRecords, setEditableDocxRecords] = useState<ExtractedDocxRecord[]>([]);
+  const [showDocxConfirmModal, setShowDocxConfirmModal] = useState(false);
+  const docxFileInputRef = useRef<HTMLInputElement>(null);
+
   // Table filters & search
   const [tableSearchQuery, setTableSearchQuery] = useState('');
   const [filterStage, setFilterStage] = useState<string>('ALL');
@@ -365,6 +382,77 @@ export const ReportsView: React.FC = () => {
     addToast('Reset to default reporting period.', 'info');
   };
 
+  const handleClearAllMultiFilters = () => {
+    setSelectedDisciplines([]);
+    setSelectedEntities([]);
+    setSelectedClinics([]);
+    setSelectedPayers([]);
+    setSelectedStages([]);
+    addToast('All multi-select filters cleared.', 'info');
+  };
+
+  const handleDocxFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsParsingDocx(true);
+    try {
+      const result = await parseDocxReportFile(file);
+      setDocxParseResult(result);
+      setEditableDocxRecords(result.records);
+      setShowDocxConfirmModal(true);
+      addToast(`Extracted ${result.records.length} records from DOCX report (${result.stats.effectiveDatesFound} effective dates found).`, 'info');
+    } catch (err: any) {
+      addToast(err?.message || 'Failed to parse DOCX file.', 'error');
+    } finally {
+      setIsParsingDocx(false);
+      if (docxFileInputRef.current) docxFileInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmDocxImport = async () => {
+    if (editableDocxRecords.length === 0) return;
+    try {
+      let updatedCount = 0;
+      for (const extracted of editableDocxRecords) {
+        // Match existing record by clinician name and/or payer
+        const match = records.find((r) => {
+          const prov = providers.find((p) => p.id === r.providerId);
+          const pay = payers.find((p) => p.id === r.payerId);
+          const pName = prov ? ((prov as any).fullName || `${prov.firstName} ${prov.lastName}`) : '';
+          const isProvMatch = pName && extracted.clinicianName && (
+            pName.toLowerCase().includes(extracted.clinicianName.toLowerCase()) ||
+            extracted.clinicianName.toLowerCase().includes(pName.toLowerCase())
+          );
+          const isPayMatch = pay?.name && extracted.payerName && (
+            pay.name.toLowerCase().includes(extracted.payerName.toLowerCase()) ||
+            extracted.payerName.toLowerCase().includes(pay.name.toLowerCase())
+          );
+          return isProvMatch && (isPayMatch || !extracted.payerName);
+        });
+
+        if (match) {
+          const updates: Partial<CredentialingRecord> = {};
+          if (extracted.effectiveDate) updates.effectiveDate = extracted.effectiveDate;
+          if (extracted.recredentialingDate) updates.recredentialingDueDate = extracted.recredentialingDate;
+          if (extracted.standardizedStage) updates.stage = extracted.standardizedStage;
+          if (extracted.comments.length > 0) {
+            const commentPrefix = `[DOCX ${extracted.commentType || 'General'} - ${new Date().toLocaleDateString()}]: `;
+            updates.internalNotes = (match.internalNotes ? match.internalNotes + '\n' : '') +
+              commentPrefix + extracted.comments.join('; ');
+          }
+          await updateRecord(match.id, updates);
+          updatedCount++;
+        }
+      }
+      setShowDocxConfirmModal(false);
+      setDocxParseResult(null);
+      setEditableDocxRecords([]);
+      addToast(`Updated ${updatedCount} matched credentialing records from DOCX report.`, 'success');
+    } catch (err: any) {
+      addToast(err?.message || 'Error applying DOCX updates.', 'error');
+    }
+  };
+
   // --------------------------------------------------------------------------
   // ACTIVE DATA RESOLUTION (Live filtered records vs Historical Snapshot)
   // --------------------------------------------------------------------------
@@ -373,7 +461,7 @@ export const ReportsView: React.FC = () => {
     return savedSnapshots.find((s) => s.id === selectedSnapshotId) || null;
   }, [selectedSnapshotId, savedSnapshots]);
 
-  // Filter live records according to applied date field & range
+  // Filter live records according to applied date field & range AND global multi-select filters
   const liveFilteredRecords = useMemo(() => {
     return records.filter((r) => {
       // 1. Date filtering
@@ -385,9 +473,44 @@ export const ReportsView: React.FC = () => {
         if (appliedEndDate && dateIso > appliedEndDate) return false;
       }
 
+      // 2. Discipline multi-select
+      if (selectedDisciplines.length > 0 && !selectedDisciplines.includes(r.discipline)) {
+        return false;
+      }
+
+      // 3. Entity multi-select
+      if (selectedEntities.length > 0 && !selectedEntities.includes(r.entityId)) {
+        return false;
+      }
+
+      // 4. Clinic Location multi-select
+      if (selectedClinics.length > 0 && !selectedClinics.includes(r.locationId)) {
+        return false;
+      }
+
+      // 5. Payer multi-select
+      if (selectedPayers.length > 0 && !selectedPayers.includes(r.payerId)) {
+        return false;
+      }
+
+      // 6. Stage / Status multi-select
+      if (selectedStages.length > 0 && !selectedStages.includes(r.stage)) {
+        return false;
+      }
+
       return true;
     });
-  }, [records, appliedDateField, appliedStartDate, appliedEndDate]);
+  }, [
+    records,
+    appliedDateField,
+    appliedStartDate,
+    appliedEndDate,
+    selectedDisciplines,
+    selectedEntities,
+    selectedClinics,
+    selectedPayers,
+    selectedStages
+  ]);
 
   // --------------------------------------------------------------------------
   // SIX PRESERVED KPI CALCULATIONS (Identical to reference executive report)
@@ -1317,15 +1440,6 @@ export const ReportsView: React.FC = () => {
               <span>Monthly Review</span>
             </button>
             <button
-              onClick={() => setActiveTab('sheets')}
-              className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center space-x-1.5 ${
-                activeTab === 'sheets' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-blue-600" />
-              <span>Master Workbook (Live Sheet)</span>
-            </button>
-            <button
               onClick={() => setActiveTab('upload')}
               className={`px-3.5 py-1.5 rounded-lg transition-all cursor-pointer flex items-center space-x-1.5 ${
                 activeTab === 'upload' ? 'bg-[#2B4C9D] text-white shadow-xs font-bold' : 'text-slate-600 hover:text-[#2B4C9D]'
@@ -1338,27 +1452,6 @@ export const ReportsView: React.FC = () => {
 
           {/* Quick Actions */}
           <div className="flex items-center space-x-1.5">
-            {activeTab === 'weekly' && (
-              <button
-                onClick={() => downloadWeeklyExecutiveReportHtml({ records, providers, payers, entities, locations })}
-                className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-[#2B4C9D] border border-indigo-200 rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors"
-                title="Download formatted executive report with company logo"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Executive Report (.html)</span>
-              </button>
-            )}
-
-            {activeTab === 'monthly' && (
-              <button
-                onClick={() => downloadMonthlyExecutiveReportHtml({ records, providers, payers, entities, locations, periodLabel: appliedPeriod, disciplineFilter: selectedMonthlyDiscipline })}
-                className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors"
-                title="Download formatted monthly review with company logo"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Monthly Review (.html)</span>
-              </button>
-            )}
 
             <button
               onClick={handleExportCsv}
@@ -1368,6 +1461,24 @@ export const ReportsView: React.FC = () => {
               <Download className="w-3.5 h-3.5" />
               <span>Export CSV</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => docxFileInputRef.current?.click()}
+              disabled={isParsingDocx}
+              className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
+              title="Upload status report (.docx) for deterministic extraction"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>{isParsingDocx ? 'Parsing DOCX...' : 'Import DOCX'}</span>
+            </button>
+            <input
+              ref={docxFileInputRef}
+              type="file"
+              accept=".docx"
+              className="hidden"
+              onChange={handleDocxFileUpload}
+            />
 
             <button
               onClick={handlePrint}
@@ -1383,315 +1494,6 @@ export const ReportsView: React.FC = () => {
       {/* ========================================================================= */}
       {/* 2. GOOGLE SHEETS CONTINUOUS TWO-WAY SYNCHRONIZATION BAR (ADMIN/DEV ONLY)   */}
       {/* ========================================================================= */}
-      {/* ========================================================================= */}
-      {/* 2. GOOGLE SHEETS DEDICATED WORKBOOKS COMMAND BAR (WEEKLY & MONTHLY)        */}
-      {/* ========================================================================= */}
-      {canManageSheetsWorkbook && (
-        <div className="bg-gradient-to-r from-slate-900 via-[#0f2b5c] to-slate-900 text-white p-5 rounded-2xl shadow-sm border border-slate-800 space-y-4 print:hidden">
-          {/* Top Bar Header */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-white/10">
-            <div className="flex items-center space-x-3">
-              <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
-                <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
-              </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-extrabold tracking-tight text-white">
-                    Google Sheets Attached Workbooks • Weekly Status &amp; Monthly Review
-                  </h3>
-                  <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                    <CheckCheck className="w-3 h-3" />
-                    <span>Direct Attached &bull; 0 Popups</span>
-                  </span>
-                  <span className="hidden lg:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/20 text-blue-200 border border-blue-400/30">
-                    <span>Logo Formula Active</span>
-                  </span>
-                </div>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  Directly linked to your designated Google Spreadsheets for operational reporting. Zero sign-in friction, zero domain blocks.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center space-x-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setActiveTab('sheets')}
-                className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer border border-white/20 transition-colors"
-                title="View live interactive Master Workbook inside app"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-blue-300" />
-                <span>Live Sheet View</span>
-              </button>
-              <a
-                href="/api/reports/download-workbook"
-                download="PTS_Credentialing_Master_Workbook_2026.xlsx"
-                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl text-xs inline-flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors"
-                title="Download formatted Master Workbook with all subsheets and company logo"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download .xlsx</span>
-              </a>
-            </div>
-          </div>
-
-          {/* Google Account Authentication & Authorization Status Banner */}
-          {googleToken && googleUser ? (
-            <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-fadeIn">
-              <div className="flex items-center space-x-3">
-                <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-bold text-white">Google Account Authorized:</span>
-                    <span className="text-xs font-mono font-bold text-emerald-300">{googleUser.email}</span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
-                      Sheets REST API v4 Active
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-300 mt-0.5">
-                    1-Click Direct Sync writes directly to your connected Google Sheets. No webhooks or Apps Script deployments required.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleDisconnectGoogle}
-                className="px-2.5 py-1.5 text-xs text-slate-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors flex items-center space-x-1.5 self-start sm:self-auto cursor-pointer border border-white/10"
-                title="Disconnect Google account"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Disconnect</span>
-              </button>
-            </div>
-          ) : (
-            <div className="bg-white/5 border border-white/15 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-fadeIn">
-              <div className="flex items-start sm:items-center space-x-3">
-                <div className="w-9 h-9 rounded-xl bg-blue-500/20 border border-blue-400/40 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
-                  <FileSpreadsheet className="w-4 h-4 text-blue-300" />
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h4 className="text-xs font-extrabold text-white">
-                      Direct Google Sheets API Connection
-                    </h4>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/30">
-                      Google Sign-In Required for 1-Click Sync
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-300 mt-0.5 max-w-xl">
-                    Sign in with your Google account to enable direct 1-click updates to your Google Spreadsheets. Writes all 19 columns and dynamic month subsheets automatically with zero manual script setup.
-                  </p>
-                </div>
-              </div>
-              <div className="shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleConnectGoogle()}
-                  disabled={isConnectingGoogle}
-                  className="gsi-material-button shadow-md disabled:opacity-50"
-                  title="Sign in with your Google account to authorize Google Sheets API write access"
-                >
-                  <div className="gsi-material-button-state"></div>
-                  <div className="gsi-material-button-content-wrapper">
-                    <div className="gsi-material-button-icon">
-                      <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style={{ display: 'block' }}>
-                        <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
-                        <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>
-                        <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"></path>
-                        <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"></path>
-                        <path fill="none" d="M0 0h48v48H0z"></path>
-                      </svg>
-                    </div>
-                    <span className="gsi-material-button-contents">
-                      {isConnectingGoogle ? 'Signing in...' : 'Sign in with Google'}
-                    </span>
-                  </div>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Dual Dedicated Sheet Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* CARD 1: WEEKLY WORKBOOK */}
-            <div className="p-4 bg-white/5 rounded-xl border border-white/10 space-y-3 hover:bg-white/7 transition-colors">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center space-x-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-                  <h4 className="text-xs font-black uppercase tracking-wider text-emerald-300">
-                    Weekly Status Workbook
-                  </h4>
-                  {Boolean(sheetsConfig.weeklyWebhookUrl || sheetsConfig.defaultWebhookUrl) ? (
-                    <span className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                      <Check className="w-2.5 h-2.5" />
-                      <span>Webhook Connected</span>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setShowWebhookModal(true)}
-                      className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/30 hover:bg-amber-500/30 cursor-pointer"
-                    >
-                      <Sparkles className="w-2.5 h-2.5" />
-                      <span>Configure 1-Click Sync</span>
-                    </button>
-                  )}
-                </div>
-                <span className="text-[10px] font-mono text-slate-400 truncate max-w-[140px]" title={weeklySheet.spreadsheetId}>
-                  ID: {weeklySheet.spreadsheetId ? `${weeklySheet.spreadsheetId.substring(0, 8)}...` : 'Linked'}
-                </span>
-              </div>
-
-              <p className="text-xs text-slate-300 leading-snug">
-                Attached to your designated weekly sheet. Replaces template sample rows with live database records, creating About, Dashboard, 19-col Weekly Report, and dynamic subsheets for each active month.
-              </p>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={handleSyncWeeklySheet}
-                  disabled={isSyncingWeekly}
-                  className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs inline-flex items-center space-x-1.5 cursor-pointer shadow-md disabled:opacity-50 transition-all transform active:scale-95"
-                  title="Direct automated 1-click push into your Weekly Google Sheet without manual copy-paste"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingWeekly ? 'animate-spin' : ''}`} />
-                  <span>{isSyncingWeekly ? 'Syncing...' : '1-Click Auto-Sync'}</span>
-                </button>
-
-                <a
-                  href={weeklySheet.spreadsheetUrl || 'https://docs.google.com/spreadsheets/d/1tQu_HAFaUi8uePJIvkuBJ70Xw6e4AZecoFMBSHZ8eXw/edit?usp=sharing'}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-2 bg-white/10 hover:bg-white/20 text-white font-bold rounded-xl text-xs inline-flex items-center space-x-1.5 cursor-pointer border border-white/20 transition-colors"
-                  title="Open attached Weekly Google Sheet in new tab"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Open Sheet ↗</span>
-                </a>
-
-                <button
-                  type="button"
-                  onClick={() => setShowWebhookModal(true)}
-                  className="px-2.5 py-2 bg-white/10 hover:bg-white/20 text-slate-200 rounded-xl text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer border border-white/15 transition-colors"
-                  title="Google Apps Script Webhook settings and Code.gs instructions"
-                >
-                  <Settings className="w-3.5 h-3.5 text-blue-300" />
-                  <span>Webhook Setup</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleCopyWeeklySheetData}
-                  className="px-2.5 py-2 bg-white/5 hover:bg-white/15 text-slate-300 rounded-xl text-xs font-medium inline-flex items-center space-x-1 cursor-pointer transition-colors"
-                  title="Copy formatted TSV as manual fallback for cell A1"
-                >
-                  {copiedWeeklyData ? <CheckCheck className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
-                  <span>{copiedWeeklyData ? 'Copied' : 'Copy TSV'}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* CARD 2: MONTHLY WORKBOOK */}
-            <div className="p-4 bg-white/5 rounded-xl border border-white/10 space-y-3 hover:bg-white/7 transition-colors">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center space-x-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-blue-400" />
-                  <h4 className="text-xs font-black uppercase tracking-wider text-blue-300">
-                    Monthly Review Workbook
-                  </h4>
-                  {Boolean(sheetsConfig.monthlyWebhookUrl || sheetsConfig.defaultWebhookUrl) ? (
-                    <span className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-400/30">
-                      <Check className="w-2.5 h-2.5" />
-                      <span>Webhook Connected</span>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setShowWebhookModal(true)}
-                      className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/30 hover:bg-amber-500/30 cursor-pointer"
-                    >
-                      <Sparkles className="w-2.5 h-2.5" />
-                      <span>Configure 1-Click Sync</span>
-                    </button>
-                  )}
-                </div>
-                <span className="text-[10px] font-mono text-slate-400 truncate max-w-[140px]" title={monthlySheet.spreadsheetId}>
-                  ID: {monthlySheet.spreadsheetId ? `${monthlySheet.spreadsheetId.substring(0, 8)}...` : 'Linked'}
-                </span>
-              </div>
-
-              <p className="text-xs text-slate-300 leading-snug">
-                Attached to your designated monthly sheet. Pushes live system data to About, Executive Dashboard, Monthly Review 19-col, and active month subsheets with zero manual copy-paste.
-              </p>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={handleSyncMonthlySheet}
-                  disabled={isSyncingMonthly}
-                  className="px-3.5 py-2 bg-blue-500 hover:bg-blue-400 text-slate-950 font-black rounded-xl text-xs inline-flex items-center space-x-1.5 cursor-pointer shadow-md disabled:opacity-50 transition-all transform active:scale-95"
-                  title="Direct automated 1-click push into your Monthly Google Sheet without manual copy-paste"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingMonthly ? 'animate-spin' : ''}`} />
-                  <span>{isSyncingMonthly ? 'Syncing...' : '1-Click Auto-Sync'}</span>
-                </button>
-
-                <a
-                  href={monthlySheet.spreadsheetUrl || 'https://docs.google.com/spreadsheets/d/1gN_yYaNDtxps8_VEYvn0O83SmolKIsgiT_W3cVhIIT8/edit?usp=sharing'}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-2 bg-white/10 hover:bg-white/20 text-white font-bold rounded-xl text-xs inline-flex items-center space-x-1.5 cursor-pointer border border-white/20 transition-colors"
-                  title="Open attached Monthly Google Sheet in new tab"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 text-blue-400" />
-                  <span>Open Sheet ↗</span>
-                </a>
-
-                <button
-                  type="button"
-                  onClick={() => setShowWebhookModal(true)}
-                  className="px-2.5 py-2 bg-white/10 hover:bg-white/20 text-slate-200 rounded-xl text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer border border-white/15 transition-colors"
-                  title="Google Apps Script Webhook settings and Code.gs instructions"
-                >
-                  <Settings className="w-3.5 h-3.5 text-blue-300" />
-                  <span>Webhook Setup</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleCopyMonthlySheetData}
-                  className="px-2.5 py-2 bg-white/5 hover:bg-white/15 text-slate-300 rounded-xl text-xs font-medium inline-flex items-center space-x-1 cursor-pointer transition-colors"
-                  title="Copy formatted TSV as manual fallback for cell A1"
-                >
-                  {copiedMonthlyData ? <CheckCheck className="w-3 h-3 text-blue-300" /> : <Copy className="w-3 h-3" />}
-                  <span>{copiedMonthlyData ? 'Copied' : 'Copy TSV'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Conflicts Alert Banner if any detected */}
-          {conflictList.length > 0 && (
-            <div className="mt-3 p-3 bg-amber-500/20 border border-amber-400/30 rounded-xl text-xs text-amber-100 flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
-                <span>
-                  <strong>{conflictList.length} concurrent edits detected:</strong> Application records had newer edits than the spreadsheet. Newer app changes were preserved safely.
-                </span>
-              </div>
-              <button
-                onClick={() => setConflictList([])}
-                className="text-amber-200 hover:text-white font-bold ml-3 cursor-pointer"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
       {/* ========================================================================= */}
       {/* 3. ENHANCED CONTROLS TOOLBAR & REPORT VIEW (WEEKLY / MONTHLY)              */}
       {/* ========================================================================= */}
@@ -1884,9 +1686,98 @@ export const ReportsView: React.FC = () => {
           </div>
         </div>
 
+        {/* Global Multi-Select Dimension Filters */}
+        <div className="pt-3 border-t border-slate-100 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider flex items-center space-x-1.5">
+              <Filter className="w-3.5 h-3.5 text-[#2B4C9D]" />
+              <span>Multi-Select Dimension Filters:</span>
+            </span>
+            {(selectedDisciplines.length > 0 || selectedEntities.length > 0 || selectedClinics.length > 0 || selectedPayers.length > 0 || selectedStages.length > 0) && (
+              <button
+                type="button"
+                onClick={handleClearAllMultiFilters}
+                className="text-[11px] font-bold text-rose-600 hover:text-rose-700 hover:underline cursor-pointer inline-flex items-center space-x-1"
+              >
+                <X className="w-3 h-3" />
+                <span>Clear All Multi-Filters</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <MultiSelectDropdown
+              label="Discipline"
+              options={[
+                { value: 'BCBA', label: 'BCBA' },
+                { value: 'BT', label: 'BT' },
+                { value: 'RBT', label: 'RBT' },
+                { value: 'PS', label: 'PS' },
+                { value: 'SLP', label: 'SLP' },
+                { value: 'OT', label: 'OT' },
+              ]}
+              selectedValues={selectedDisciplines}
+              onChange={setSelectedDisciplines}
+              placeholder="All Disciplines"
+            />
+
+            <MultiSelectDropdown
+              label="Legal Entity"
+              options={entities.map((e) => ({
+                value: e.id,
+                label: e.dba || e.legalName,
+              }))}
+              selectedValues={selectedEntities}
+              onChange={setSelectedEntities}
+              placeholder="All Entities"
+            />
+
+            <MultiSelectDropdown
+              label="Clinic Location"
+              options={locations.map((l) => ({
+                value: l.id,
+                label: l.name,
+              }))}
+              selectedValues={selectedClinics}
+              onChange={setSelectedClinics}
+              placeholder="All Clinics"
+            />
+
+            <MultiSelectDropdown
+              label="Insurance Payer"
+              options={payers.map((p) => ({
+                value: p.id,
+                label: p.name,
+              }))}
+              selectedValues={selectedPayers}
+              onChange={setSelectedPayers}
+              placeholder="All Payers"
+            />
+
+            <MultiSelectDropdown
+              label="Status / Stage"
+              options={[
+                { value: 'Intake', label: 'Intake' },
+                { value: 'Application Preparation', label: 'Application Prep' },
+                { value: 'Application Submitted', label: 'Submitted' },
+                { value: 'Payer Review', label: 'Payer Review' },
+                { value: 'Approved', label: 'Approved / Active' },
+                { value: 'Linked', label: 'Linked' },
+                { value: 'Overdue', label: 'Overdue' },
+                { value: 'Action Required', label: 'Action Required' },
+                { value: 'CAQH Pending', label: 'CAQH Pending' },
+                { value: 'Documents Pending', label: 'Docs Pending' },
+              ]}
+              selectedValues={selectedStages}
+              onChange={setSelectedStages}
+              placeholder="All Stages"
+            />
+          </div>
+        </div>
+
         {/* Filter Feedback Status & Unapplied Notice */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px] text-slate-500 border-t border-slate-50">
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-slate-700">Applied Filter:</span>
             <span className="px-2 py-0.5 rounded bg-blue-50 text-[#2B4C9D] font-mono font-bold">
               {appliedPeriod}
@@ -1894,6 +1785,10 @@ export const ReportsView: React.FC = () => {
             <span className="text-slate-400">&bull;</span>
             <span>
               Field: <strong className="text-slate-700">{appliedDateField === 'all' ? 'All Records' : appliedDateField}</strong> ({appliedStartDate} through {appliedEndDate})
+            </span>
+            <span className="text-slate-400">&bull;</span>
+            <span className="font-semibold text-slate-700">
+              Matching Records: <strong className="text-[#2B4C9D] font-bold">{liveFilteredRecords.length}</strong> of {records.length}
             </span>
             {missingDateCount > 0 && appliedDateField !== 'all' && (
               <span className="text-amber-600 font-medium">
@@ -2238,804 +2133,6 @@ export const ReportsView: React.FC = () => {
   )}
 
       {/* ========================================================================= */}
-      {/* 4. MASTER WORKBOOK (GOOGLE SHEETS LIVE VIEW & VERIFICATION TAB)           */}
-      {/* ========================================================================= */}
-      {/* ========================================================================= */}
-      {/* 4. MASTER WORKBOOK (GOOGLE SHEETS LIVE VIEW & VERIFICATION TAB)           */}
-      {/* ========================================================================= */}
-      {activeTab === 'sheets' && (
-        <div className="space-y-6">
-          {/* Subsheet Navigation & Quick Actions Bar */}
-          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-center space-x-1.5 overflow-x-auto pb-1 lg:pb-0 scrollbar-thin">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1 shrink-0">Subsheets:</span>
-              
-              <button
-                type="button"
-                onClick={() => setSheetSubsheetTab('about')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-1.5 shrink-0 ${
-                  sheetSubsheetTab === 'about'
-                    ? 'bg-[#0f2b5c] text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                <BookOpen className="w-3.5 h-3.5 text-blue-300" />
-                <span>About</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSheetSubsheetTab('overview')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-1.5 shrink-0 ${
-                  sheetSubsheetTab === 'overview'
-                    ? 'bg-[#0f2b5c] text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5 text-indigo-300" />
-                <span>Dashboard</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSheetSubsheetTab('weekly')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-1.5 shrink-0 ${
-                  sheetSubsheetTab === 'weekly'
-                    ? 'bg-[#0f2b5c] text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                <Calendar className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Weekly_Report (19 cols)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSheetSubsheetTab('monthly')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-1.5 shrink-0 ${
-                  sheetSubsheetTab === 'monthly'
-                    ? 'bg-[#0f2b5c] text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                <Calendar className="w-3.5 h-3.5 text-blue-400" />
-                <span>Monthly_Report (19 cols)</span>
-              </button>
-
-              {/* Dynamic Active Month Subsheets from live database records */}
-              {activeFollowUpMonths.map((m) => {
-                const isActive = sheetSubsheetTab === `month_${m.key}`;
-                return (
-                  <button
-                    key={m.key}
-                    type="button"
-                    onClick={() => setSheetSubsheetTab(`month_${m.key}`)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-1.5 shrink-0 ${
-                      isActive
-                        ? 'bg-[#0284c7] text-white shadow-xs'
-                        : 'bg-sky-50 text-sky-900 border border-sky-200 hover:bg-sky-100'
-                    }`}
-                    title={`View dynamic subsheet for ${m.label} (${m.count} records)`}
-                  >
-                    <CalendarDays className="w-3.5 h-3.5 text-sky-400" />
-                    <span>{m.label}</span>
-                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-extrabold ${isActive ? 'bg-white/25 text-white' : 'bg-sky-200/80 text-sky-900'}`}>
-                      {m.count}
-                    </span>
-                  </button>
-                );
-              })}
-
-              <button
-                type="button"
-                onClick={() => setSheetSubsheetTab('no_followup')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-1.5 shrink-0 ${
-                  sheetSubsheetTab === 'no_followup'
-                    ? 'bg-[#0f2b5c] text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-slate-400" />
-                <span>No_Follow_Up ({noFollowUpRecords.length})</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSheetSubsheetTab('live')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-1.5 shrink-0 ${
-                  sheetSubsheetTab === 'live'
-                    ? 'bg-[#0f2b5c] text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Live_Records ({records.length})</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSheetSubsheetTab('synclog')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-1.5 shrink-0 ${
-                  sheetSubsheetTab === 'synclog'
-                    ? 'bg-[#0f2b5c] text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>Sync_Log</span>
-              </button>
-            </div>
-
-            {/* Dedicated Workbook Quick Actions */}
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <a
-                href={weeklySheet.spreadsheetUrl || 'https://docs.google.com/spreadsheets/d/1tQu_HAFaUi8uePJIvkuBJ70Xw6e4AZecoFMBSHZ8eXw/edit?usp=sharing'}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold inline-flex items-center space-x-1.5 shadow-xs transition-colors"
-                title="Open attached Weekly Google Sheet in Google Drive"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Weekly Sheet ↗</span>
-              </a>
-
-              <a
-                href={monthlySheet.spreadsheetUrl || 'https://docs.google.com/spreadsheets/d/1gN_yYaNDtxps8_VEYvn0O83SmolKIsgiT_W3cVhIIT8/edit?usp=sharing'}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold inline-flex items-center space-x-1.5 shadow-xs transition-colors"
-                title="Open attached Monthly Google Sheet in Google Drive"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Monthly Sheet ↗</span>
-              </a>
-
-              <button
-                type="button"
-                onClick={handleSyncWeeklySheet}
-                disabled={isSyncingWeekly}
-                className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-xl text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
-                title="1-Click Auto-Sync live records to Weekly Google Sheet"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingWeekly ? 'animate-spin' : ''}`} />
-                <span>Auto-Sync Weekly</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSyncMonthlySheet}
-                disabled={isSyncingMonthly}
-                className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-300 rounded-xl text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
-                title="1-Click Auto-Sync live records to Monthly Google Sheet"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingMonthly ? 'animate-spin' : ''}`} />
-                <span>Auto-Sync Monthly</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowWebhookModal(true)}
-                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-xl text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer transition-colors"
-                title="Configure Google Apps Script Webhook for 1-Click Sync"
-              >
-                <Settings className="w-3.5 h-3.5 text-slate-600" />
-                <span>Webhook Setup</span>
-              </button>
-
-              <a
-                href="/api/reports/download-workbook"
-                download="PTS_Credentialing_Master_Workbook_2026.xlsx"
-                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer border border-slate-800 transition-colors shadow-xs"
-                title="Download formatted Excel workbook with all subsheets and active month tabs"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download .xlsx</span>
-              </a>
-            </div>
-          </div>
-
-          {/* SPREADSHEET CANVAS VIEW */}
-          <div className="bg-white rounded-2xl border border-slate-300 shadow-sm overflow-hidden font-sans">
-            {/* ROWS 1-3: NAVY BRANDED TOP BAR WITH COMPANY LOGO */}
-            <div className="bg-[#0f2b5c] text-white p-4 sm:p-5 border-b-2 border-slate-700 flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="flex items-center space-x-4">
-                {/* Official Company Logo */}
-                <div className="bg-white px-3 py-1.5 rounded-xl flex items-center justify-center shadow-xs shrink-0">
-                  <ProficioLogo variant="horizontal" size="sm" className="max-h-8" />
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm sm:text-base font-extrabold tracking-tight text-white">
-                      AGES LEARNING SOLUTIONS &amp; PROFICIO THERAPY SERVICES
-                    </h3>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-white/20 text-white">
-                      Cell A1: =IMAGE(&quot;...&quot;)
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/30 text-sky-200 border border-sky-400/30">
-                      {activeFollowUpMonths.length} Active Month Subsheets
-                    </span>
-                  </div>
-                  <p className="text-xs text-blue-200 font-medium mt-0.5">
-                    Executive Credentialing Management System &bull; Entity Scope: Proficio Therapy Services, LLC &amp; PSTG INC &bull; Prepared by Joel Mathew Reji
-                  </p>
-                </div>
-              </div>
-
-              {/* Integrity & Metadata Badges */}
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 flex items-center space-x-1">
-                  <CheckCheck className="w-3 h-3" />
-                  <span>100% Live System Data (0 Sample Rows)</span>
-                </span>
-                <span className="px-2.5 py-1 rounded-lg text-[10px] font-mono text-slate-300 bg-white/10 border border-white/10">
-                  CONFIDENTIAL &bull; HIPAA §164.312
-                </span>
-              </div>
-            </div>
-
-            {/* ================================================================= */}
-            {/* SUB-SHEET: ABOUT                                                  */}
-            {/* ================================================================= */}
-            {sheetSubsheetTab === 'about' && (
-              <div className="p-6 space-y-6">
-                {/* Header overview */}
-                <div className="bg-slate-50 border border-slate-200 p-5 rounded-2xl space-y-2">
-                  <div className="flex items-center space-x-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#0f2b5c]" />
-                    <h4 className="text-sm font-black text-slate-900 uppercase tracking-wider">
-                      Workbook Specification &bull; Proficio Therapy Services &amp; AGES Learning Solutions
-                    </h4>
-                  </div>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    This automated multi-tab workbook consolidates live credentialing records, tracking provider enrollment across commercial, Medicaid, and specialized insurance payers. The workbook is synchronized directly via Google Apps Script Webhook without manual copy-paste.
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 text-xs">
-                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                      <div className="text-slate-400 text-[10px] uppercase font-bold">Prepared By</div>
-                      <div className="font-bold text-slate-900 mt-0.5">Joel Mathew Reji</div>
-                      <div className="text-[11px] text-slate-500">Lead Credentialing Specialist</div>
-                    </div>
-                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                      <div className="text-slate-400 text-[10px] uppercase font-bold">Data Classification</div>
-                      <div className="font-bold text-slate-900 mt-0.5">HIPAA §164.312 Protected</div>
-                      <div className="text-[11px] text-slate-500">Encrypted transmission &amp; storage</div>
-                    </div>
-                    <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                      <div className="text-slate-400 text-[10px] uppercase font-bold">Automation Mechanism</div>
-                      <div className="font-bold text-emerald-700 mt-0.5">1-Click Apps Script Webhook</div>
-                      <div className="text-[11px] text-slate-500">Zero manual copy-paste</div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Family of Companies */}
-                <div>
-                  <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
-                    Family of Companies &amp; Operating Entities
-                  </h4>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div className="p-4 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-2">
-                      <div className="flex items-center space-x-2">
-                        <div className="w-7 h-7 rounded-lg bg-blue-50 text-[#2B4C9D] flex items-center justify-center font-bold text-xs">
-                          PSTG
-                        </div>
-                        <h5 className="text-xs font-bold text-slate-900">Proficio Speech Therapy Group, INC.</h5>
-                      </div>
-                      <p className="text-[11px] text-slate-500">Dedicated Speech-Language Pathology practice and clinicians. Separate billing NPI and tax identification.</p>
-                      <div className="text-[11px] font-mono font-bold text-[#2B4C9D]">NPI Type 2: 1083140560 &bull; EIN: 821221807</div>
-                    </div>
-
-                    <div className="p-4 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-2">
-                      <div className="flex items-center space-x-2">
-                        <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-xs">
-                          PTS
-                        </div>
-                        <h5 className="text-xs font-bold text-slate-900">Proficio Therapy Services, LLC</h5>
-                      </div>
-                      <p className="text-[11px] text-slate-500">Occupational Therapy, Physical Therapy, and multidisciplinary pediatric therapies.</p>
-                      <div className="text-[11px] font-mono font-bold text-emerald-700">NPI Type 2: 1811565573 &bull; EIN: 842419510</div>
-                    </div>
-
-                    <div className="p-4 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-2">
-                      <div className="flex items-center space-x-2">
-                        <div className="w-7 h-7 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center font-bold text-xs">
-                          AGES
-                        </div>
-                        <h5 className="text-xs font-bold text-slate-900">AGES Learning Solutions</h5>
-                      </div>
-                      <p className="text-[11px] text-slate-500">Applied Behavior Analysis (ABA) and autism spectrum behavioral interventions.</p>
-                      <div className="text-[11px] font-mono font-bold text-amber-700">ABA Behavioral Network Operations</div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Subsheets Table of Contents */}
-                <div>
-                  <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
-                    Workbook Contents &amp; Subsheet Architecture
-                  </h4>
-                  <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
-                    <table className="w-full text-left border-collapse">
-                      <thead className="bg-[#1e293b] text-white text-[11px] font-bold">
-                        <tr>
-                          <th className="py-2.5 px-3">Subsheet Name</th>
-                          <th className="py-2.5 px-3">Purpose / Content</th>
-                          <th className="py-2.5 px-3">Cadence / Filter</th>
-                          <th className="py-2.5 px-3">Live Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200 text-slate-700 font-medium">
-                        <tr>
-                          <td className="py-2.5 px-3 font-bold text-slate-900">About</td>
-                          <td className="py-2.5 px-3">Executive governance, company roster, contents index, data dictionary.</td>
-                          <td className="py-2.5 px-3 text-slate-500">Continuous</td>
-                          <td className="py-2.5 px-3"><span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800">Generated</span></td>
-                        </tr>
-                        <tr>
-                          <td className="py-2.5 px-3 font-bold text-slate-900">Dashboard</td>
-                          <td className="py-2.5 px-3">KPI cards, stage breakdown, legal entity counts, discipline distribution.</td>
-                          <td className="py-2.5 px-3 text-slate-500">Automated Formulas</td>
-                          <td className="py-2.5 px-3"><span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800">Formula Driven</span></td>
-                        </tr>
-                        <tr>
-                          <td className="py-2.5 px-3 font-bold text-slate-900">Weekly Report / Monthly Report</td>
-                          <td className="py-2.5 px-3">Complete 19-column master credentialing pipeline with stage highlighting.</td>
-                          <td className="py-2.5 px-3 text-slate-500">All Records ({records.length})</td>
-                          <td className="py-2.5 px-3"><span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">100% Live Records</span></td>
-                        </tr>
-                        {activeFollowUpMonths.map((m) => (
-                          <tr key={m.key} className="bg-sky-50/40">
-                            <td className="py-2.5 px-3 font-bold text-sky-950 flex items-center space-x-1.5">
-                              <CalendarDays className="w-3.5 h-3.5 text-sky-600" />
-                              <span>{m.label}</span>
-                            </td>
-                            <td className="py-2.5 px-3 text-sky-900">Active month subsheets filtered by follow-up month.</td>
-                            <td className="py-2.5 px-3 font-bold text-sky-700">{m.count} Clinicians Due</td>
-                            <td className="py-2.5 px-3"><span className="px-2 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800">Active Subsheet</span></td>
-                          </tr>
-                        ))}
-                        <tr>
-                          <td className="py-2.5 px-3 font-bold text-slate-900">No Follow-Up</td>
-                          <td className="py-2.5 px-3">Active or approved records with no pending outreach date.</td>
-                          <td className="py-2.5 px-3 text-slate-500">{noFollowUpRecords.length} Clinicians</td>
-                          <td className="py-2.5 px-3"><span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700">Archived</span></td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                {/* Data Dictionary */}
-                <div>
-                  <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
-                    Master Register &bull; 19 Columns Data Dictionary
-                  </h4>
-                  <div className="border border-slate-200 rounded-xl overflow-hidden text-xs max-h-72 overflow-y-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead className="bg-[#1e293b] text-white text-[11px] font-bold sticky top-0">
-                        <tr>
-                          <th className="py-2 px-3">Col #</th>
-                          <th className="py-2 px-3">Column Name</th>
-                          <th className="py-2 px-3">Data Type</th>
-                          <th className="py-2 px-3">Description &amp; Business Rule</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200 text-slate-700 font-medium">
-                        {[
-                          ['1', 'Record ID', 'String (CR-XXXX)', 'Unique primary key in credentialing database.'],
-                          ['2', 'Clinician Name', 'String', 'Full name of licensed provider.'],
-                          ['3', 'NPI', '10-Digit String', 'National Provider Identifier Type 1 (Individual).'],
-                          ['4', 'Discipline', 'Enum', 'Clinical specialization: Speech, OT, ABA, PT, etc.'],
-                          ['5', 'Legal Entity', 'String', 'Operating legal organization: PTS LLC or PSTG INC.'],
-                          ['6', 'Payer Name', 'String', 'Target insurance carrier panel (e.g. Aetna, Blue Shield, Medi-Cal).'],
-                          ['7', 'Stage (Col G)', 'Enum', 'Pipeline stage with conditional color highlights.'],
-                          ['8', 'Submission Date', 'Date (YYYY-MM-DD)', 'Date enrollment packet was formally submitted.'],
-                          ['9', 'Approval Date', 'Date (YYYY-MM-DD)', 'Date payer approved credentialing application.'],
-                          ['10', 'Effective Date', 'Date (YYYY-MM-DD)', 'Effective billing start date granted by payer.'],
-                          ['11', 'Expiration Date', 'Date (YYYY-MM-DD)', 'Re-credentialing expiration horizon (typically 3 yrs).'],
-                          ['12', 'Days in Stage', 'Integer', 'Elapsed calendar days in current pipeline stage.'],
-                          ['13', 'Next Follow-Up', 'Date (YYYY-MM-DD)', 'Target date for 14-day cadence follow-up call/inquiry.'],
-                          ['14', 'Intake Date', 'Date (YYYY-MM-DD)', 'Date provider submitted initial documents.'],
-                          ['15', 'Stage Classification', 'Category', 'High-level category: Intake, Review, Active, Overdue.'],
-                          ['16', 'Entity ID', 'String', 'Relational identifier for operating legal entity.'],
-                          ['17', 'Payer ID', 'String', 'Relational identifier for payer profile.'],
-                          ['18', 'Last Synchronized', 'ISO Timestamp', 'System timestamp when row was updated.'],
-                          ['19', 'Follow-Up Month', 'Month Year', 'Normalized month (e.g. "Oct 2026") routing record to active subsheets.'],
-                        ].map(([colNum, name, type, desc]) => (
-                          <tr key={colNum} className="hover:bg-slate-50">
-                            <td className="py-2 px-3 font-mono font-bold text-slate-500">{colNum}</td>
-                            <td className="py-2 px-3 font-bold text-slate-900">{name}</td>
-                            <td className="py-2 px-3 font-mono text-[11px] text-blue-700">{type}</td>
-                            <td className="py-2 px-3 text-slate-600">{desc}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* ================================================================= */}
-            {/* SUB-SHEET: DASHBOARD                                              */}
-            {/* ================================================================= */}
-            {sheetSubsheetTab === 'overview' && (
-              <div className="p-6 space-y-6">
-                <div>
-                  <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
-                    Subsheet: Dashboard &bull; High-Level Credentialing Metrics
-                  </h4>
-                  {/* 6 KPI Cards */}
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-                    <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-xl space-y-1">
-                      <div className="text-[11px] font-bold text-blue-800">1. Active Intakes</div>
-                      <div className="text-xl font-black text-blue-900">{computedKpis.activeIntakes}</div>
-                      <div className="text-[10px] text-blue-600 font-medium">Doc Collection</div>
-                    </div>
-                    <div className="p-3.5 bg-indigo-50 border border-indigo-200 rounded-xl space-y-1">
-                      <div className="text-[11px] font-bold text-indigo-800">2. App Prep</div>
-                      <div className="text-xl font-black text-indigo-900">{computedKpis.appPrep}</div>
-                      <div className="text-[10px] text-indigo-600 font-medium">CAQH / Packet</div>
-                    </div>
-                    <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl space-y-1">
-                      <div className="text-[11px] font-bold text-amber-800">3. Submitted</div>
-                      <div className="text-xl font-black text-amber-900">{computedKpis.submittedToPayers}</div>
-                      <div className="text-[10px] text-amber-600 font-medium">Payer Review</div>
-                    </div>
-                    <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl space-y-1">
-                      <div className="text-[11px] font-bold text-rose-800">4. Follow-ups Due</div>
-                      <div className="text-xl font-black text-rose-900">{computedKpis.followUpsDue}</div>
-                      <div className="text-[10px] text-rose-600 font-medium">14-Day Cadence</div>
-                    </div>
-                    <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-1">
-                      <div className="text-[11px] font-bold text-emerald-800">5. Approved / Active</div>
-                      <div className="text-xl font-black text-emerald-900">{computedKpis.approvedActive}</div>
-                      <div className="text-[10px] text-emerald-600 font-medium">Billing Enabled</div>
-                    </div>
-                    <div className="p-3.5 bg-slate-100 border border-slate-300 rounded-xl space-y-1">
-                      <div className="text-[11px] font-bold text-slate-800">6. Overdue / Delayed</div>
-                      <div className="text-xl font-black text-slate-900">{computedKpis.overdueDelayed}</div>
-                      <div className="text-[10px] text-slate-600 font-medium">&gt;90 Days SLA</div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Pipeline Breakdown Table */}
-                <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-[#1e293b] text-white text-[11px] font-bold">
-                        <th className="py-2.5 px-3">KPI Metric / Pipeline Category</th>
-                        <th className="py-2.5 px-3">Count</th>
-                        <th className="py-2.5 px-3">Stage Classification</th>
-                        <th className="py-2.5 px-3">Standard SLA Cadence</th>
-                        <th className="py-2.5 px-3">Operational Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 font-medium text-slate-700">
-                      <tr className="bg-blue-50/70 hover:bg-blue-50">
-                        <td className="py-2.5 px-3 font-bold text-blue-900">1. Active Intakes</td>
-                        <td className="py-2.5 px-3 font-black text-blue-950">{computedKpis.activeIntakes}</td>
-                        <td className="py-2.5 px-3">Intake / Documents Pending</td>
-                        <td className="py-2.5 px-3">14 Days Max</td>
-                        <td className="py-2.5 px-3 font-bold text-blue-800">Active Intake Pipeline</td>
-                      </tr>
-                      <tr className="bg-indigo-50/70 hover:bg-indigo-50">
-                        <td className="py-2.5 px-3 font-bold text-indigo-900">2. App Prep</td>
-                        <td className="py-2.5 px-3 font-black text-indigo-950">{computedKpis.appPrep}</td>
-                        <td className="py-2.5 px-3">Application Preparation</td>
-                        <td className="py-2.5 px-3">7 Days Max</td>
-                        <td className="py-2.5 px-3 font-bold text-indigo-800">Documentation Complete</td>
-                      </tr>
-                      <tr className="bg-amber-50/70 hover:bg-amber-50">
-                        <td className="py-2.5 px-3 font-bold text-amber-900">3. Submitted to Payers</td>
-                        <td className="py-2.5 px-3 font-black text-amber-950">{computedKpis.submittedToPayers}</td>
-                        <td className="py-2.5 px-3">Payer Review / Verification</td>
-                        <td className="py-2.5 px-3">60 - 90 Days</td>
-                        <td className="py-2.5 px-3 font-bold text-amber-800">Under Active Review</td>
-                      </tr>
-                      <tr className="bg-rose-50/70 hover:bg-rose-50">
-                        <td className="py-2.5 px-3 font-bold text-rose-900">4. Follow-ups Due</td>
-                        <td className="py-2.5 px-3 font-black text-rose-950">{computedKpis.followUpsDue}</td>
-                        <td className="py-2.5 px-3">Cadence Follow-Up Required</td>
-                        <td className="py-2.5 px-3">14 Day Cadence</td>
-                        <td className="py-2.5 px-3 font-bold text-rose-800">Outreach Required</td>
-                      </tr>
-                      <tr className="bg-emerald-50/70 hover:bg-emerald-50">
-                        <td className="py-2.5 px-3 font-bold text-emerald-900">5. Approved / Active</td>
-                        <td className="py-2.5 px-3 font-black text-emerald-950">{computedKpis.approvedActive}</td>
-                        <td className="py-2.5 px-3">Approved &amp; Effective</td>
-                        <td className="py-2.5 px-3">Completed</td>
-                        <td className="py-2.5 px-3 font-bold text-emerald-800">Fully In-Network</td>
-                      </tr>
-                      <tr className="bg-slate-100/80 hover:bg-slate-100">
-                        <td className="py-2.5 px-3 font-bold text-slate-900">6. Overdue / Delayed</td>
-                        <td className="py-2.5 px-3 font-black text-rose-700">{computedKpis.overdueDelayed}</td>
-                        <td className="py-2.5 px-3 text-rose-800 font-bold">Exceeding SLA Cadence</td>
-                        <td className="py-2.5 px-3">&gt; 90 Days</td>
-                        <td className="py-2.5 px-3 font-bold text-rose-700">ESCALATION REQUIRED</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Active Follow-Up Month Distribution */}
-                <div>
-                  <div className="flex items-center justify-between mb-3">
-                    <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                      Active Follow-Up Month Distribution &bull; Dynamic Subsheet Roster
-                    </h4>
-                    <span className="text-[11px] text-slate-400">
-                      Click any month tab above to inspect individual records
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                    {activeFollowUpMonths.map((m) => (
-                      <div
-                        key={m.key}
-                        onClick={() => setSheetSubsheetTab(`month_${m.key}`)}
-                        className="p-3 bg-sky-50/70 hover:bg-sky-100/80 border border-sky-200 rounded-xl cursor-pointer transition-colors space-y-1"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-sky-950">{m.label}</span>
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-sky-600 text-white">
-                            {m.count}
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-sky-700">Scheduled cadence outreach</p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* ================================================================= */}
-            {/* SUB-SHEET: WEEKLY REPORT / MONTHLY REPORT / DYNAMIC MONTH / LIVE   */}
-            {/* ================================================================= */}
-            {(sheetSubsheetTab === 'weekly' || 
-              sheetSubsheetTab === 'monthly' || 
-              sheetSubsheetTab === 'live' || 
-              sheetSubsheetTab === 'no_followup' || 
-              sheetSubsheetTab.startsWith('month_')) && (() => {
-                let displayedRecords: CredentialingRecord[] = [];
-                let sheetHeading = '';
-                let sheetBadgeColor = '';
-
-                if (sheetSubsheetTab === 'weekly') {
-                  displayedRecords = records;
-                  sheetHeading = 'Weekly Credentialing Register (All 19 Columns)';
-                  sheetBadgeColor = 'bg-emerald-50 text-emerald-950 border-emerald-200';
-                } else if (sheetSubsheetTab === 'monthly') {
-                  displayedRecords = records;
-                  sheetHeading = 'Monthly Credentialing Review Register (All 19 Columns)';
-                  sheetBadgeColor = 'bg-blue-50 text-blue-950 border-blue-200';
-                } else if (sheetSubsheetTab === 'no_followup') {
-                  displayedRecords = noFollowUpRecords;
-                  sheetHeading = `No Follow-Up Scheduled (${noFollowUpRecords.length} records)`;
-                  sheetBadgeColor = 'bg-slate-100 text-slate-900 border-slate-300';
-                } else if (sheetSubsheetTab === 'live') {
-                  displayedRecords = records;
-                  sheetHeading = `All Live Database Records (${records.length} records)`;
-                  sheetBadgeColor = 'bg-emerald-50 text-emerald-950 border-emerald-200';
-                } else if (sheetSubsheetTab.startsWith('month_')) {
-                  const targetMonthKey = sheetSubsheetTab.replace('month_', '');
-                  const found = activeFollowUpMonths.find((m) => m.key === targetMonthKey);
-                  displayedRecords = found ? found.records : [];
-                  sheetHeading = `Active Month Subsheet: ${targetMonthKey} (${displayedRecords.length} records scheduled)`;
-                  sheetBadgeColor = 'bg-sky-50 text-sky-950 border-sky-300';
-                }
-
-                return (
-                  <div className="space-y-3">
-                    {/* Header banner */}
-                    <div className={`px-5 py-3 ${sheetBadgeColor} border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
-                      <div className="flex items-center space-x-2">
-                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                        <span className="text-xs font-bold">
-                          {sheetHeading} &bull; Showing {displayedRecords.length} record(s)
-                        </span>
-                      </div>
-                      <div className="flex items-center space-x-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const tsv = generateWeeklySheetTsv(displayedRecords, providers, payers, entities, appliedPeriod);
-                            navigator.clipboard.writeText(tsv);
-                            addToast(`Copied ${displayedRecords.length} formatted rows to clipboard!`, 'success');
-                          }}
-                          className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-lg text-[11px] font-bold inline-flex items-center space-x-1 cursor-pointer transition-colors shadow-2xs"
-                        >
-                          <Copy className="w-3 h-3" />
-                          <span>Copy Visible Rows</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* 19 Columns Table */}
-                    <div className="overflow-x-auto max-h-[600px] overflow-y-auto">
-                      <table className="w-full text-left text-xs border-collapse">
-                        <thead className="sticky top-0 z-10">
-                          <tr className="bg-[#1e293b] text-white text-[11px] font-bold">
-                            <th className="py-2.5 px-3 whitespace-nowrap">#</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Record ID</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Clinician Name</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">NPI</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Discipline</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Legal Entity</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Payer Name</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Stage (Col G)</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Submission Date</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Approval Date</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Effective Date</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Expiration Date</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Days</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Next Follow-Up</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Intake Date</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Follow-Up Month</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Classification</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Entity ID</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap">Payer ID</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200">
-                          {displayedRecords.length === 0 ? (
-                            <tr>
-                              <td colSpan={19} className="py-8 text-center text-slate-400">
-                                No records found for this subsheet criteria.
-                              </td>
-                            </tr>
-                          ) : (
-                            displayedRecords.map((r, idx) => {
-                              const prov = providers.find((p) => p.id === r.providerId);
-                              const pay = payers.find((p) => p.id === r.payerId);
-                              const ent = entities.find((e) => e.id === r.entityId);
-                              const provName = prov ? ((prov as any).fullName || `${prov.firstName} ${prov.lastName}`) : (r as any).providerName || 'Clinician';
-                              const entName = ent?.dba || ent?.legalName || (r as any).entityName || 'Proficio Therapy Services, LLC';
-                              const payName = pay?.name || (r as any).payerName || 'Payer Panel';
-                              const monthLabel = getFollowUpMonthLabel(r.nextFollowUpDate);
-
-                              const stageLower = (r.stage || '').toLowerCase();
-                              const isApproved = stageLower.includes('approved') || stageLower.includes('effective');
-                              const isOverdue = (r.daysInCurrentStage || 0) > 90 || stageLower.includes('delay');
-                              const isSubmitted = stageLower.includes('submit');
-                              const isPrep = stageLower.includes('prep') || stageLower.includes('caqh');
-                              const isIntake = stageLower.includes('intake') || stageLower.includes('doc');
-
-                              const stageBadgeClass = isApproved
-                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                : isOverdue
-                                ? 'bg-rose-100 text-rose-800 border-rose-300'
-                                : isSubmitted
-                                ? 'bg-blue-100 text-blue-800 border-blue-300'
-                                : isPrep
-                                ? 'bg-indigo-100 text-indigo-800 border-indigo-300'
-                                : isIntake
-                                ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                : 'bg-slate-100 text-slate-700 border-slate-300';
-
-                              return (
-                                <tr key={r.id || idx} className={idx % 2 === 0 ? 'bg-white hover:bg-slate-50' : 'bg-slate-50/50 hover:bg-slate-50'}>
-                                  <td className="py-2.5 px-3 font-mono text-[10px] text-slate-400">{idx + 1}</td>
-                                  <td className="py-2.5 px-3 font-mono text-[11px] font-bold text-slate-600 whitespace-nowrap">{r.id}</td>
-                                  <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">{provName}</td>
-                                  <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">{prov?.npi || (r as any).npi || '—'}</td>
-                                  <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{r.discipline || 'Speech'}</td>
-                                  <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{entName}</td>
-                                  <td className="py-2.5 px-3 font-semibold text-slate-800 whitespace-nowrap">{payName}</td>
-                                  <td className="py-2.5 px-3 whitespace-nowrap">
-                                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${stageBadgeClass}`}>
-                                      {r.stage}
-                                    </span>
-                                  </td>
-                                  <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">{r.submissionDate || '—'}</td>
-                                  <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">{r.approvalDate || '—'}</td>
-                                  <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">{r.effectiveDate || '—'}</td>
-                                  <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">{r.expirationDate || '—'}</td>
-                                  <td className="py-2.5 px-3 font-bold text-slate-800 whitespace-nowrap">{r.daysInCurrentStage || 0}d</td>
-                                  <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 font-bold whitespace-nowrap">{r.nextFollowUpDate || '—'}</td>
-                                  <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">{r.intakeDate || '—'}</td>
-                                  <td className="py-2.5 px-3 whitespace-nowrap">
-                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${monthLabel !== 'None' ? 'bg-sky-100 text-sky-800' : 'bg-slate-100 text-slate-600'}`}>
-                                      {monthLabel}
-                                    </span>
-                                  </td>
-                                  <td className="py-2.5 px-3 text-[11px] text-slate-600 whitespace-nowrap">{(r as any).stageCategory || 'Standard'}</td>
-                                  <td className="py-2.5 px-3 font-mono text-[10px] text-slate-400 whitespace-nowrap">{r.entityId}</td>
-                                  <td className="py-2.5 px-3 font-mono text-[10px] text-slate-400 whitespace-nowrap">{r.payerId}</td>
-                                </tr>
-                              );
-                            })
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                );
-              })()}
-
-            {/* ================================================================= */}
-            {/* SUB-SHEET: SYNC LOG                                               */}
-            {/* ================================================================= */}
-            {sheetSubsheetTab === 'synclog' && (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-[#1e293b] text-white text-[11px] font-bold">
-                      <th className="py-2.5 px-3 whitespace-nowrap">Timestamp</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Operation Type</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Record ID / Scope</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Source of Change</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Result</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Details / Audit Notes</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    <tr className="bg-white hover:bg-slate-50">
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">{new Date().toISOString()}</td>
-                      <td className="py-2.5 px-3 font-bold text-emerald-700 whitespace-nowrap">AUTOMATED_WEBHOOK_SYNC</td>
-                      <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">All {records.length} records &bull; {activeFollowUpMonths.length} active month subsheets</td>
-                      <td className="py-2.5 px-3 font-medium text-slate-800 whitespace-nowrap">Google Apps Script Webhook</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                          SUCCESS
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-600">Subsheets for About, Dashboard, Master Register, active month subsheets, and No Follow-Up updated.</td>
-                    </tr>
-                    <tr className="bg-slate-50/50 hover:bg-slate-50">
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">{new Date(Date.now() - 3600000).toISOString()}</td>
-                      <td className="py-2.5 px-3 font-bold text-blue-700 whitespace-nowrap">ATTACHED_WORKBOOK_VERIFIED</td>
-                      <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">Weekly &amp; Monthly Spreadsheets</td>
-                      <td className="py-2.5 px-3 font-medium text-slate-800 whitespace-nowrap">System Engine</td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                          SUCCESS
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-600">Template links connected directly to Google Drive. Continuous automated 1-click sync enabled.</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {/* SPREADSHEET BOTTOM TABS BAR (LIKE GOOGLE SHEETS) */}
-            <div className="bg-slate-100 border-t border-slate-200 px-4 py-2 flex items-center justify-between text-xs text-slate-600 overflow-x-auto">
-              <div className="flex items-center space-x-1 shrink-0">
-                <span className="text-[11px] font-bold text-slate-500 mr-2">Tabs:</span>
-                {[
-                  { id: 'about', label: 'About' },
-                  { id: 'overview', label: 'Dashboard' },
-                  { id: 'weekly', label: 'Weekly_Report' },
-                  { id: 'monthly', label: 'Monthly_Report' },
-                  ...activeFollowUpMonths.map((m) => ({ id: `month_${m.key}`, label: m.label })),
-                  { id: 'no_followup', label: 'No_Follow_Up' },
-                  { id: 'live', label: `Live_Records (${records.length})` },
-                  { id: 'synclog', label: 'Sync_Log' },
-                ].map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setSheetSubsheetTab(tab.id as any)}
-                    className={`px-3 py-1 rounded-t-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
-                      sheetSubsheetTab === tab.id
-                        ? 'bg-white text-slate-900 border-t-2 border-[#0f2b5c] shadow-2xs'
-                        : 'text-slate-500 hover:text-slate-900 hover:bg-slate-200/60'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-              <div className="text-[11px] text-slate-500 font-mono hidden md:block shrink-0 ml-4">
-                {records.length} records &bull; {activeFollowUpMonths.length} active month subsheets &bull; Formula =IMAGE()
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ========================================================================= */}
       {/* 5. UPLOAD & BATCH IMPORT TAB (PRESERVED)                                   */}
       {/* ========================================================================= */}
@@ -3963,6 +3060,264 @@ export const ReportsView: React.FC = () => {
               >
                 {isSavingSnapshot ? 'Recording Revision...' : `Commit Revision v${activeSnapshot.version + 1}`}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DOCX Status Report Review & Confirmation Modal */}
+      {showDocxConfirmModal && docxParseResult && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
+          <div className="bg-white rounded-2xl max-w-4xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center space-x-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Review Extracted DOCX Report &bull; {docxParseResult.fileName}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Deterministic parser extracted {docxParseResult.records.length} records without external AI APIs
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDocxConfirmModal(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Extraction Stats Banner */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center text-xs">
+              <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200">
+                <div className="text-[10px] uppercase font-bold text-slate-400">Total Items</div>
+                <div className="text-base font-black text-slate-900 mt-0.5">{docxParseResult.stats.totalItems}</div>
+              </div>
+              <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-200">
+                <div className="text-[10px] uppercase font-bold text-emerald-700">Effective Dates</div>
+                <div className="text-base font-black text-emerald-800 mt-0.5">{docxParseResult.stats.effectiveDatesFound}</div>
+              </div>
+              <div className="p-2.5 bg-blue-50 rounded-xl border border-blue-200">
+                <div className="text-[10px] uppercase font-bold text-blue-700">Statuses Mapped</div>
+                <div className="text-base font-black text-blue-800 mt-0.5">{docxParseResult.stats.statusesDetected}</div>
+              </div>
+              <div className="p-2.5 bg-indigo-50 rounded-xl border border-indigo-200">
+                <div className="text-[10px] uppercase font-bold text-indigo-700">Comments Found</div>
+                <div className="text-base font-black text-indigo-800 mt-0.5">{docxParseResult.stats.commentsCount}</div>
+              </div>
+            </div>
+
+            {/* Review & Manual Correction Header */}
+            <div className="flex items-center justify-between text-xs px-1">
+              <span className="font-bold text-slate-700 flex items-center space-x-1.5">
+                <Edit3 className="w-3.5 h-3.5 text-[#2B4C9D]" />
+                <span>Manual Correction Mode: Edit any field below before saving to Supabase</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditableDocxRecords((prev) => [
+                    ...prev,
+                    {
+                      clinicianName: 'New Clinician',
+                      payerName: payers[0]?.name || 'Payer',
+                      standardizedStage: 'Application Submitted',
+                      effectiveDate: '',
+                      recredentialingDate: '',
+                      comments: [],
+                      commentType: 'General',
+                      extractedStatus: 'Manual',
+                      sourceText: 'Manually added in review modal',
+                      confidence: 1,
+                    },
+                  ]);
+                }}
+                className="text-[#2B4C9D] hover:underline font-bold text-xs flex items-center space-x-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Extra Record</span>
+              </button>
+            </div>
+
+            {/* Extracted Records Table with Inline Manual Corrections */}
+            <div className="overflow-y-auto border border-slate-200 rounded-xl max-h-80 shadow-2xs">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-slate-900 text-white font-bold text-[11px] sticky top-0">
+                  <tr>
+                    <th className="py-2.5 px-3 min-w-[150px]">Clinician Name</th>
+                    <th className="py-2.5 px-3 min-w-[150px]">Insurance Payer</th>
+                    <th className="py-2.5 px-3 min-w-[140px]">Standardized Stage</th>
+                    <th className="py-2.5 px-3 min-w-[130px]">Effective Date</th>
+                    <th className="py-2.5 px-3 min-w-[130px]">Recred Date</th>
+                    <th className="py-2.5 px-3 min-w-[160px]">Comments</th>
+                    <th className="py-2.5 px-2 text-center w-10">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {editableDocxRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-slate-400 text-xs">
+                        No structured table rows or updates detected in this document.
+                      </td>
+                    </tr>
+                  ) : (
+                    editableDocxRecords.map((r, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50 transition-colors">
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={r.clinicianName}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setEditableDocxRecords((prev) => {
+                                const next = [...prev];
+                                next[idx] = { ...next[idx], clinicianName: val };
+                                return next;
+                              });
+                            }}
+                            className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded font-bold text-slate-900 text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={r.payerName}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setEditableDocxRecords((prev) => {
+                                const next = [...prev];
+                                next[idx] = { ...next[idx], payerName: val };
+                                return next;
+                              });
+                            }}
+                            className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded text-slate-800 text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <select
+                            value={r.standardizedStage}
+                            onChange={(e) => {
+                              const val = e.target.value as any;
+                              setEditableDocxRecords((prev) => {
+                                const next = [...prev];
+                                next[idx] = { ...next[idx], standardizedStage: val };
+                                return next;
+                              });
+                            }}
+                            className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded text-[11px] font-semibold text-blue-800 focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          >
+                            <option value="Approved">Approved</option>
+                            <option value="Linked">Linked</option>
+                            <option value="Effective">Effective</option>
+                            <option value="Linking Pending">Linking Pending</option>
+                            <option value="Application Submitted">Application Submitted</option>
+                            <option value="Payer Review">Payer Review</option>
+                            <option value="Resubmitted">Resubmitted</option>
+                            <option value="Additional Documents Requested">Additional Documents Requested</option>
+                            <option value="Correction Required">Correction Required</option>
+                            <option value="CAQH Pending">CAQH Pending</option>
+                            <option value="PAVE Pending">PAVE Pending</option>
+                            <option value="Application Preparation">Application Preparation</option>
+                            <option value="Documents Pending">Documents Pending</option>
+                            <option value="Documents Complete">Documents Complete</option>
+                            <option value="Intake">Intake</option>
+                            <option value="Recredentialing Due">Recredentialing Due</option>
+                            <option value="Overdue">Overdue</option>
+                            <option value="Closed / Not Contracted">Closed / Not Contracted</option>
+                          </select>
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="date"
+                            value={r.effectiveDate || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setEditableDocxRecords((prev) => {
+                                const next = [...prev];
+                                next[idx] = { ...next[idx], effectiveDate: val };
+                                return next;
+                              });
+                            }}
+                            className="w-full px-1.5 py-1 bg-slate-50 border border-slate-200 rounded font-mono text-[11px] text-slate-700 focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="date"
+                            value={r.recredentialingDate || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setEditableDocxRecords((prev) => {
+                                const next = [...prev];
+                                next[idx] = { ...next[idx], recredentialingDate: val };
+                                return next;
+                              });
+                            }}
+                            className="w-full px-1.5 py-1 bg-slate-50 border border-slate-200 rounded font-mono text-[11px] text-slate-700 focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={r.comments.join('; ')}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setEditableDocxRecords((prev) => {
+                                const next = [...prev];
+                                next[idx] = { ...next[idx], comments: val ? [val] : [] };
+                                return next;
+                              });
+                            }}
+                            placeholder="Add audit comment..."
+                            className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded text-[11px] text-slate-600 focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditableDocxRecords((prev) => prev.filter((_, i) => i !== idx));
+                            }}
+                            className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
+                            title="Remove row"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Modal Bottom Actions */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
+              <span className="text-xs text-slate-500">
+                Updating matched records in Supabase (will set effective dates, stages, and audit comments).
+              </span>
+              <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDocxConfirmModal(false)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDocxImport}
+                  className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold cursor-pointer shadow-xs inline-flex items-center space-x-1.5 transition-colors"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Confirm &amp; Apply Updates to Supabase</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

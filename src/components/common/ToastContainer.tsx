@@ -38,11 +38,25 @@ const ToastItem: React.FC<ToastItemProps> = ({ toast, onDismiss }) => {
     switch (toast.type) {
       case 'success':
         return {
-          icon: <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />,
+          icon: (
+            <div className="relative flex items-center justify-center w-6 h-6 shrink-0">
+              <svg className="w-6 h-6 text-emerald-400 animate-in zoom-in-50 duration-300" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="10" className="stroke-emerald-500/30 fill-emerald-500/20" strokeWidth="2" />
+                <path
+                  d="M7 12.5L10.5 16L17 9"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="animate-in fade-in duration-500"
+                />
+              </svg>
+            </div>
+          ),
           badge: 'Success',
-          badgeClass: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30',
-          barColor: 'bg-emerald-500',
-          borderClass: 'border-emerald-500/40',
+          badgeClass: 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40 shadow-xs font-bold',
+          barColor: 'bg-emerald-400',
+          borderClass: 'border-emerald-500/50 shadow-emerald-950/40',
         };
       case 'error':
         return {

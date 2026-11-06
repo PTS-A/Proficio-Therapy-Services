@@ -1,0 +1,80 @@
+Insurances,Discipline,State
+Aetna CA,ABA,CA
+Blue Shield of California,ABA,CA
+Magellan,ABA,CA
+Anthem,ABA,CA
+Valley Health Plan,ABA,CA
+Select Health,ABA,CA
+UHC,ABA,CA
+Santa Clara Family Health Plan,ABA,CA
+Tricare,ABA,CA
+Medi-Cal (Pave),ABA,CA
+Anthem Medi-Cal,ABA,CA
+Health Plan of San Mateo,ABA,CA
+Contra Costa Health Plan,ABA,CA
+Alameda Alliance for Health,ABA,CA
+Partnership HealthPlan of California,ABA,CA
+Catalight,ABA,CA
+Carelon,ABA,CA
+Select Health,ABA,UT
+University of Utah,ABA,UT
+Molina Utah,ABA,UT
+UHC,ABA,UT
+Cigna,ABA,UT
+Aetna UT,ABA,UT
+Tricare,ABA,UT
+Magellan,ABA,UT
+Medicaid UT,ABA,UT
+California,Speech,CA
+Aetna Preferred Therapy,Speech,CA
+Cigna,Speech,CA
+Blue Shield of California,Speech,CA
+Anthem,Speech,CA
+Valley Health Plan,Speech,CA
+Select Health,Speech,CA
+UHC,Speech,CA
+Santa Clara Family Health Plan,Speech,CA
+TriWest,Speech,CA
+Medi-Cal (Pave),Speech,CA
+Health Plan of San Mateo,Speech,CA
+Contra Costa Health Plan,Speech,CA
+Partnership HealthPlan of California,Speech,CA
+Sutter Health,Speech,CA
+Health Plan of San Joaquin,Speech,CA
+Vivant Health,Speech,CA
+ASH,Speech,CA
+Hill Physicians Group,Speech,CA
+Alameda Alliance,Speech,CA
+CHCN,Speech,CA
+UT Medicaid,Speech,UT
+Molina UT,Speech,UT
+University of UT,Speech,UT
+Regence of UT,Speech,UT
+Aetna (Western Rehab),Speech,UT
+Cigna,Speech,UT
+Select Health,Speech,UT
+UHC,Speech,UT
+Aetna Preferred Therapy,OT,CA
+Cigna/ASH,OT,CA
+Blue Shield of California,OT,CA
+Anthem,OT,CA
+Valley Health Plan,OT,CA
+UHC,OT,CA
+Santa Clara Family Health Plan,OT,CA
+TriWest,OT,CA
+Medi-Cal,OT,CA
+Health Plan of San Mateo,OT,CA
+Contra Costa Health Plan,OT,CA
+Partnership HealthPlan of California,OT,CA
+Sutter Health,OT,CA
+Vivant Health,OT,CA
+Hill Physicians Group,OT,CA
+Alameda Alliance,OT,CA
+CHCN,OT,CA
+Aetna UT,OT,UT
+Cigna/ASH,OT,UT
+Regence of UT,OT,UT
+Select Health,OT,UT
+Molina UT,OT,UT
+UT Medicaid,OT,UT
+University of UT,OT,UT

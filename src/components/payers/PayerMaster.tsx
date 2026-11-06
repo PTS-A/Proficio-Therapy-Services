@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useCredentialing } from '../../context/CredentialingContext';
 import { Payer, PayerType } from '../../types';
+import { EntityInsuranceConfiguration } from './EntityInsuranceConfiguration';
 import { 
   AlertCircle, 
   Building, 
@@ -17,7 +18,9 @@ import {
   X,
   Users,
   CheckCircle2,
-  Check
+  Check,
+  Table,
+  Layers
 } from 'lucide-react';
 
 interface PayerMasterProps {
@@ -25,6 +28,7 @@ interface PayerMasterProps {
 }
 
 export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplications }) => {
+  const [viewMode, setViewMode] = useState<'directory' | 'entity_config'>('directory');
   const { 
     payers, 
     records, 
@@ -136,29 +140,65 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
 
   return (
     <div className="space-y-4 pb-12">
-      {/* Top Header */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-bold text-slate-900 flex items-center space-x-2">
-            <Building className="w-5 h-5 text-sky-600" />
-            <span>Payer Master Directory (20+ Configured Networks)</span>
-          </h2>
-          <p className="text-xs text-slate-500">
-            Standardized TATs, portals, submission methods, and specific credentialing checklist requirements.
-          </p>
+      {/* View Mode Switcher Header */}
+      <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setViewMode('directory')}
+            className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              viewMode === 'directory'
+                ? 'bg-[#2B4C9D] text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200'
+            }`}
+          >
+            <Building className="w-4 h-4" />
+            <span>Insurance Payers Directory ({payers.length})</span>
+          </button>
+
+          <button
+            onClick={() => setViewMode('entity_config')}
+            className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              viewMode === 'entity_config'
+                ? 'bg-[#2B4C9D] text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200'
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            <span>Entity Insurance Configuration</span>
+          </button>
         </div>
 
-        <button
-          onClick={handleOpenAdd}
-          className="bg-sky-600 hover:bg-sky-700 text-white font-bold px-3.5 py-1.5 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add New Payer</span>
-        </button>
+        {viewMode === 'directory' && (
+          <button
+            onClick={handleOpenAdd}
+            className="bg-sky-600 hover:bg-sky-700 text-white font-bold px-3.5 py-1.5 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add New Payer</span>
+          </button>
+        )}
       </div>
 
-      {/* 2-Column Master Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {/* Render Entity Insurance Configuration View */}
+      {viewMode === 'entity_config' ? (
+        <EntityInsuranceConfiguration />
+      ) : (
+        <>
+          {/* Top Header */}
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 flex items-center space-x-2">
+                <Building className="w-5 h-5 text-sky-600" />
+                <span>Payer Master Directory (20+ Configured Networks)</span>
+              </h2>
+              <p className="text-xs text-slate-500">
+                Standardized TATs, portals, submission methods, and specific credentialing checklist requirements.
+              </p>
+            </div>
+          </div>
+
+          {/* 2-Column Master Layout */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column: Payer List & Filters */}
         <div className="lg:col-span-5 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
           <div className="space-y-2">
@@ -690,6 +730,8 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
             </form>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

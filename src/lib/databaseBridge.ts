@@ -117,3 +117,7 @@ export async function ensureAuth(): Promise<void> {
   return supabaseLib.ensureAuth();
 }
 
+export async function logAuditEvent(entry: any): Promise<void> {
+  return supabaseLib.logAuditEvent(entry);
+}
+

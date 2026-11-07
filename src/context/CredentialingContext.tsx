@@ -59,6 +59,16 @@ import {
   INITIAL_APPLICATION_DOCUMENTS,
   INITIAL_APPLICATION_COMMENTS,
 } from '../data/initialData';
+import { 
+  APPROVED_INSURANCE_PAYERS, 
+  APPROVED_INSURANCE_NAMES, 
+  isApprovedInsurancePayer 
+} from '../data/approvedInsuranceMaster';
+import { 
+  isCatalightPayer, 
+  CATALIGHT_RESTRICTION_MESSAGE, 
+  isPermittedCatalightSpecialization 
+} from '../utils/catalightRestriction';
 import { addBusinessDays, calculateBusinessDays, calculateDaysBetween, getAgingBucket, isFollowUpOverdue } from '../utils/slaCalculator';
 import { validateCredentialingRecord } from '../utils/entityValidation';
 import { safeParseResponse } from '../utils/safeFetch';
@@ -688,11 +698,28 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const approvedNames = new Set(APPROVED_INSURANCE_NAMES.map((n) => n.toLowerCase().trim()));
+          const existingNames = new Set(parsed.map((p: Payer) => p.name.toLowerCase().trim()));
+          const validated: Payer[] = parsed.map((p: Payer): Payer => {
+            if (!approvedNames.has(p.name.toLowerCase().trim())) {
+              return { ...p, isApproved: false, status: 'Legacy', active: false };
+            }
+            return { ...p, isApproved: true, status: 'Active' };
+          });
+          APPROVED_INSURANCE_PAYERS.forEach((ap) => {
+            if (!existingNames.has(ap.name.toLowerCase().trim())) {
+              validated.push(ap);
+            }
+          });
+          return validated;
+
+        }
       } catch (e) {}
     }
-    return INITIAL_PAYERS;
+    return APPROVED_INSURANCE_PAYERS;
   });
+
 
   const [entities, setEntities] = useState<LegalEntity[]>(() => {
     const saved = localStorage.getItem('cred_entities');
@@ -1031,11 +1058,41 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       setDemoEmployees([]);
 
       if (!cloudPayers || cloudPayers.length === 0) {
-        await saveBatch('payers', INITIAL_PAYERS);
-        setPayers(INITIAL_PAYERS);
+        await saveBatch('payers', APPROVED_INSURANCE_PAYERS);
+        setPayers(APPROVED_INSURANCE_PAYERS);
       } else {
-        setPayers(cloudPayers);
+        const approvedNames = new Set(APPROVED_INSURANCE_NAMES.map((n) => n.toLowerCase().trim()));
+        const existingNames = new Set(cloudPayers.map((p) => p.name.toLowerCase().trim()));
+        let needsSync = false;
+
+        const validatedList = cloudPayers.map((p) => {
+          if (!approvedNames.has(p.name.toLowerCase().trim())) {
+            if (p.isApproved !== false || p.status !== 'Legacy') {
+              needsSync = true;
+              return { ...p, isApproved: false, status: 'Legacy' as const, active: false };
+            }
+          } else {
+            if (p.isApproved !== true || p.status !== 'Active') {
+              needsSync = true;
+              return { ...p, isApproved: true, status: 'Active' as const, active: true };
+            }
+          }
+          return p;
+        });
+
+        APPROVED_INSURANCE_PAYERS.forEach((ap) => {
+          if (!existingNames.has(ap.name.toLowerCase().trim())) {
+            validatedList.push(ap);
+            needsSync = true;
+          }
+        });
+
+        if (needsSync) {
+          saveBatch('payers', validatedList).catch(console.error);
+        }
+        setPayers(validatedList);
       }
+
 
       if (!cloudEntities || cloudEntities.length === 0) {
         await saveBatch('entities', INITIAL_LEGAL_ENTITIES);
@@ -2892,8 +2949,25 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       updatedAt: todayStr,
       ...recordData,
     };
+
+    // Strict Catalight Specialization Restriction
+    const targetPayer = payers.find((p) => p.id === newRec.payerId);
+    if (isCatalightPayer(targetPayer?.name || newRec.payerId)) {
+      const prov = providers.find((p) => p.id === newRec.providerId);
+      const isEligible = isPermittedCatalightSpecialization({
+        specialization: (prov as any)?.specialization || (newRec as any)?.specialization,
+        disciplines: prov?.disciplines || [newRec.discipline],
+        providerType: prov?.providerType,
+        credentials: prov?.credentials,
+      });
+      if (!isEligible) {
+        throw new Error(CATALIGHT_RESTRICTION_MESSAGE);
+      }
+    }
+
     setRecords((prev) => [newRec, ...prev]);
     saveDocument('records', newRec.id, newRec).catch(console.error);
+
     return newRec;
   };
 
@@ -3477,6 +3551,43 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const updateProvider = (id: string, updates: Partial<Provider>) => {
+    // Strict Catalight Specialization Restriction check
+    const prov = providers.find((p) => p.id === id);
+    if (prov) {
+      const isEligible = isPermittedCatalightSpecialization({
+        specialization: (prov as any).specialization,
+        disciplines: prov.disciplines,
+        providerType: prov.providerType,
+        credentials: prov.credentials,
+      });
+
+      if (!isEligible) {
+        if (updates.payerEnrollments) {
+          const hasCatalightEnrollment = updates.payerEnrollments.some((e) => {
+            const payerObj = payers.find((pyr) => pyr.id === e.payerId);
+            return (
+              isCatalightPayer(payerObj?.name || e.payerId) &&
+              e.status !== 'Not Applicable' &&
+              e.approvalStatus !== 'Not Applicable'
+            );
+          });
+          if (hasCatalightEnrollment) {
+            throw new Error(CATALIGHT_RESTRICTION_MESSAGE);
+          }
+        }
+        if ((updates as any).credentialedPayerIds) {
+          const hasCatalightId = ((updates as any).credentialedPayerIds as string[]).some((pid) => {
+            const payerObj = payers.find((pyr) => pyr.id === pid);
+            return isCatalightPayer(payerObj?.name || pid);
+          });
+          if (hasCatalightId) {
+            throw new Error(CATALIGHT_RESTRICTION_MESSAGE);
+          }
+        }
+
+      }
+    }
+
     setProviders((prev) => {
       const next = prev.map((p) => {
         if (p.id === id) {
@@ -3489,6 +3600,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       safeStorage.setItem('cred_providers', JSON.stringify(next));
       return next;
     });
+
 
     // If payer enrollments are updated, synchronize with records so dashboard counts update automatically
     if (updates.payerEnrollments) {

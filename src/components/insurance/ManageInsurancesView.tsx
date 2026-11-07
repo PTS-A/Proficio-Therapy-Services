@@ -27,12 +27,18 @@ import {
   Edit3,
   BellRing,
   Info,
-  ArrowLeft
+  ArrowLeft,
+  Lock
 } from 'lucide-react';
 import { safeStorage } from '../../utils/safeStorage';
 import { MultiSelectDropdown, MultiSelectOption } from '../common/MultiSelectDropdown';
 import { AUTHORITATIVE_INSURANCE_ELIGIBILITY } from '../../data/insuranceEligibilityData';
 import { AnimatedSuccessModal } from '../common/AnimatedSuccessModal';
+import { 
+  isCatalightPayer, 
+  CATALIGHT_RESTRICTION_MESSAGE, 
+  isPermittedCatalightSpecialization 
+} from '../../utils/catalightRestriction';
 
 export type MatrixStatus = 'Yes' | 'No' | 'Pending' | 'Custom';
 
@@ -367,6 +373,11 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
   // Determine eligible payers using Authoritative Eligibility intersection
   const eligiblePayers = useMemo(() => {
     return payers.filter((p) => {
+      // Strictly exclude unapproved and legacy payers from new selection and matrix columns
+      if (p.isApproved === false || p.status === 'Legacy' || p.active === false) {
+        return false;
+      }
+
       if (selectedPayerIds.length > 0) {
         if (!selectedPayerIds.includes(p.id)) return false;
       }
@@ -379,6 +390,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
       return true;
     });
   }, [payers, selectedPayerIds, selectedStates]);
+
 
   // Set default individual payer if not selected
   useEffect(() => {
@@ -404,8 +416,23 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
   // Change cell status
   const handleSetCellStatus = (provider: Provider, payer: Payer, newStatus: MatrixStatus) => {
+    // Strict Catalight Specialization Restriction
+    if (newStatus !== 'No' && isCatalightPayer(payer.name || payer.id)) {
+      const isEligible = isPermittedCatalightSpecialization({
+        specialization: (provider as any).specialization,
+        disciplines: provider.disciplines,
+        providerType: provider.providerType,
+        credentials: provider.credentials,
+      });
+      if (!isEligible) {
+        addToast(CATALIGHT_RESTRICTION_MESSAGE, 'error');
+        return;
+      }
+    }
+
     const key = `${provider.id}_${payer.id}`;
     if (newStatus === 'Custom') {
+
       const existingNote = cellCustomNotes[key]?.note || '';
       setCustomNoteModal({
         provider,
@@ -906,56 +933,76 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                             (c) => c.providerId === staff.id && c.payerId === payer.id
                           ).length;
 
+                          const isCatalight = isCatalightPayer(payer.name || payer.id);
+                          const isEligibleForCatalight = !isCatalight || isPermittedCatalightSpecialization({
+                            specialization: (staff as any).specialization,
+                            disciplines: staff.disciplines,
+                            providerType: staff.providerType,
+                            credentials: staff.credentials,
+                          });
+
                           return (
                             <td key={payer.id} className="py-2 px-2.5 border-r border-slate-100 text-center">
-                              <div className="flex items-center justify-center space-x-1">
-                                {/* Status Switcher Pill */}
-                                <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[10px]">
-                                  <button
-                                    onClick={() => handleSetCellStatus(staff, payer, 'Yes')}
-                                    className={`px-1.5 py-0.5 rounded font-bold transition-all cursor-pointer ${
-                                      status === 'Yes'
-                                        ? 'bg-emerald-600 text-white shadow-xs'
-                                        : 'text-slate-500 hover:text-slate-900'
-                                    }`}
-                                    title="Yes (Approved / In-Network)"
-                                  >
-                                    YES
-                                  </button>
-                                  <button
-                                    onClick={() => handleSetCellStatus(staff, payer, 'No')}
-                                    className={`px-1.5 py-0.5 rounded font-bold transition-all cursor-pointer ${
-                                      status === 'No'
-                                        ? 'bg-rose-600 text-white shadow-xs'
-                                        : 'text-slate-500 hover:text-slate-900'
-                                    }`}
-                                    title="No (Excluded / Not Contracted)"
-                                  >
-                                    NO
-                                  </button>
-                                  <button
-                                    onClick={() => handleSetCellStatus(staff, payer, 'Pending')}
-                                    className={`px-1.5 py-0.5 rounded font-bold transition-all cursor-pointer ${
-                                      status === 'Pending'
-                                        ? 'bg-amber-500 text-white shadow-xs'
-                                        : 'text-slate-500 hover:text-slate-900'
-                                    }`}
-                                    title="Pending (In Review)"
-                                  >
-                                    PENDING
-                                  </button>
-                                  <button
-                                    onClick={() => handleSetCellStatus(staff, payer, 'Custom')}
-                                    className={`px-1.5 py-0.5 rounded font-bold transition-all cursor-pointer ${
-                                      status === 'Custom'
-                                        ? 'bg-sky-600 text-white shadow-xs'
-                                        : 'text-slate-500 hover:text-slate-900'
-                                    }`}
-                                    title="Custom Explanation"
-                                  >
-                                    CUSTOM
-                                  </button>
-                                </div>
+                              <div className="flex flex-col items-center justify-center space-y-1">
+                                <div className="flex items-center justify-center space-x-1">
+                                  {isCatalight && !isEligibleForCatalight ? (
+                                    <div
+                                      title={CATALIGHT_RESTRICTION_MESSAGE}
+                                      onClick={() => addToast(CATALIGHT_RESTRICTION_MESSAGE, 'error')}
+                                      className="inline-flex items-center px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed text-[10px] font-semibold"
+                                    >
+                                      <Lock className="w-3 h-3 mr-1 text-slate-400" />
+                                      <span>Restricted</span>
+                                    </div>
+                                  ) : (
+                                    /* Status Switcher Pill */
+                                    <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[10px]">
+                                      <button
+                                        onClick={() => handleSetCellStatus(staff, payer, 'Yes')}
+                                        className={`px-1.5 py-0.5 rounded font-bold transition-all cursor-pointer ${
+                                          status === 'Yes'
+                                            ? 'bg-emerald-600 text-white shadow-xs'
+                                            : 'text-slate-500 hover:text-slate-900'
+                                        }`}
+                                        title="Yes (Approved / In-Network)"
+                                      >
+                                        YES
+                                      </button>
+                                      <button
+                                        onClick={() => handleSetCellStatus(staff, payer, 'No')}
+                                        className={`px-1.5 py-0.5 rounded font-bold transition-all cursor-pointer ${
+                                          status === 'No'
+                                            ? 'bg-rose-600 text-white shadow-xs'
+                                            : 'text-slate-500 hover:text-slate-900'
+                                        }`}
+                                        title="No (Excluded / Not Contracted)"
+                                      >
+                                        NO
+                                      </button>
+                                      <button
+                                        onClick={() => handleSetCellStatus(staff, payer, 'Pending')}
+                                        className={`px-1.5 py-0.5 rounded font-bold transition-all cursor-pointer ${
+                                          status === 'Pending'
+                                            ? 'bg-amber-500 text-white shadow-xs'
+                                            : 'text-slate-500 hover:text-slate-900'
+                                        }`}
+                                        title="Pending (In Review)"
+                                      >
+                                        PENDING
+                                      </button>
+                                      <button
+                                        onClick={() => handleSetCellStatus(staff, payer, 'Custom')}
+                                        className={`px-1.5 py-0.5 rounded font-bold transition-all cursor-pointer ${
+                                          status === 'Custom'
+                                            ? 'bg-sky-600 text-white shadow-xs'
+                                            : 'text-slate-500 hover:text-slate-900'
+                                        }`}
+                                        title="Custom Explanation"
+                                      >
+                                        CUSTOM
+                                      </button>
+                                    </div>
+                                  )}
 
                                 {/* Comment Popup Trigger */}
                                 <button
@@ -999,7 +1046,19 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                                   {customNote}
                                 </div>
                               )}
-                            </td>
+
+                              {isCatalight && !isEligibleForCatalight && status === 'Yes' && (
+                                <div
+                                  className="text-[9px] text-amber-700 bg-amber-50 border border-amber-200 px-1 py-0.5 rounded flex items-center space-x-1 mt-0.5"
+                                  title={CATALIGHT_RESTRICTION_MESSAGE}
+                                >
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  <span>Legacy Ineligible</span>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+
                           );
                         })}
                       </tr>
@@ -1134,41 +1193,78 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                           </td>
 
                           <td className="py-3 px-3 text-center">
-                            <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[10px]">
-                              <button
-                                onClick={() => handleSetCellStatus(staff, activeIndividualPayer, 'Yes')}
-                                className={`px-2 py-1 rounded font-bold cursor-pointer transition-all ${
-                                  status === 'Yes' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
-                                }`}
-                              >
-                                YES
-                              </button>
-                              <button
-                                onClick={() => handleSetCellStatus(staff, activeIndividualPayer, 'No')}
-                                className={`px-2 py-1 rounded font-bold cursor-pointer transition-all ${
-                                  status === 'No' ? 'bg-rose-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
-                                }`}
-                              >
-                                NO
-                              </button>
-                              <button
-                                onClick={() => handleSetCellStatus(staff, activeIndividualPayer, 'Pending')}
-                                className={`px-2 py-1 rounded font-bold cursor-pointer transition-all ${
-                                  status === 'Pending' ? 'bg-amber-500 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
-                                }`}
-                              >
-                                PENDING
-                              </button>
-                              <button
-                                onClick={() => handleSetCellStatus(staff, activeIndividualPayer, 'Custom')}
-                                className={`px-2 py-1 rounded font-bold cursor-pointer transition-all ${
-                                  status === 'Custom' ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
-                                }`}
-                              >
-                                CUSTOM
-                              </button>
-                            </div>
+                            {(() => {
+                              const isCatalight = isCatalightPayer(activeIndividualPayer.name || activeIndividualPayer.id);
+                              const isEligibleForCatalight = !isCatalight || isPermittedCatalightSpecialization({
+                                specialization: (staff as any).specialization,
+                                disciplines: staff.disciplines,
+                                providerType: staff.providerType,
+                                credentials: staff.credentials,
+                              });
+
+                              if (isCatalight && !isEligibleForCatalight) {
+                                return (
+                                  <div className="flex flex-col items-center justify-center space-y-1">
+                                    <div
+                                      title={CATALIGHT_RESTRICTION_MESSAGE}
+                                      onClick={() => addToast(CATALIGHT_RESTRICTION_MESSAGE, 'error')}
+                                      className="inline-flex items-center px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed text-[10px] font-semibold"
+                                    >
+                                      <Lock className="w-3 h-3 mr-1 text-slate-400" />
+                                      <span>Restricted</span>
+                                    </div>
+                                    {status === 'Yes' && (
+                                      <div
+                                        className="text-[9px] text-amber-700 bg-amber-50 border border-amber-200 px-1 py-0.5 rounded flex items-center space-x-1"
+                                        title={CATALIGHT_RESTRICTION_MESSAGE}
+                                      >
+                                        <AlertTriangle className="w-2.5 h-2.5" />
+                                        <span>Legacy Ineligible</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[10px]">
+                                  <button
+                                    onClick={() => handleSetCellStatus(staff, activeIndividualPayer, 'Yes')}
+                                    className={`px-2 py-1 rounded font-bold cursor-pointer transition-all ${
+                                      status === 'Yes' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    YES
+                                  </button>
+                                  <button
+                                    onClick={() => handleSetCellStatus(staff, activeIndividualPayer, 'No')}
+                                    className={`px-2 py-1 rounded font-bold cursor-pointer transition-all ${
+                                      status === 'No' ? 'bg-rose-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    NO
+                                  </button>
+                                  <button
+                                    onClick={() => handleSetCellStatus(staff, activeIndividualPayer, 'Pending')}
+                                    className={`px-2 py-1 rounded font-bold cursor-pointer transition-all ${
+                                      status === 'Pending' ? 'bg-amber-500 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    PENDING
+                                  </button>
+                                  <button
+                                    onClick={() => handleSetCellStatus(staff, activeIndividualPayer, 'Custom')}
+                                    className={`px-2 py-1 rounded font-bold cursor-pointer transition-all ${
+                                      status === 'Custom' ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    CUSTOM
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </td>
+
 
                           <td className="py-3 px-3">
                             {status === 'Custom' && customNote ? (

@@ -582,9 +582,44 @@ export interface PayerContact {
   id: string;
   name: string;
   role: string;
+  title?: string;
   email: string;
   phone: string;
   portalOrDept?: string;
+  department?: string;
+  isPrimary?: boolean;
+  additionalEmails?: string[];
+  additionalPhones?: string[];
+}
+
+export interface PayerPortal {
+  id: string;
+  name: string;
+  category: 'Main Portal' | 'Provider Portal' | 'Credentialing Portal' | 'Claims Portal' | 'Prior Authorization Portal' | string;
+  url: string;
+  notes?: string;
+}
+
+export interface PayerEligibilityRule {
+  id: string;
+  entityId: string;
+  entityName?: string;
+  discipline: 'ABA' | 'Speech' | 'OT' | string;
+  state: 'CA' | 'UT' | string;
+  isActive: boolean;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PayerAuditEntry {
+  id: string;
+  payerId: string;
+  field: string;
+  oldValue: any;
+  newValue: any;
+  changedBy: string;
+  changedAt: string;
 }
 
 export type SubmissionMethod = 
@@ -599,9 +634,14 @@ export type SubmissionMethod =
 export interface Payer {
   id: string;
   name: string;
+  code?: string;
   type: PayerType;
+  isApproved?: boolean;
+  status?: 'Active' | 'Inactive' | 'Legacy';
   portalUrl?: string;
+  portals?: PayerPortal[];
   statesServed: string[];
+  supportedDisciplines?: string[];
   entityIds?: string[]; // Scoped entities (e.g. AGES, Proficio, Child's Play)
   contacts: PayerContact[];
   requiredDocuments: string[];
@@ -613,12 +653,17 @@ export interface Payer {
   requiresPave?: boolean;
   requiresCaqh?: boolean;
   requiresMedicaidId?: boolean;
+  recredentialingCycleDays?: number;
+  credentialingInstructions?: string;
   contactName?: string;
   contactEmail?: string;
   contactPhone?: string;
   notes?: string;
   active: boolean;
+  eligibilityRules?: PayerEligibilityRule[];
+  auditHistory?: PayerAuditEntry[];
 }
+
 
 export interface InsurancePolicyInfo {
   policyNumber: string;

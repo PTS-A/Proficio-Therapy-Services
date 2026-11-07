@@ -38,6 +38,11 @@ import { LegalEntity, Provider, Payer, ProviderPayerEnrollment } from '../../typ
 import { DeleteStaffSafetyModal } from '../modals/DeleteStaffSafetyModal';
 import { canUserEdit, canViewEntity, canViewProvider } from '../../utils/rbac';
 import { ManageInsurancesView } from '../insurance/ManageInsurancesView';
+import { 
+  isCatalightPayer, 
+  CATALIGHT_RESTRICTION_MESSAGE, 
+  isPermittedCatalightSpecialization 
+} from '../../utils/catalightRestriction';
 
 interface ClinicalStaffHubProps {
   onSelectProviderId?: (providerId: string) => void;
@@ -380,8 +385,23 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     payer: Payer, 
     newStatus: 'Submitted' | 'Pending' | 'Approved' | 'Not Applicable'
   ) => {
+    // Strict Catalight Specialization Restriction
+    if (newStatus !== 'Not Applicable' && isCatalightPayer(payer.name || payer.id)) {
+      const isEligible = isPermittedCatalightSpecialization({
+        specialization: (provider as any).specialization,
+        disciplines: provider.disciplines,
+        providerType: provider.providerType,
+        credentials: provider.credentials,
+      });
+      if (!isEligible) {
+        addToast(CATALIGHT_RESTRICTION_MESSAGE, 'error');
+        return;
+      }
+    }
+
     try {
       const existingEnrollments = provider.payerEnrollments || [];
+
       const existingEnrollment = existingEnrollments.find((e) => e.payerId === payer.id);
 
       let updatedEnrollments: ProviderPayerEnrollment[];
@@ -1753,55 +1773,94 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                             </div>
 
                             {/* 4 STATUS BUTTONS: Submitted, Pending, Approved, Not Applicable */}
-                            <div className="flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Submitted')}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                  currentStatus === 'Submitted'
-                                    ? 'bg-blue-600 text-white shadow-xs'
-                                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                                }`}
-                              >
-                                Submitted
-                              </button>
+                            {(() => {
+                              const isCatalight = isCatalightPayer(payer.name || payer.id);
+                              const isEligibleForCatalight = !isCatalight || isPermittedCatalightSpecialization({
+                                specialization: (selectedProfileEmployee as any).specialization,
+                                disciplines: selectedProfileEmployee.disciplines,
+                                providerType: selectedProfileEmployee.providerType,
+                                credentials: selectedProfileEmployee.credentials,
+                              });
 
-                              <button
-                                type="button"
-                                onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Pending')}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                  currentStatus === 'Pending'
-                                    ? 'bg-amber-500 text-white shadow-xs'
-                                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                                }`}
-                              >
-                                Pending
-                              </button>
+                              if (isCatalight && !isEligibleForCatalight) {
+                                return (
+                                  <div className="flex items-center space-x-2 shrink-0">
+                                    <div
+                                      title={CATALIGHT_RESTRICTION_MESSAGE}
+                                      onClick={() => addToast(CATALIGHT_RESTRICTION_MESSAGE, 'error')}
+                                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed flex items-center space-x-1"
+                                    >
+                                      <Lock className="w-3.5 h-3.5 text-slate-400" />
+                                      <span>Restricted to PS/BT/BCBA</span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Not Applicable')}
+                                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                        currentStatus === 'Not Applicable'
+                                          ? 'bg-slate-700 text-white shadow-xs'
+                                          : 'text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200'
+                                      }`}
+                                    >
+                                      Not Applicable
+                                    </button>
+                                  </div>
+                                );
+                              }
 
-                              <button
-                                type="button"
-                                onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Approved')}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                  currentStatus === 'Approved'
-                                    ? 'bg-emerald-600 text-white shadow-xs'
-                                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                                }`}
-                              >
-                                Approved
-                              </button>
+                              return (
+                                <div className="flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Submitted')}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                      currentStatus === 'Submitted'
+                                        ? 'bg-blue-600 text-white shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                                    }`}
+                                  >
+                                    Submitted
+                                  </button>
 
-                              <button
-                                type="button"
-                                onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Not Applicable')}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                  currentStatus === 'Not Applicable'
-                                    ? 'bg-slate-700 text-white shadow-xs'
-                                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                                }`}
-                              >
-                                Not Applicable
-                              </button>
-                            </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Pending')}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                      currentStatus === 'Pending'
+                                        ? 'bg-amber-500 text-white shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                                    }`}
+                                  >
+                                    Pending
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Approved')}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                      currentStatus === 'Approved'
+                                        ? 'bg-emerald-600 text-white shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                                    }`}
+                                  >
+                                    Approved
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Not Applicable')}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                      currentStatus === 'Not Applicable'
+                                        ? 'bg-slate-700 text-white shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                                    }`}
+                                  >
+                                    Not Applicable
+                                  </button>
+                                </div>
+                              );
+                            })()}
+
                           </div>
 
                           {/* IF NOT APPLICABLE */}

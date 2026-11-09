@@ -143,7 +143,7 @@ export const AesasAlertsView: React.FC = () => {
   // Test form state
   const [testTemplateCode, setTestTemplateCode] = useState<string>('pending_reminder');
   const [testRecipientEmail, setTestRecipientEmail] = useState<string>(
-    currentAccount?.email || 'credentialing@proficiotherapy.com'
+    currentAccount?.email || ''
   );
   const [testEmployeeName, setTestEmployeeName] = useState<string>('Ashley Vanderbilt, BCBA');
   const [testPayerName, setTestPayerName] = useState<string>('Blue Shield of California');
@@ -603,7 +603,7 @@ export const AesasAlertsView: React.FC = () => {
                 required
                 value={testRecipientEmail}
                 onChange={(e) => setTestRecipientEmail(e.target.value)}
-                placeholder="credentialing@proficiotherapy.com"
+                placeholder="your.email@domain.com"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
               />
             </div>

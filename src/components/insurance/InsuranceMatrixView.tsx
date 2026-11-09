@@ -289,7 +289,10 @@ export const InsuranceMatrixView: React.FC = () => {
   const handleOpenReminderModal = (provider: Provider, payer: Payer) => {
     const recipient = payer.contactEmail || 
       (payer.contacts && payer.contacts[0]?.email) || 
-      'credentialing@ageslearningsolutions.com';
+      provider.email || 
+      currentAccount?.email || 
+      currentUser?.email || 
+      '';
 
     setReminderModal({
       provider,

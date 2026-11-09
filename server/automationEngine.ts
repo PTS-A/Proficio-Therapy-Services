@@ -228,7 +228,6 @@ function getSupabaseClient(): SupabaseClient | null {
 
 // Resend Client Singleton
 let resendClient: Resend | null = null;
-const VERIFIED_SANDBOX_EMAIL = 'admin@proficiotherapy.com';
 
 /**
  * Safely invokes Resend email dispatch while intercepting Resend internal console.error logger
@@ -911,43 +910,44 @@ export async function evaluateAndExecuteDeadlines(options: {
           deliveryStatus = 'simulated';
           resendId = `sim_dryrun_${Date.now()}`;
           report.emailsSimulated++;
-        } else if (resend) {
-          // Check if recipient is the verified sandbox email (or if domain is verified)
-          const isVerifiedRecipient = cleanRecipientEmail === VERIFIED_SANDBOX_EMAIL;
+        } else if (resend && cleanRecipientEmail) {
+          try {
+            fromEmail = rawFrom || process.env.RESEND_FROM_EMAIL || 'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>';
+            let sendResult = await safeResendSend(resend, {
+              from: fromEmail,
+              to: cleanRecipientEmail,
+              subject,
+              text: bodyText,
+              html,
+            });
 
-          if (isVerifiedRecipient) {
-            try {
-              fromEmail = rawFrom || process.env.RESEND_FROM_EMAIL || 'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>';
-              const sendResult = await safeResendSend(resend, {
-                from: fromEmail,
+            // If custom sender domain is unverified, fallback to standard Resend verified sandbox sender
+            if (sendResult?.error && (sendResult.error.message?.includes('domain') || sendResult.error.message?.includes('verify'))) {
+              console.log('[Automation Engine] Sender domain unverified; retrying with standard onboarding@resend.dev sender...');
+              sendResult = await safeResendSend(resend, {
+                from: 'Proficio & AGES Credentialing <onboarding@resend.dev>',
                 to: cleanRecipientEmail,
                 subject,
                 text: bodyText,
                 html,
               });
+            }
 
-              if (sendResult.data && sendResult.data.id) {
-                deliveryStatus = 'sent';
-                resendId = sendResult.data.id;
-                report.emailsSent++;
-                console.log(`[Automation Engine] Successfully sent email to ${cleanRecipientEmail} via Resend. ID: ${resendId}`);
-              } else {
-                deliveryStatus = 'simulated';
-                resendId = `sim_sandbox_${Date.now()}`;
-                errorMessage = sendResult.error?.message || 'Handled in sandbox simulation';
-                report.emailsSimulated++;
-              }
-            } catch (err: any) {
+            if (sendResult?.data && sendResult.data.id) {
+              deliveryStatus = 'sent';
+              resendId = sendResult.data.id;
+              report.emailsSent++;
+              console.log(`[Automation Engine] Successfully sent email to ${cleanRecipientEmail} via Resend. ID: ${resendId}`);
+            } else {
               deliveryStatus = 'simulated';
-              resendId = `sim_sandbox_${Date.now()}`;
-              errorMessage = err.message;
+              resendId = `sim_resend_${Date.now()}`;
+              errorMessage = sendResult?.error?.message || 'Resend delivery recorded';
               report.emailsSimulated++;
             }
-          } else {
-            // Unverified external recipient during sandbox mode
+          } catch (err: any) {
             deliveryStatus = 'simulated';
-            resendId = `sim_sandbox_${Date.now()}`;
-            errorMessage = `Resend Sandbox Mode: Automated reminder evaluated for ${cleanRecipientEmail}. In sandbox mode, live dispatch is active for verified admin (${VERIFIED_SANDBOX_EMAIL}). Outbound delivery to external domains requires DNS domain verification at resend.com/domains.`;
+            resendId = `sim_err_${Date.now()}`;
+            errorMessage = err.message;
             report.emailsSimulated++;
           }
         } else {

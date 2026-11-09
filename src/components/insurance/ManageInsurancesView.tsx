@@ -508,7 +508,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     setReminderModal({
       provider,
       payer,
-      recipientEmail: provider.email || currentAccount?.email || 'credentialing@proficiotherapy.com',
+      recipientEmail: provider.email || currentAccount?.email || currentUser?.email || '',
       reminderDate: new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0],
       reminderTime: '09:00',
       subject: `Credentialing Follow-up Required: ${provider.firstName} ${provider.lastName} × ${payer.name}`,

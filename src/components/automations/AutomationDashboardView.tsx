@@ -745,7 +745,7 @@ export const AutomationDashboardView: React.FC = () => {
                 required
                 value={testTargetEmail}
                 onChange={(e) => setTestTargetEmail(e.target.value)}
-                placeholder="you@proficiotherapy.com"
+                placeholder="your.email@domain.com"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
               />
               <span className="text-[11px] text-slate-400 mt-1 block">

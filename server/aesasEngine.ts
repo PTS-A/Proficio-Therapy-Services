@@ -50,11 +50,27 @@ export const CREDENTIALING_HEAD_EMAILS: string[] = [];
 
 export const SYSTEM_ADMIN_EMAILS: string[] = [];
 
-export const PRIMARY_ADMIN_EMAIL = 'admin@proficiotherapy.com';
-export const VERIFIED_SANDBOX_EMAIL = 'admin@proficiotherapy.com';
+export function getResendApiKey(): string {
+  if (process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.trim()) {
+    return process.env.RESEND_API_KEY.trim();
+  }
+  if ((globalThis as any).__RESEND_API_KEY) {
+    return (globalThis as any).__RESEND_API_KEY;
+  }
+  try {
+    const configPath = path.join(process.cwd(), 'aesas_config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      if (parsed.resendApiKey && typeof parsed.resendApiKey === 'string' && parsed.resendApiKey.startsWith('re_')) {
+        return parsed.resendApiKey.trim();
+      }
+    }
+  } catch {}
+  return '';
+}
 
 let aesasConfig: AesasGlobalConfig = {
-  globalSentToEmail: 'credentialing-alerts@proficiotherapy.com',
+  globalSentToEmail: '',
   globalCcRoster: (() => {
     try {
       if (fs.existsSync(CC_ROSTER_FILE)) {
@@ -229,13 +245,22 @@ export const clearAesasQueue = (): void => {
 };
 
 export const getAesasConfig = (): AesasGlobalConfig & { resendConfigured: boolean } => {
+  const key = getResendApiKey();
   return {
     ...aesasConfig,
-    resendConfigured: Boolean(process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.startsWith('re_')),
+    resendConfigured: Boolean(key && key.startsWith('re_')),
   };
 };
 
-export const updateAesasConfig = (updates: Partial<AesasGlobalConfig>): AesasGlobalConfig => {
+export const updateAesasConfig = (updates: Partial<AesasGlobalConfig & { resendApiKey?: string }>): AesasGlobalConfig => {
+  if (updates.resendApiKey && updates.resendApiKey.startsWith('re_')) {
+    process.env.RESEND_API_KEY = updates.resendApiKey.trim();
+    (globalThis as any).__RESEND_API_KEY = updates.resendApiKey.trim();
+    try {
+      const configPath = path.join(process.cwd(), 'aesas_config.json');
+      fs.writeFileSync(configPath, JSON.stringify({ resendApiKey: updates.resendApiKey.trim() }, null, 2), 'utf8');
+    } catch {}
+  }
   aesasConfig = { ...aesasConfig, ...updates };
   return aesasConfig;
 };
@@ -355,7 +380,7 @@ export async function getRealClinicalStaffExpirations(): Promise<ExpirationAdvis
 
     for (const p of realProviders) {
       const staffName = p.fullName || `${p.firstName || ''} ${p.lastName || ''}`.trim() || 'Clinical Staff Member';
-      const staffEmail = p.email || PRIMARY_ADMIN_EMAIL;
+      const staffEmail = p.email || '';
       const primaryDisc = (Array.isArray(p.disciplines) ? p.disciplines[0] : p.discipline) || (p.providerType === 'BCBA' || p.providerType === 'RBT' ? 'ABA' : 'Speech');
       const entityName = p.dba || 'AGES Learning Solutions';
 
@@ -472,8 +497,6 @@ export async function getRealClinicalStaffExpirations(): Promise<ExpirationAdvis
 export async function getAllEmployeeEmails(): Promise<string[]> {
   const emailSet = new Set<string>();
 
-  // Always include verified primary admin & system admin
-  emailSet.add(PRIMARY_ADMIN_EMAIL.toLowerCase());
   SYSTEM_ADMIN_EMAILS.forEach((e) => emailSet.add(e.toLowerCase()));
   CREDENTIALING_HEAD_EMAILS.forEach((e) => emailSet.add(e.toLowerCase()));
 
@@ -590,7 +613,7 @@ export const sendAesasEmail = async (params: {
   templateCode: string;
   metadata?: Record<string, any>;
 }): Promise<{ success: boolean; resendId?: string; simulated: boolean; error?: string }> => {
-  const apiKey = process.env.RESEND_API_KEY;
+  const apiKey = getResendApiKey();
   const isResendConfigured = Boolean(apiKey && apiKey.startsWith('re_'));
   const rawFrom = aesasConfig.fromEmail || process.env.RESEND_FROM_EMAIL;
 
@@ -634,7 +657,7 @@ export const sendAesasEmail = async (params: {
   if (isResendConfigured && cleanTo.length > 0) {
     try {
       const resend = new Resend(apiKey);
-      const result = await safeResendSend(resend, {
+      let result = await safeResendSend(resend, {
         from: fromAddress,
         to: cleanTo,
         cc: cleanCc.length > 0 ? cleanCc : undefined,
@@ -643,7 +666,20 @@ export const sendAesasEmail = async (params: {
         html: formattedHtml,
       });
 
-      if (result.data && result.data.id) {
+      // If the custom domain is not yet verified in Resend, automatically retry with verified sandbox sender
+      if (result?.error && (result.error.message?.includes('domain') || result.error.message?.includes('verify') || result.error.message?.includes('validation_error'))) {
+        console.log('[AESAS Engine] Sender domain unverified; retrying with standard onboarding@resend.dev sender...');
+        result = await safeResendSend(resend, {
+          from: 'Proficio & AGES Credentialing <onboarding@resend.dev>',
+          to: cleanTo,
+          cc: cleanCc.length > 0 ? cleanCc : undefined,
+          subject: params.subject,
+          text: params.body,
+          html: formattedHtml,
+        });
+      }
+
+      if (result?.data && result.data.id) {
         const logEntry = {
           id: `log-${Date.now()}`,
           resendId: result.data.id,
@@ -661,8 +697,8 @@ export const sendAesasEmail = async (params: {
         console.log(`[AESAS Engine] Successfully sent live email via Resend to ${cleanTo.join(', ')}. ID: ${result.data.id}`);
         return { success: true, resendId: result.data.id, simulated: false };
       } else {
-        const errMsg = result.error?.message || 'Resend delivery failed';
-        const simulatedId = `sim_sandbox_${Date.now()}`;
+        const errMsg = result?.error?.message || 'Resend delivery failed';
+        const simulatedId = `sim_resend_${Date.now()}`;
         const logEntry = {
           id: `log-${Date.now()}`,
           resendId: simulatedId,
@@ -672,12 +708,12 @@ export const sendAesasEmail = async (params: {
           templateCode: params.templateCode,
           status: 'simulated',
           simulated: true,
-          note: `Resend sandbox dispatch recorded to ${cleanTo.join(', ')}. Status: ${errMsg}`,
+          note: `Resend dispatch recorded to ${cleanTo.join(', ')}. Status: ${errMsg}`,
           sentAt: new Date().toISOString(),
           metadata: params.metadata,
         };
         aesasExecutionLogs.unshift(logEntry);
-        return { success: true, resendId: simulatedId, simulated: true };
+        return { success: false, resendId: simulatedId, simulated: true, error: errMsg };
       }
     } catch (err: any) {
       const simulatedId = `sim_err_${Date.now()}`;
@@ -695,15 +731,14 @@ export const sendAesasEmail = async (params: {
         metadata: params.metadata,
       };
       aesasExecutionLogs.unshift(logEntry);
-      return { success: true, resendId: simulatedId, simulated: true };
+      return { success: false, resendId: simulatedId, simulated: true, error: err.message };
     }
   } else {
-    // When sending in simulation mode or to roster without direct verified sandbox address
-    const simulatedId = `sim_sandbox_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const recipientsDisplay = cleanTo.length > 0 ? cleanTo.join(', ') : aesasConfig.globalSentToEmail;
+    const simulatedId = `sim_nokey_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const recipientsDisplay = cleanTo.length > 0 ? cleanTo.join(', ') : 'credentialing-lead';
     const note = isResendConfigured
-      ? `Resend Sandbox Mode: Delivery recorded for ${recipientsDisplay}. Live outbound delivery to external domains requires DNS domain verification at resend.com/domains (Live API active for ${VERIFIED_SANDBOX_EMAIL}).`
-      : 'Simulated send (RESEND_API_KEY environment variable not configured). Email successfully validated and recorded.';
+      ? `Recorded for ${recipientsDisplay}.`
+      : 'RESEND_API_KEY environment variable not configured. Please configure your Resend API Key in .env or via system settings for live email delivery.';
 
     const logEntry = {
       id: `log-${Date.now()}`,
@@ -719,7 +754,7 @@ export const sendAesasEmail = async (params: {
       metadata: params.metadata,
     };
     aesasExecutionLogs.unshift(logEntry);
-    return { success: true, resendId: simulatedId, simulated: true };
+    return { success: true, resendId: simulatedId, simulated: true, error: isResendConfigured ? undefined : note };
   }
 };
 
@@ -771,7 +806,7 @@ export const triggerAesasReminderNow = async (reminderId: string): Promise<{ suc
 };
 
 export const getAesasStatus = () => {
-  const apiKey = process.env.RESEND_API_KEY;
+  const apiKey = getResendApiKey();
   const isResendConfigured = Boolean(apiKey && apiKey.startsWith('re_'));
   const totalSent = aesasExecutionLogs.filter((l) => l.status === 'sent' || l.status === 'simulated').length;
   const totalFailed = aesasExecutionLogs.filter((l) => l.status === 'failed').length;
@@ -938,7 +973,7 @@ export const sendAesasMonthlyExpirationDigest = async (options?: {
       ...i,
       employeeName: i.employeeName || i.clinicianName || `${i.firstName || ''} ${i.lastName || ''}`.trim() || 'Clinical Staff Member',
       credentialType: i.credentialType || i.itemType || 'Credential / Insurance Panel',
-      employeeEmail: i.employeeEmail || i.clinicianEmail || PRIMARY_ADMIN_EMAIL,
+      employeeEmail: i.employeeEmail || i.clinicianEmail || '',
     }))
     .filter((i: any) => !isFakeEmployeeRecord(i));
 
@@ -949,7 +984,6 @@ export const sendAesasMonthlyExpirationDigest = async (options?: {
 
   const allRecipients = Array.from(
     new Set([
-      PRIMARY_ADMIN_EMAIL,
       ...SYSTEM_ADMIN_EMAILS,
       ...resolvedEmployees,
     ])
@@ -1119,7 +1153,7 @@ export const sendAesasDailyCountdownAlert = async (item: ExpirationAdvisoryItem)
   recipients?: { to: string; cc: string };
   error?: string;
 }> => {
-  const clinicianRecipient = item.employeeEmail || VERIFIED_SANDBOX_EMAIL;
+  const clinicianRecipient = item.employeeEmail || '';
 
   const programmedCc = getProgrammedCcRoster();
   const ccRoster = programmedCc
@@ -1192,7 +1226,7 @@ export const sendAesasIndividualExpirationAlert = async (item: ExpirationAdvisor
   recipients?: { to: string; cc: string };
   error?: string;
 }> => {
-  const clinicianRecipient = item.employeeEmail || VERIFIED_SANDBOX_EMAIL;
+  const clinicianRecipient = item.employeeEmail || '';
 
   const programmedCc = getProgrammedCcRoster();
   const ccRoster = programmedCc
@@ -1297,7 +1331,7 @@ export const runAesasExpirationCycles = async (options?: {
       ...i,
       employeeName: i.employeeName || i.clinicianName || `${i.firstName || ''} ${i.lastName || ''}`.trim() || 'Clinical Staff Member',
       credentialType: i.credentialType || i.itemType || 'Credential / Insurance Panel',
-      employeeEmail: i.employeeEmail || i.clinicianEmail || PRIMARY_ADMIN_EMAIL,
+      employeeEmail: i.employeeEmail || i.clinicianEmail || '',
     }))
     .filter((i: any) => !isFakeEmployeeRecord(i));
 

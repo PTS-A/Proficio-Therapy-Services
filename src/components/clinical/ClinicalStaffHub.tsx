@@ -503,7 +503,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
       // 2. Register in AESAS Queue & trigger automated email via Resend API
       const aesasPayload = {
         templateCode: 'pending_reminder',
-        recipientEmail: inputs.email || currentAccount?.email || 'credentialing@proficiotherapy.com',
+        recipientEmail: inputs.email || currentAccount?.email || '',
         subject: `ACTION REQUIRED: Pending Insurance Enrollment Reminder — ${provider.firstName} ${provider.lastName} (${payer.name})`,
         scheduledDate: inputs.date,
         scheduledTime: inputs.time,

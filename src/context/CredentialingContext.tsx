@@ -1061,32 +1061,59 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         await saveBatch('payers', APPROVED_INSURANCE_PAYERS);
         setPayers(APPROVED_INSURANCE_PAYERS);
       } else {
-        const approvedNames = new Set(APPROVED_INSURANCE_NAMES.map((n) => n.toLowerCase().trim()));
-        const existingNames = new Set(cloudPayers.map((p) => p.name.toLowerCase().trim()));
-        let needsSync = false;
+        const approvedById = new Map<string, Payer>(APPROVED_INSURANCE_PAYERS.map((p) => [p.id, p]));
+        const approvedByName = new Map<string, Payer>(APPROVED_INSURANCE_PAYERS.map((p) => [p.name.toLowerCase().trim(), p]));
 
-        const validatedList = cloudPayers.map((p) => {
-          if (!approvedNames.has(p.name.toLowerCase().trim())) {
-            if (p.isApproved !== false || p.status !== 'Legacy') {
+        const finalPayersMap = new Map<string, Payer>();
+        APPROVED_INSURANCE_PAYERS.forEach((ap) => {
+          finalPayersMap.set(ap.id, { ...ap });
+        });
+
+        let needsSync = false;
+        cloudPayers.forEach((cp) => {
+          const normName = (cp.name || '').toLowerCase().trim();
+          const matchedApproved = approvedById.get(cp.id) || approvedByName.get(normName);
+
+          if (matchedApproved) {
+            const base = finalPayersMap.get(matchedApproved.id) || matchedApproved;
+            finalPayersMap.set(matchedApproved.id, {
+              ...base,
+              ...cp,
+              id: matchedApproved.id,
+              name: matchedApproved.name,
+              isApproved: true,
+              status: 'Active',
+              active: cp.active ?? true,
+              portals: cp.portals && cp.portals.length > 0 ? cp.portals : base.portals,
+              contacts: cp.contacts && cp.contacts.length > 0 ? cp.contacts : base.contacts,
+              eligibilityRules: cp.eligibilityRules && cp.eligibilityRules.length > 0 ? cp.eligibilityRules : base.eligibilityRules,
+            });
+            if (cp.id !== matchedApproved.id || cp.name !== matchedApproved.name || cp.isApproved !== true || cp.status !== 'Active') {
               needsSync = true;
-              return { ...p, isApproved: false, status: 'Legacy' as const, active: false };
             }
           } else {
-            if (p.isApproved !== true || p.status !== 'Active') {
+            let legacyId = cp.id;
+            if (finalPayersMap.has(legacyId)) {
+              legacyId = `legacy-${cp.id}`;
+            }
+            finalPayersMap.set(legacyId, {
+              ...cp,
+              id: legacyId,
+              isApproved: false,
+              status: 'Legacy',
+              active: false,
+            });
+            if (cp.isApproved !== false || cp.status !== 'Legacy') {
               needsSync = true;
-              return { ...p, isApproved: true, status: 'Active' as const, active: true };
             }
           }
-          return p;
         });
 
-        APPROVED_INSURANCE_PAYERS.forEach((ap) => {
-          if (!existingNames.has(ap.name.toLowerCase().trim())) {
-            validatedList.push(ap);
-            needsSync = true;
-          }
-        });
+        if (finalPayersMap.size !== cloudPayers.length) {
+          needsSync = true;
+        }
 
+        const validatedList = Array.from(finalPayersMap.values());
         if (needsSync) {
           saveBatch('payers', validatedList).catch(console.error);
         }
@@ -4462,9 +4489,12 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
     if (importedPayers && importedPayers.length > 0) {
       setPayers((prev) => {
-        const existingNames = new Set(prev.map((p) => p.name.toLowerCase()));
-        const newOnes = importedPayers.filter((p) => !existingNames.has(p.name.toLowerCase()));
-        const combined = [...prev, ...newOnes];
+        const payersMap = new Map<string, Payer>();
+        prev.forEach((p) => payersMap.set(p.id, p));
+        importedPayers.forEach((ip) => {
+          payersMap.set(ip.id, { ...(payersMap.get(ip.id) || {}), ...ip });
+        });
+        const combined = Array.from(payersMap.values());
         saveBatch('payers', combined).catch(console.error);
         return combined;
       });
@@ -4472,7 +4502,10 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
     if (importedLocations && importedLocations.length > 0) {
       setLocations((prev) => {
-        const combined = [...prev, ...importedLocations];
+        const locationsMap = new Map<string, any>();
+        prev.forEach((loc) => locationsMap.set(loc.id, loc));
+        importedLocations.forEach((iloc) => locationsMap.set(iloc.id, { ...(locationsMap.get(iloc.id) || {}), ...iloc }));
+        const combined = Array.from(locationsMap.values());
         saveBatch('locations', combined).catch(console.error);
         return combined;
       });

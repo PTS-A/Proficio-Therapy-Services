@@ -979,12 +979,22 @@ export async function saveBatch<T extends { id: string }>(collectionName: string
   const mapping = COLLECTION_TO_TABLE[collectionName] || { table: collectionName };
   if (!items || items.length === 0) return;
 
+  // Deduplicate items by ID keeping latest to ensure unique primary keys
+  const dedupedItemsMap = new Map<string, T>();
+  items.forEach((item) => {
+    if (item && item.id) {
+      dedupedItemsMap.set(item.id, item);
+    }
+  });
+  const dedupedItems = Array.from(dedupedItemsMap.values());
+  if (dedupedItems.length === 0) return;
+
   // 1. Local Cache Batch Update
   try {
     const cacheKey = LOCAL_STORAGE_PREFIX + collectionName;
     const existing: any[] = JSON.parse(safeStorage.getItem(cacheKey) || '[]');
     const map = new Map(existing.map((item) => [item.id, item]));
-    items.forEach((item) => map.set(item.id, item));
+    dedupedItems.forEach((item) => map.set(item.id, item));
     const merged = Array.from(map.values());
     safeStorage.setItem(cacheKey, JSON.stringify(merged));
     notifySubscribers(collectionName, merged);
@@ -994,9 +1004,25 @@ export async function saveBatch<T extends { id: string }>(collectionName: string
   if (supabase && mapping.table !== 'system_savepoints' && collectionName !== 'savepoints') {
     updateSyncStatus({ isSyncing: true });
     try {
-      const rows = items.map((item) => toPostgresRow(collectionName, item));
-      const { error } = await supabase.from(mapping.table).upsert(rows, { onConflict: 'id' });
-      if (error) throw error;
+      // Map and deduplicate by Postgres row id
+      const rowsMap = new Map<string, any>();
+      dedupedItems.forEach((item) => {
+        const row = toPostgresRow(collectionName, item);
+        if (row && row.id) {
+          rowsMap.set(row.id, row);
+        }
+      });
+      const rows = Array.from(rowsMap.values());
+
+      if (rows.length > 0) {
+        const BATCH_SIZE = 50;
+        for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+          const chunk = rows.slice(i, i + BATCH_SIZE);
+          const { error } = await supabase.from(mapping.table).upsert(chunk, { onConflict: 'id' });
+          if (error) throw error;
+        }
+      }
+
       updateSyncStatus({
         isSyncing: false,
         lastSyncedAt: new Date().toISOString(),

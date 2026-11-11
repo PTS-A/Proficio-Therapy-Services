@@ -87,8 +87,7 @@ export const canUserEdit = (account: AppAccount | null | undefined): boolean => 
   return (
     account.accessLevel === 'ADMINISTRATOR' ||
     account.systemRole === 'Credentialing Lead / Manager' ||
-    account.systemRole === 'Credentialing Specialist' ||
-    account.systemRole === 'HR/Operations'
+    account.systemRole === 'Credentialing Specialist'
   );
 };
 

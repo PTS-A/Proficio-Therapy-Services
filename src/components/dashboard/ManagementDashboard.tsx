@@ -34,7 +34,7 @@ import {
   Filter,
   Check,
 } from 'lucide-react';
-import { Discipline, CredentialingStage } from '../../types';
+import { Discipline, CredentialingStage, Provider } from '../../types';
 import { isAdminAccount, isDeveloper, canUserEdit, canViewEntity, canViewProvider } from '../../utils/rbac';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -201,6 +201,9 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
       'david rodriguez',
       'saha torres',
       'sara torres',
+      'ashley vanderbilt',
+      'vanderbilt',
+      'ashley.v',
     ].some((f) => name.includes(f) || email.includes(f));
 
     if (isFake || id.startsWith('fake-') || id === 'prv-1788608145700' || id === 'emp-prv-1788608145700') {
@@ -301,13 +304,55 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
   const [expirationEntityFilter, setExpirationEntityFilter] = useState<string>('All');
   const [expirationCategoryFilter, setExpirationCategoryFilter] = useState<string>('All');
   const [expirationSearch, setExpirationSearch] = useState('');
+  const [selectedEntityId, setSelectedEntityId] = useState<string>(() => filters.entityId || 'All');
 
-  // Filter records based on selected discipline tab
-  const activeRecords = selectedDisciplineTab === 'All' 
-    ? records 
-    : records.filter(r => r.discipline === selectedDisciplineTab);
+  const norm = (id?: string) => (!id ? '' : id === 'ent-2' ? 'ent-pstg-inc' : id);
+  const isProviderLinkedToEntity = (prov: Provider | undefined, targetId: string): boolean => {
+    if (!prov) return false;
+    const nTarget = norm(targetId);
+    if (norm(prov.primaryEntityId) === nTarget) return true;
+    if (prov.entityIds && prov.entityIds.some((eid) => norm(eid) === nTarget)) return true;
+    return false;
+  };
 
-  // Comprehensive Expiration Horizon Computations across Clinical Staff for ALL 4 Entities
+  // Filter to authentic providers scoped by active entity and user account RBAC
+  const scopedProviders = React.useMemo(() => {
+    return (providers || []).filter((p) => {
+      if (isFakeEmployeeRecord(p)) return false;
+      if (currentAccount && !canViewProvider(currentAccount, p)) return false;
+      if (selectedEntityId && selectedEntityId !== 'All') {
+        return isProviderLinkedToEntity(p, selectedEntityId);
+      }
+      return true;
+    });
+  }, [providers, selectedEntityId, currentAccount]);
+
+  // Filter records based on active entity, discipline, and account permissions
+  const activeRecords = React.useMemo(() => {
+    return (records || []).filter((rec) => {
+      const prov = providers.find((p) => p.id === rec.providerId);
+      if (!prov || isFakeEmployeeRecord(prov)) return false;
+      if (currentAccount && !canViewProvider(currentAccount, prov)) return false;
+
+      // Entity filter verification against authoritative Supabase link
+      if (selectedEntityId && selectedEntityId !== 'All') {
+        const nTarget = norm(selectedEntityId);
+        const recEnt = norm(rec.entityId) || norm(prov.primaryEntityId);
+        if (!isProviderLinkedToEntity(prov, selectedEntityId) || recEnt !== nTarget) {
+          return false;
+        }
+      }
+
+      // Discipline filter
+      if (selectedDisciplineTab !== 'All' && rec.discipline !== selectedDisciplineTab) {
+        return false;
+      }
+
+      return true;
+    });
+  }, [records, providers, selectedEntityId, selectedDisciplineTab, currentAccount]);
+
+  // Comprehensive Expiration Horizon Computations across Clinical Staff
   const expirationItems = React.useMemo(() => {
     const list: Array<{
       id: string;
@@ -327,10 +372,8 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
 
     const now = Date.now();
 
-    // Filter to purely authentic real clinical staff providers
-    const authenticProviders = (providers || []).filter((p) => !isFakeEmployeeRecord(p));
-
-    authenticProviders.forEach((p) => {
+    // Use scoped authentic providers
+    scopedProviders.forEach((p) => {
       const primaryDisc: Discipline = p.disciplines?.[0] || 'ABA';
       const pEntityId = p.primaryEntityId || p.entityIds?.[0] || 'ent-1';
       const entity = entities.find(e => 
@@ -467,8 +510,8 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
     });
 
     // 7. Credentialing Records (Payer Panel Re-credentialing Cycles)
-    records.forEach((r) => {
-      const prov = authenticProviders.find((p) => p.id === r.providerId);
+    activeRecords.forEach((r) => {
+      const prov = scopedProviders.find((p) => p.id === r.providerId);
       if (!prov) return;
       const payer = payers.find((py) => py.id === r.payerId);
       const recEntityId = r.entityId || prov.primaryEntityId || 'ent-1';
@@ -500,7 +543,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
     });
 
     return list.sort((a, b) => a.daysRemaining - b.daysRemaining);
-  }, [providers, records, payers, entities]);
+  }, [scopedProviders, activeRecords, payers, entities]);
 
   const count30 = expirationItems.filter(i => i.daysRemaining >= 0 && i.daysRemaining <= 30).length;
   const count60 = expirationItems.filter(i => i.daysRemaining >= 0 && i.daysRemaining <= 60).length;
@@ -818,8 +861,8 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
   // -------------------------------------------------------------
   const disciplinesList: Discipline[] = ['ABA', 'Speech', 'OT'];
   const disciplineStats = disciplinesList.map((disc) => {
-    const discRecords = records.filter(r => r.discipline === disc);
-    const discProviders = providers.filter(p => p.disciplines.includes(disc));
+    const discRecords = activeRecords.filter(r => r.discipline === disc);
+    const discProviders = scopedProviders.filter(p => p.disciplines?.includes(disc));
     const submitted = discRecords.filter(r => ['Application Submitted', 'Resubmitted', 'Payer Review'].includes(r.stage) && !r.isOverdue).length;
     const pending = discRecords.filter(r => ['Intake', 'Documents Pending', 'Documents Complete', 'CAQH Pending', 'PAVE Pending', 'Application Preparation', 'Linking Pending', 'Application Submitted', 'Resubmitted', 'Payer Review'].includes(r.stage) && !r.isOverdue).length;
     const approved = discRecords.filter(r => ['Approved', 'Linked', 'Effective'].includes(r.stage)).length;
@@ -853,7 +896,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
   // 5.11.3 BY PAYER COMPUTATIONS
   // -------------------------------------------------------------
   const payerStats = payers.map((payer) => {
-    const payerRecords = records.filter(r => r.payerId === payer.id);
+    const payerRecords = activeRecords.filter(r => r.payerId === payer.id);
     const submitted = payerRecords.filter(r => ['Application Submitted', 'Resubmitted', 'Payer Review'].includes(r.stage) && !r.isOverdue).length;
     const pending = payerRecords.filter(r => ['Intake', 'Documents Pending', 'Documents Complete', 'CAQH Pending', 'PAVE Pending', 'Application Preparation', 'Linking Pending', 'Application Submitted', 'Resubmitted', 'Payer Review'].includes(r.stage) && !r.isOverdue).length;
     const approved = payerRecords.filter(r => ['Approved', 'Linked', 'Effective'].includes(r.stage)).length;
@@ -880,14 +923,14 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
   // -------------------------------------------------------------
   // 5.11.4 BY SPECIALIST COMPUTATIONS
   // -------------------------------------------------------------
-  // Extract unique specialists from records + accounts/users
+  // Extract unique specialists from activeRecords + accounts/users
   const specialistNames = Array.from(new Set([
-    ...records.map(r => r.assignedSpecialistName).filter(Boolean),
+    ...activeRecords.map(r => r.assignedSpecialistName).filter(Boolean),
     ...users.filter(u => u.role === 'Specialist' || u.role === 'Admin' || u.role === 'Manager').map(u => u.name),
   ]));
 
   const specialistStats = specialistNames.map((name, idx) => {
-    const assignedRecords = records.filter(r => r.assignedSpecialistName === name);
+    const assignedRecords = activeRecords.filter(r => r.assignedSpecialistName === name);
     const completed = assignedRecords.filter(r => ['Approved', 'Linked', 'Effective'].includes(r.stage)).length;
     const pending = assignedRecords.filter(r => !['Approved', 'Linked', 'Effective', 'Closed / Not Contracted'].includes(r.stage)).length;
     const overdue = assignedRecords.filter(r => r.isOverdue).length;
@@ -902,7 +945,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
       overdue,
       followUpsDue,
       records: assignedRecords,
-      workloadPct: records.length > 0 ? Math.round((assignedRecords.length / records.length) * 100) : 0,
+      workloadPct: activeRecords.length > 0 ? Math.round((assignedRecords.length / activeRecords.length) * 100) : 0,
     };
   });
 
@@ -910,7 +953,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
   // 5.11.5 BY LOCATION COMPUTATIONS
   // -------------------------------------------------------------
   const locationStats = locations.map((loc) => {
-    const locRecords = records.filter(r => r.locationId === loc.id);
+    const locRecords = activeRecords.filter(r => r.locationId === loc.id);
     const credentialedProviders = new Set(
       locRecords.filter(r => ['Approved', 'Linked', 'Effective'].includes(r.stage)).map(r => r.providerId)
     ).size;
@@ -1047,33 +1090,59 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
       {/* ========================================================================= */}
       {activeTab === 'overall' && (
         <div className="space-y-6">
-          {/* Discipline Filter Pills for Overall Tab */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-2">
-              <span className="text-xs font-semibold text-slate-500">Filter Scope:</span>
-              <div className="inline-flex bg-white p-1 rounded-xl border border-slate-200 shadow-xs text-xs">
-                {(['All', 'ABA', 'Speech', 'OT'] as const).map((disc) => (
-                  <button
-                    key={disc}
-                    onClick={() => {
-                      setSelectedDisciplineTab(disc);
-                      setFilters(prev => ({ ...prev, discipline: disc }));
-                    }}
-                    className={`px-3 py-1 rounded-lg font-medium transition-all ${
-                      selectedDisciplineTab === disc
-                        ? 'bg-slate-900 text-white shadow-xs font-bold'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                    }`}
-                  >
-                    {disc === 'All' ? 'All Disciplines' : disc}
-                  </button>
-                ))}
+          {/* Entity & Discipline Filter Scope */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Entity Selector */}
+              <div className="flex items-center space-x-2">
+                <span className="text-xs font-semibold text-slate-500">Legal Entity:</span>
+                <select
+                  value={selectedEntityId}
+                  onChange={(e) => {
+                    const newEnt = e.target.value;
+                    setSelectedEntityId(newEnt);
+                    setFilters(prev => ({ ...prev, entityId: newEnt }));
+                  }}
+                  className="bg-white px-3 py-1.5 rounded-xl border border-slate-200 shadow-xs text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20 cursor-pointer"
+                >
+                  <option value="All">All Authorized Entities ({entities.length})</option>
+                  {entities
+                    .filter(ent => canViewEntity(currentAccount, ent.id))
+                    .map(ent => (
+                      <option key={ent.id} value={ent.id}>
+                        {ent.dba || ent.legalName}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              {/* Discipline Filter Pills for Overall Tab */}
+              <div className="flex items-center space-x-2">
+                <span className="text-xs font-semibold text-slate-500">Discipline:</span>
+                <div className="inline-flex bg-white p-1 rounded-xl border border-slate-200 shadow-xs text-xs">
+                  {(['All', 'ABA', 'Speech', 'OT'] as const).map((disc) => (
+                    <button
+                      key={disc}
+                      onClick={() => {
+                        setSelectedDisciplineTab(disc);
+                        setFilters(prev => ({ ...prev, discipline: disc }));
+                      }}
+                      className={`px-3 py-1 rounded-lg font-medium transition-all cursor-pointer ${
+                        selectedDisciplineTab === disc
+                          ? 'bg-slate-900 text-white shadow-xs font-bold'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                      }`}
+                    >
+                      {disc === 'All' ? 'All Disciplines' : disc}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
             <button
               onClick={() => onNavigateToTracker()}
-              className="flex items-center space-x-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-xl transition-all shadow-xs"
+              className="flex items-center space-x-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-xl transition-all shadow-xs cursor-pointer"
             >
               <span>Open Master Tracker</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -1107,8 +1176,8 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
                 <div className="mt-2">
                   <span className="text-2xl font-bold text-slate-900 tracking-tight">
                     {selectedDisciplineTab === 'All' 
-                      ? providers.length 
-                      : providers.filter(p => p.disciplines.includes(selectedDisciplineTab)).length}
+                      ? scopedProviders.length 
+                      : scopedProviders.filter(p => p.disciplines?.includes(selectedDisciplineTab)).length}
                   </span>
                   <p className="text-[10.5px] text-slate-400 mt-0.5">Clinical roster</p>
                 </div>
@@ -1295,7 +1364,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
                       </h2>
                     </div>
                     <span className="text-xs text-slate-400 font-medium">
-                      {providers.length} Total Clinicians
+                      {scopedProviders.length} Total Clinicians
                     </span>
                   </div>
 
@@ -1316,11 +1385,10 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
                         {(entities || []).map((entity) => {
                           const norm = (id?: string) => (id === 'ent-2' ? 'ent-pstg-inc' : id);
                           const target = norm(entity.id);
-                          const entityStaff = providers.filter(
+                          const entityStaff = scopedProviders.filter(
                             (p) =>
                               norm(p.primaryEntityId) === target ||
-                              p.entityIds?.some((id) => norm(id) === target) ||
-                              (p as any).renderingEntityIds?.some((id: string) => norm(id) === target)
+                              p.entityIds?.some((id) => norm(id) === target)
                           );
                           const abaCount = entityStaff.filter((p) => p.disciplines?.includes('ABA') || (p as any).discipline === 'ABA').length;
                           const speechCount = entityStaff.filter((p) => p.disciplines?.includes('Speech') || (p as any).discipline === 'Speech').length;

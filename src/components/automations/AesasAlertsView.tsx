@@ -145,7 +145,7 @@ export const AesasAlertsView: React.FC = () => {
   const [testRecipientEmail, setTestRecipientEmail] = useState<string>(
     currentAccount?.email || ''
   );
-  const [testEmployeeName, setTestEmployeeName] = useState<string>('Ashley Vanderbilt, BCBA');
+  const [testEmployeeName, setTestEmployeeName] = useState<string>('');
   const [testPayerName, setTestPayerName] = useState<string>('Blue Shield of California');
 
   // Load AESAS data
@@ -617,7 +617,7 @@ export const AesasAlertsView: React.FC = () => {
                   type="text"
                   value={testEmployeeName}
                   onChange={(e) => setTestEmployeeName(e.target.value)}
-                  placeholder="e.g. Ashley Vanderbilt, BCBA"
+                  placeholder="e.g. Clinician Full Name"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
                 />
               </div>

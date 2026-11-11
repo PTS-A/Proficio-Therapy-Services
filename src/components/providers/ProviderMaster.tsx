@@ -1719,7 +1719,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                         value={formData.firstName}
                         onChange={(e) => setFormData({ ...formData, firstName: e.target.value })}
                         className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                        placeholder="e.g. Ashley"
+                        placeholder="First Name"
                         required
                       />
                     </div>
@@ -1730,7 +1730,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                         value={formData.lastName}
                         onChange={(e) => setFormData({ ...formData, lastName: e.target.value })}
                         className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                        placeholder="e.g. Vanderbilt"
+                        placeholder="Last Name"
                         required
                       />
                     </div>

@@ -348,6 +348,9 @@ export const isFakeEmployeeRecord = (item: any): boolean => {
     'david rodriguez',
     'saha torres',
     'sara torres',
+    'ashley vanderbilt',
+    'vanderbilt',
+    'ashley.v',
   ].some((f) => name.includes(f) || email.includes(f));
 
   if (isFake || id.startsWith('fake-') || id === 'prv-1788608145700' || id === 'emp-prv-1788608145700') {

@@ -25,12 +25,15 @@ import {
   Table,
   Layers,
   Edit3,
+  Trash2,
   BellRing,
   Info,
   ArrowLeft,
   Lock
 } from 'lucide-react';
 import { safeStorage } from '../../utils/safeStorage';
+import { canUserEdit } from '../../utils/rbac';
+import { saveDocument, deleteDocument } from '../../lib/databaseBridge';
 import { MultiSelectDropdown, MultiSelectOption } from '../common/MultiSelectDropdown';
 import { AUTHORITATIVE_INSURANCE_ELIGIBILITY } from '../../data/insuranceEligibilityData';
 import { AnimatedSuccessModal } from '../common/AnimatedSuccessModal';
@@ -95,8 +98,14 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     currentAccount,
     updateProvider,
     updateCredentialingRecord,
+    updatePayer,
+    isAdmin,
     addToast
   } = useCredentialing();
+
+  // Comment edit state
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentText, setEditingCommentText] = useState<string>('');
 
   // Two prominent view modes: All Insurances View vs Individual Insurances View
   const [viewMode, setViewMode] = useState<'all_insurances' | 'individual_insurances'>('all_insurances');
@@ -499,8 +508,35 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     };
 
     setCommentsHistory((prev) => [newComment, ...prev]);
+    saveDocument('comments', newComment.id, newComment).catch(console.error);
     setNewCommentText('');
     addToast('Comment logged and synced to 360 profile.', 'success');
+  };
+
+  const handleStartEditComment = (comm: MatrixCellComment) => {
+    setEditingCommentId(comm.id);
+    setEditingCommentText(comm.comment);
+  };
+
+  const handleSaveEditComment = (commentId: string) => {
+    if (!editingCommentText.trim()) return;
+    setCommentsHistory((prev) =>
+      prev.map((c) => (c.id === commentId ? { ...c, comment: editingCommentText.trim() } : c))
+    );
+    saveDocument('comments', commentId, {
+      id: commentId,
+      comment: editingCommentText.trim(),
+      updatedAt: new Date().toISOString(),
+    }).catch(console.error);
+    setEditingCommentId(null);
+    setEditingCommentText('');
+    addToast('Comment updated successfully.', 'success');
+  };
+
+  const handleDeleteComment = (commentId: string) => {
+    setCommentsHistory((prev) => prev.filter((c) => c.id !== commentId));
+    deleteDocument('comments', commentId).catch(console.error);
+    addToast('Comment deleted successfully.', 'success');
   };
 
   // Open Reminder Modal
@@ -869,8 +905,8 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                       <div className="truncate max-w-[130px]" title={payer.name}>
                         {payer.name}
                       </div>
-                      <span className="text-[9px] font-mono text-slate-400 font-normal">
-                        {payer.type}
+                      <span className="text-[9px] font-mono text-slate-500 font-normal block truncate">
+                        {payer.type} &bull; {payer.submissionMethod || 'Online'}
                       </span>
                     </th>
                   ))}
@@ -1115,9 +1151,38 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900">{activeIndividualPayer.name}</h3>
-                  <p className="text-xs text-slate-500">
-                    Type: <strong className="text-slate-700">{activeIndividualPayer.type}</strong> &bull; Submission Method: {activeIndividualPayer.submissionMethod || 'Online Portal'} &bull; States: {(activeIndividualPayer.statesServed || ['CA']).join(', ')}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1">
+                    <span>Type: <strong className="text-slate-700">{activeIndividualPayer.type}</strong></span>
+                    <span>&bull;</span>
+                    <div className="inline-flex items-center space-x-1.5">
+                      <span className="font-semibold text-slate-700">Submission Mode:</span>
+                      {canUserEdit(currentAccount) || isAdmin ? (
+                        <select
+                          value={activeIndividualPayer.submissionMethod || 'Online Portal'}
+                          onChange={async (e) => {
+                            const newMode = e.target.value;
+                            try {
+                              updatePayer(activeIndividualPayer.id, { submissionMethod: newMode as any });
+                              addToast(`Submission Mode set to "${newMode}" for ${activeIndividualPayer.name} and saved to Supabase.`, 'success');
+                            } catch (err: any) {
+                              addToast(`Failed to update Submission Mode: ${err.message || 'Error'}`, 'error');
+                            }
+                          }}
+                          className="px-2 py-0.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#2B4C9D] cursor-pointer"
+                        >
+                          <option value="Online Portal">Online Portal</option>
+                          <option value="Availity">Availity</option>
+                          <option value="Email">Email</option>
+                          <option value="Mail">Mail</option>
+                          <option value="State Portal / PAVE">State Portal / PAVE</option>
+                        </select>
+                      ) : (
+                        <strong className="text-slate-800">{activeIndividualPayer.submissionMethod || 'Online Portal'}</strong>
+                      )}
+                    </div>
+                    <span>&bull;</span>
+                    <span>States: {(activeIndividualPayer.statesServed || ['CA']).join(', ')}</span>
+                  </div>
                 </div>
               </div>
 
@@ -1447,12 +1512,63 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                 }
 
                 return comments.map((comm) => (
-                  <div key={comm.id} className="p-3 bg-slate-50 rounded-xl border border-slate-100 text-xs space-y-1">
+                  <div key={comm.id} className="p-3 bg-slate-50 rounded-xl border border-slate-100 text-xs space-y-1.5 group">
                     <div className="flex items-center justify-between text-[10px] text-slate-500">
                       <span className="font-bold text-slate-800">{comm.authorName} ({comm.authorRole})</span>
-                      <span>{new Date(comm.timestamp).toLocaleString()}</span>
+                      <div className="flex items-center space-x-2">
+                        <span>{new Date(comm.timestamp).toLocaleString()}</span>
+                        {(canUserEdit(currentAccount) || isAdmin) && editingCommentId !== comm.id && (
+                          <div className="flex items-center space-x-1">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditComment(comm)}
+                              className="p-1 text-slate-400 hover:text-[#2B4C9D] rounded hover:bg-slate-200/60 transition-colors cursor-pointer"
+                              title="Edit comment"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteComment(comm.id)}
+                              className="p-1 text-slate-400 hover:text-rose-600 rounded hover:bg-rose-50 transition-colors cursor-pointer"
+                              title="Delete comment"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    <p className="text-slate-700">{comm.comment}</p>
+
+                    {editingCommentId === comm.id ? (
+                      <div className="space-y-2 mt-1">
+                        <input
+                          type="text"
+                          value={editingCommentText}
+                          onChange={(e) => setEditingCommentText(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-white border border-[#2B4C9D] rounded-lg text-xs text-slate-800 focus:outline-none"
+                          autoFocus
+                        />
+                        <div className="flex justify-end space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() => { setEditingCommentId(null); setEditingCommentText(''); }}
+                            className="px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-200 rounded cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveEditComment(comm.id)}
+                            className="px-2.5 py-1 text-[11px] bg-[#2B4C9D] text-white font-semibold rounded cursor-pointer"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-slate-700">{comm.comment}</p>
+                    )}
                   </div>
                 ));
               })()}

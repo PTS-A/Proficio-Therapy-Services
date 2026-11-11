@@ -57,7 +57,8 @@ export const CommentsRosterView: React.FC = () => {
     return [
       'fake', 'placeholder', 'demo user', 'test provider', 'john doe', 'jane doe',
       'new clinical', 'new.clinical', 'sarah jenkins', 'sarah.j', 'michael chang',
-      'amanda brooks', 'david rodriguez', 'saha torres', 'sara torres'
+      'amanda brooks', 'david rodriguez', 'saha torres', 'sara torres',
+      'ashley vanderbilt', 'vanderbilt', 'ashley.v'
     ].some((f) => name.includes(f) || email.includes(f)) || id.startsWith('fake-') || id === 'prv-1788608145700';
   };
 
@@ -97,18 +98,21 @@ export const CommentsRosterView: React.FC = () => {
   // Providers filtered by selected entity for employee filter dropdown
   const entityFilteredProviders = useMemo(() => {
     if (selectedEntityFilter === 'ALL') return authenticProviders;
+    const norm = (id?: string) => (!id ? '' : id === 'ent-2' ? 'ent-pstg-inc' : id);
+    const target = norm(selectedEntityFilter);
     return authenticProviders.filter(
       (p) =>
-        p.primaryEntityId === selectedEntityFilter ||
-        p.entityIds?.includes(selectedEntityFilter) ||
-        (p as any).renderingEntityIds?.includes(selectedEntityFilter)
+        norm(p.primaryEntityId) === target ||
+        Boolean(p.entityIds?.some((id) => norm(id) === target))
     );
   }, [authenticProviders, selectedEntityFilter]);
 
   // Filtered comments list
   const filteredComments = useMemo(() => {
+    const norm = (id?: string) => (!id ? '' : id === 'ent-2' ? 'ent-pstg-inc' : id);
+    const target = norm(selectedEntityFilter);
     return allComments.filter((item) => {
-      if (selectedEntityFilter !== 'ALL' && item.entityId !== selectedEntityFilter) {
+      if (selectedEntityFilter !== 'ALL' && norm(item.entityId) !== target) {
         return false;
       }
       if (selectedEmployeeFilter !== 'ALL' && item.providerId !== selectedEmployeeFilter) {

@@ -175,12 +175,11 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
 
   // Helper to check provider entity affiliation with ent-2/ent-pstg-inc normalization
   const isProviderInEntity = (p: Provider, entityId: string): boolean => {
-    const norm = (id?: string) => (id === 'ent-2' ? 'ent-pstg-inc' : id);
+    const norm = (id?: string) => (!id ? '' : id === 'ent-2' ? 'ent-pstg-inc' : id);
     const target = norm(entityId);
     return (
       norm(p.primaryEntityId) === target || 
-      p.entityIds?.some((id) => norm(id) === target) || 
-      (p as any).renderingEntityIds?.some((id: string) => norm(id) === target)
+      Boolean(p.entityIds?.some((id) => norm(id) === target))
     );
   };
 
@@ -672,10 +671,15 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
 
     setIsSaving360(true);
     try {
+      const existingEntityIds = selectedProfileEmployee.entityIds || [];
+      const updatedEntityIds = Array.from(new Set([edit360Form.primaryEntityId, ...existingEntityIds])).filter(Boolean);
+      const existingLocationIds = selectedProfileEmployee.locationIds || [];
+      const updatedLocationIds = Array.from(new Set([edit360Form.primaryLocationId, ...existingLocationIds])).filter(Boolean);
+
       const payload: Partial<Provider> = {
         ...edit360Form,
-        entityIds: [edit360Form.primaryEntityId],
-        locationIds: [edit360Form.primaryLocationId],
+        entityIds: updatedEntityIds,
+        locationIds: updatedLocationIds,
         contractInfo: {
           ...((selectedProfileEmployee as any).contractInfo || {}),
           rbtCertificationNumber: edit360Form.rbtCertificationNumber,

@@ -113,8 +113,14 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
     const existingEnrollments = provider.payerEnrollments || [];
     const updatedEnrollments = [...existingEnrollments, newEnrollment];
 
+    const existingEntities = provider.entityIds || [];
+    const updatedEntityIds = (selectedEntity && !existingEntities.includes(selectedEntity.id))
+      ? [...existingEntities, selectedEntity.id]
+      : existingEntities;
+
     updateProvider(provider.id, {
       payerEnrollments: updatedEnrollments,
+      entityIds: updatedEntityIds,
     });
 
     // 3. Log into Comment Section

@@ -49,6 +49,7 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
     resetFilters,
     getFilteredRecords,
     stageConfigs,
+    currentAccount,
   } = useCredentialing();
 
   const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
@@ -56,11 +57,39 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
 
   const filteredRecords = getFilteredRecords();
 
-  // Status Category Totals for Quick-Switch Tabs
-  const approvedTotalCount = records.filter(r => ['Approved', 'Linked', 'Effective'].includes(r.stage)).length;
-  const pendingTotalCount = records.filter(r => ['Intake', 'Documents Pending', 'Documents Complete', 'CAQH Pending', 'PAVE Pending', 'Application Preparation', 'Linking Pending', 'Payer Review', 'Application Submitted', 'Resubmitted'].includes(r.stage) && !r.isOverdue).length;
-  const requiringActionTotalCount = records.filter(r => ['Action Required', 'Additional Documents Requested', 'Correction Required', 'Overdue', 'Recredentialing Due'].includes(r.stage) || r.isOverdue).length;
-  const overdueTotalCount = records.filter(r => r.isOverdue || r.stage === 'Overdue').length;
+  // Compute entity-scoped base records for category switch tabs
+  const baseScopedRecords = useMemo(() => {
+    return records.filter((rec) => {
+      const provider = providers.find((p) => p.id === rec.providerId);
+      const norm = (id?: string) => (!id ? '' : id === 'ent-2' ? 'ent-pstg-inc' : id);
+      const isProviderLinkedToEntity = (targetId: string): boolean => {
+        if (!provider) return false;
+        const nTarget = norm(targetId);
+        if (norm(provider.primaryEntityId) === nTarget) return true;
+        if (provider.entityIds && provider.entityIds.some((eid) => norm(eid) === nTarget)) return true;
+        return false;
+      };
+
+      if (filters.entityIds && filters.entityIds.length > 0) {
+        return filters.entityIds.some((id) => {
+          const nId = norm(id);
+          const recEnt = norm(rec.entityId) || norm(provider?.primaryEntityId);
+          return isProviderLinkedToEntity(id) && recEnt === nId;
+        });
+      } else if (filters.entityId && filters.entityId !== 'All') {
+        const nId = norm(filters.entityId);
+        const recEnt = norm(rec.entityId) || norm(provider?.primaryEntityId);
+        return isProviderLinkedToEntity(filters.entityId) && recEnt === nId;
+      }
+      return true;
+    });
+  }, [records, providers, filters.entityIds, filters.entityId]);
+
+  // Status Category Totals for Quick-Switch Tabs (Scoped to active entity)
+  const approvedTotalCount = baseScopedRecords.filter(r => ['Approved', 'Linked', 'Effective'].includes(r.stage)).length;
+  const pendingTotalCount = baseScopedRecords.filter(r => ['Intake', 'Documents Pending', 'Documents Complete', 'CAQH Pending', 'PAVE Pending', 'Application Preparation', 'Linking Pending', 'Payer Review', 'Application Submitted', 'Resubmitted'].includes(r.stage) && !r.isOverdue).length;
+  const requiringActionTotalCount = baseScopedRecords.filter(r => ['Action Required', 'Additional Documents Requested', 'Correction Required', 'Overdue', 'Recredentialing Due'].includes(r.stage) || r.isOverdue).length;
+  const overdueTotalCount = baseScopedRecords.filter(r => r.isOverdue || r.stage === 'Overdue').length;
 
   const STAGES: CredentialingStage[] = stageConfigs?.map((s) => s.name) || [
     'Intake',
@@ -398,7 +427,7 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
             <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
               filters.statusCategory === 'All' && !filters.isOverdueOnly && !filters.needsActionOnly ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
             }`}>
-              {records.length}
+              {baseScopedRecords.length}
             </span>
           </button>
 

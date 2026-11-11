@@ -91,6 +91,7 @@ import {
   SystemSettings 
 } from '../types';
 import { safeStorage } from '../utils/safeStorage';
+import { canViewProvider, canViewEntity } from '../utils/rbac';
 
 export interface Toast {
   id: string;
@@ -547,6 +548,9 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       'david rodriguez',
       'saha torres',
       'sara torres',
+      'ashley vanderbilt',
+      'vanderbilt',
+      'ashley.v',
     ].some((f) => name.includes(f) || email.includes(f));
 
     if (isFake || id.startsWith('fake-') || id === 'prv-1788608145700' || id === 'emp-prv-1788608145700') {
@@ -4039,13 +4043,35 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         return false;
       }
 
-      // Entity Filter (Single or Multi-select)
-      if (filters.entityIds && filters.entityIds.length > 0) {
-        const norm = (id?: string) => (id === 'ent-2' ? 'ent-pstg-inc' : id);
-        const matchesEntity = filters.entityIds.some(id => norm(rec.entityId) === norm(id));
-        if (!matchesEntity) return false;
-      } else if (filters.entityId !== 'All' && rec.entityId !== filters.entityId) {
+      // Account-level RBAC entity visibility (Clinicians & non-admin scoped accounts see only authorized entities)
+      if (currentAccount && !canViewProvider(currentAccount, provider || { primaryEntityId: rec.entityId, entityIds: [rec.entityId] })) {
         return false;
+      }
+
+      // Entity Filter (Single or Multi-select) — Cross-referenced against authoritative Supabase provider links
+      const norm = (id?: string) => (!id ? '' : id === 'ent-2' ? 'ent-pstg-inc' : id);
+      const isProviderLinkedToEntity = (targetId: string): boolean => {
+        if (!provider) return false;
+        const nTarget = norm(targetId);
+        if (norm(provider.primaryEntityId) === nTarget) return true;
+        if (provider.entityIds && provider.entityIds.some((eid) => norm(eid) === nTarget)) return true;
+        return false;
+      };
+
+      if (filters.entityIds && filters.entityIds.length > 0) {
+        const matchesEntity = filters.entityIds.some((id) => {
+          const nId = norm(id);
+          const recEnt = norm(rec.entityId) || norm(provider?.primaryEntityId);
+          // Provider MUST be linked to this entity in Supabase AND record belongs to this entity
+          return isProviderLinkedToEntity(id) && recEnt === nId;
+        });
+        if (!matchesEntity) return false;
+      } else if (filters.entityId && filters.entityId !== 'All') {
+        const nId = norm(filters.entityId);
+        const recEnt = norm(rec.entityId) || norm(provider?.primaryEntityId);
+        if (!isProviderLinkedToEntity(filters.entityId) || recEnt !== nId) {
+          return false;
+        }
       }
 
       // Location / Clinic Filter (Single or Multi-select)

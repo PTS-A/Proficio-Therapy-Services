@@ -56,8 +56,11 @@ export class ErrorBoundary extends (React.Component as any) {
               </p>
             </div>
             {this.state.error && (
-              <div className="text-left bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs font-mono text-slate-700 overflow-x-auto max-h-36">
+              <div className="text-left bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs font-mono text-slate-700 overflow-x-auto max-h-48 space-y-1">
                 <p className="font-bold text-rose-700">{this.state.error.toString()}</p>
+                {this.state.error.stack && (
+                  <pre className="text-[10px] text-slate-500 whitespace-pre-wrap">{this.state.error.stack}</pre>
+                )}
               </div>
             )}
             <div className="flex items-center justify-center gap-3 pt-2">

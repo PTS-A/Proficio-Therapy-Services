@@ -49,7 +49,6 @@ import {
   INITIAL_LEGAL_ENTITIES,
   INITIAL_LOCATIONS,
   INITIAL_NOTIFICATIONS,
-  INITIAL_PAYERS,
   INITIAL_PROVIDERS,
   INITIAL_USERS,
   INITIAL_EMPLOYEES,
@@ -59,11 +58,6 @@ import {
   INITIAL_APPLICATION_DOCUMENTS,
   INITIAL_APPLICATION_COMMENTS,
 } from '../data/initialData';
-import { 
-  APPROVED_INSURANCE_PAYERS, 
-  APPROVED_INSURANCE_NAMES, 
-  isApprovedInsurancePayer 
-} from '../data/approvedInsuranceMaster';
 import { 
   isCatalightPayer, 
   CATALIGHT_RESTRICTION_MESSAGE, 
@@ -367,7 +361,7 @@ interface CredentialingContextType {
 
   // Payer CRUD
   addPayer: (payerData: Omit<Payer, 'id'>) => Payer;
-  updatePayer: (id: string, updates: Partial<Payer>) => void;
+  updatePayer: (id: string, updates: Partial<Payer>) => Promise<void> | void;
   deletePayer: (id: string) => { success: boolean; error?: string };
 
   // Entity & Location CRUD
@@ -698,30 +692,16 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
   });
 
   const [payers, setPayers] = useState<Payer[]>(() => {
-    const saved = localStorage.getItem('cred_payers');
+    const saved = safeStorage.getItem('cred_payers') || safeStorage.getItem('pts_supabase_cache_payers');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const approvedNames = new Set(APPROVED_INSURANCE_NAMES.map((n) => n.toLowerCase().trim()));
-          const existingNames = new Set(parsed.map((p: Payer) => p.name.toLowerCase().trim()));
-          const validated: Payer[] = parsed.map((p: Payer): Payer => {
-            if (!approvedNames.has(p.name.toLowerCase().trim())) {
-              return { ...p, isApproved: false, status: 'Legacy', active: false };
-            }
-            return { ...p, isApproved: true, status: 'Active' };
-          });
-          APPROVED_INSURANCE_PAYERS.forEach((ap) => {
-            if (!existingNames.has(ap.name.toLowerCase().trim())) {
-              validated.push(ap);
-            }
-          });
-          return validated;
-
+          return parsed;
         }
       } catch (e) {}
     }
-    return APPROVED_INSURANCE_PAYERS;
+    return [];
   });
 
 
@@ -1062,66 +1042,50 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       setDemoEmployees([]);
 
       if (!cloudPayers || cloudPayers.length === 0) {
-        await saveBatch('payers', APPROVED_INSURANCE_PAYERS);
-        setPayers(APPROVED_INSURANCE_PAYERS);
+        setPayers([]);
       } else {
-        const approvedById = new Map<string, Payer>(APPROVED_INSURANCE_PAYERS.map((p) => [p.id, p]));
-        const approvedByName = new Map<string, Payer>(APPROVED_INSURANCE_PAYERS.map((p) => [p.name.toLowerCase().trim(), p]));
-
-        const finalPayersMap = new Map<string, Payer>();
-        APPROVED_INSURANCE_PAYERS.forEach((ap) => {
-          finalPayersMap.set(ap.id, { ...ap });
+        const authoritativePayers: Payer[] = cloudPayers.map((cp: any) => {
+          const subMethod = cp.submissionMethod || cp.submission_method || 'Online Portal';
+          const pUrl = cp.portalUrl || cp.portal_url || '';
+          const active = cp.active ?? true;
+          return {
+            id: cp.id,
+            name: cp.name || cp.id,
+            type: cp.type || 'Commercial',
+            code: cp.code || `PAYER-${cp.id.toUpperCase().replace(/^PYR-/, '')}`,
+            active,
+            status: (active ? 'Active' : 'Legacy') as 'Active' | 'Inactive' | 'Legacy',
+            isApproved: active,
+            submissionMethod: subMethod,
+            portalUrl: pUrl,
+            portals: (cp.portals && Array.isArray(cp.portals) && cp.portals.length > 0)
+              ? cp.portals
+              : (pUrl ? [{ id: `portal-${cp.id}-main`, name: `${cp.name || 'Payer'} Portal`, category: 'Main Portal', url: pUrl }] : []),
+            statesServed: (cp.statesServed && Array.isArray(cp.statesServed) && cp.statesServed.length > 0)
+              ? cp.statesServed
+              : (cp.states_served && Array.isArray(cp.states_served) ? cp.states_served : ['CA']),
+            contacts: (cp.contacts && Array.isArray(cp.contacts)) ? cp.contacts : [],
+            requiredDocuments: (cp.requiredDocuments && Array.isArray(cp.requiredDocuments))
+              ? cp.requiredDocuments
+              : (cp.required_documents && Array.isArray(cp.required_documents) ? cp.required_documents : []),
+            requiredDocumentTypes: (cp.requiredDocumentTypes && Array.isArray(cp.requiredDocumentTypes)) ? cp.requiredDocumentTypes : [],
+            requiredFields: (cp.requiredFields && Array.isArray(cp.requiredFields)) ? cp.requiredFields : ['NPI', 'CAQH ID'],
+            averageTatDays: Number(cp.averageTatDays ?? cp.average_tat_days ?? 60),
+            followUpCadenceDays: Number(cp.followUpCadenceDays ?? cp.follow_up_cadence_days ?? 7),
+            requiresPave: Boolean(cp.requiresPave ?? cp.requires_pave),
+            requiresCaqh: Boolean(cp.requiresCaqh ?? cp.requires_caqh),
+            recredentialingCycleDays: Number(cp.recredentialingCycleDays ?? 1095),
+            notes: cp.notes || '',
+            credentialingInstructions: cp.credentialingInstructions || '',
+            eligibilityRules: cp.eligibilityRules || [],
+            auditHistory: cp.auditHistory || [],
+            createdAt: cp.createdAt || cp.created_at || new Date().toISOString(),
+            updatedAt: cp.updatedAt || cp.updated_at || new Date().toISOString(),
+          };
         });
 
-        let needsSync = false;
-        cloudPayers.forEach((cp) => {
-          const normName = (cp.name || '').toLowerCase().trim();
-          const matchedApproved = approvedById.get(cp.id) || approvedByName.get(normName);
-
-          if (matchedApproved) {
-            const base = finalPayersMap.get(matchedApproved.id) || matchedApproved;
-            finalPayersMap.set(matchedApproved.id, {
-              ...base,
-              ...cp,
-              id: matchedApproved.id,
-              name: matchedApproved.name,
-              isApproved: true,
-              status: 'Active',
-              active: cp.active ?? true,
-              portals: cp.portals && cp.portals.length > 0 ? cp.portals : base.portals,
-              contacts: cp.contacts && cp.contacts.length > 0 ? cp.contacts : base.contacts,
-              eligibilityRules: cp.eligibilityRules && cp.eligibilityRules.length > 0 ? cp.eligibilityRules : base.eligibilityRules,
-            });
-            if (cp.id !== matchedApproved.id || cp.name !== matchedApproved.name || cp.isApproved !== true || cp.status !== 'Active') {
-              needsSync = true;
-            }
-          } else {
-            let legacyId = cp.id;
-            if (finalPayersMap.has(legacyId)) {
-              legacyId = `legacy-${cp.id}`;
-            }
-            finalPayersMap.set(legacyId, {
-              ...cp,
-              id: legacyId,
-              isApproved: false,
-              status: 'Legacy',
-              active: false,
-            });
-            if (cp.isApproved !== false || cp.status !== 'Legacy') {
-              needsSync = true;
-            }
-          }
-        });
-
-        if (finalPayersMap.size !== cloudPayers.length) {
-          needsSync = true;
-        }
-
-        const validatedList = Array.from(finalPayersMap.values());
-        if (needsSync) {
-          saveBatch('payers', validatedList).catch(console.error);
-        }
-        setPayers(validatedList);
+        setPayers(authoritativePayers);
+        safeStorage.setItem('cred_payers', JSON.stringify(authoritativePayers));
       }
 
 
@@ -1224,7 +1188,41 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
     unsubs.push(
       subscribeToCollection<Payer>('payers', (cloudPayers) => {
-        setPayers(cloudPayers || []);
+        if (cloudPayers && cloudPayers.length > 0) {
+          const authoritative: Payer[] = cloudPayers.map((cp: any) => {
+            const subMethod = cp.submissionMethod || cp.submission_method || 'Online Portal';
+            const pUrl = cp.portalUrl || cp.portal_url || '';
+            const active = cp.active ?? true;
+            return {
+              id: cp.id,
+              name: cp.name || cp.id,
+              type: cp.type || 'Commercial',
+              code: cp.code || `PAYER-${cp.id.toUpperCase().replace(/^PYR-/, '')}`,
+              active,
+              status: (active ? 'Active' : 'Legacy') as 'Active' | 'Inactive' | 'Legacy',
+              isApproved: active,
+              submissionMethod: subMethod,
+              portalUrl: pUrl,
+              portals: (cp.portals && Array.isArray(cp.portals) && cp.portals.length > 0)
+                ? cp.portals
+                : (pUrl ? [{ id: `portal-${cp.id}-main`, name: `${cp.name || 'Payer'} Portal`, category: 'Main Portal', url: pUrl }] : []),
+              statesServed: (cp.statesServed && Array.isArray(cp.statesServed)) ? cp.statesServed : (cp.states_served || ['CA']),
+              contacts: (cp.contacts && Array.isArray(cp.contacts)) ? cp.contacts : [],
+              requiredDocuments: (cp.requiredDocuments && Array.isArray(cp.requiredDocuments)) ? cp.requiredDocuments : (cp.required_documents || []),
+              requiredFields: cp.requiredFields || ['NPI', 'CAQH ID'],
+              averageTatDays: Number(cp.averageTatDays ?? cp.average_tat_days ?? 60),
+              followUpCadenceDays: Number(cp.followUpCadenceDays ?? cp.follow_up_cadence_days ?? 7),
+              requiresPave: Boolean(cp.requiresPave ?? cp.requires_pave),
+              requiresCaqh: Boolean(cp.requiresCaqh ?? cp.requires_caqh),
+              createdAt: cp.createdAt || cp.created_at || new Date().toISOString(),
+              updatedAt: cp.updatedAt || cp.updated_at || new Date().toISOString(),
+            };
+          });
+          setPayers(authoritative);
+          safeStorage.setItem('cred_payers', JSON.stringify(authoritative));
+        } else if (cloudPayers) {
+          setPayers([]);
+        }
       })
     );
 
@@ -3817,17 +3815,33 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     return newPayer;
   };
 
-  const updatePayer = (id: string, updates: Partial<Payer>) => {
-    setPayers((prev) =>
-      prev.map((p) => {
-        if (p.id === id) {
-          const updated = { ...p, ...updates };
-          saveDocument('payers', id, updated).catch(console.error);
-          return updated;
-        }
-        return p;
-      })
-    );
+  const updatePayer = async (id: string, updates: Partial<Payer>): Promise<void> => {
+    let existingPayer = payers.find((p) => p.id === id);
+    if (!existingPayer) {
+      try {
+        const cached: Payer[] = JSON.parse(safeStorage.getItem('cred_payers') || '[]');
+        existingPayer = cached.find((p) => p.id === id);
+      } catch {}
+    }
+
+    const mergedPayer: Payer = {
+      ...(existingPayer || { id, name: id, active: true, statesServed: ['CA'], contacts: [] } as any),
+      ...updates,
+      id,
+    };
+
+    setPayers((prev) => prev.map((p) => (p.id === id ? { ...p, ...updates } : p)));
+
+    try {
+      const cachedList: Payer[] = JSON.parse(safeStorage.getItem('cred_payers') || '[]');
+      const updatedList = cachedList.some((p) => p.id === id)
+        ? cachedList.map((p) => (p.id === id ? { ...p, ...updates } : p))
+        : [...cachedList, mergedPayer];
+      safeStorage.setItem('cred_payers', JSON.stringify(updatedList));
+      safeStorage.setItem('pts_supabase_cache_payers', JSON.stringify(updatedList));
+    } catch {}
+
+    await saveDocument('payers', id, mergedPayer);
   };
 
   const deletePayer = (id: string): { success: boolean; error?: string } => {

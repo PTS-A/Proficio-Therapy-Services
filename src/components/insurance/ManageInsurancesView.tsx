@@ -409,21 +409,43 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
   }, [eligiblePayers, activeIndividualPayerId]);
 
   // Get effective status of cell
+  // Get effective status of cell - dynamically sourced from Supabase provider payerEnrollments and records
   const getCellStatus = (providerId: string, payerId: string): MatrixStatus => {
     const key = `${providerId}_${payerId}`;
     if (cellOverrides[key]) {
       return cellOverrides[key];
     }
 
-    const rec = records.find((r) => r.providerId === providerId && r.payerId === payerId);
-    if (!rec) return 'Pending';
+    // 1. Check provider's payerEnrollments dynamically stored in Supabase
+    const prov = providers.find((p) => p.id === providerId);
+    if (prov?.payerEnrollments && Array.isArray(prov.payerEnrollments)) {
+      const enr = prov.payerEnrollments.find((e) => e.payerId === payerId);
+      if (enr) {
+        const s = (enr.status || '').toLowerCase();
+        if (s.includes('approved') || s.includes('effective') || s.includes('contracted') || s === 'yes') {
+          return 'Yes';
+        }
+        if (s.includes('closed') || s.includes('denied') || s === 'no') {
+          return 'No';
+        }
+        if (s.includes('pending') || s.includes('in progress') || s.includes('initiated')) {
+          return 'Pending';
+        }
+      }
+    }
 
-    if (['Approved', 'Linked', 'Effective'].includes(rec.stage)) return 'Yes';
-    if (['Closed / Not Contracted', 'Archived'].includes(rec.stage)) return 'No';
+    // 2. Check credentialing records
+    const rec = records.find((r) => r.providerId === providerId && r.payerId === payerId);
+    if (rec) {
+      if (['Approved', 'Linked', 'Effective'].includes(rec.stage)) return 'Yes';
+      if (['Closed / Not Contracted', 'Archived'].includes(rec.stage)) return 'No';
+      return 'Pending';
+    }
+
     return 'Pending';
   };
 
-  // Change cell status
+  // Change cell status and persist directly to Supabase provider record
   const handleSetCellStatus = (provider: Provider, payer: Payer, newStatus: MatrixStatus) => {
     // Strict Catalight Specialization Restriction
     if (newStatus !== 'No' && isCatalightPayer(payer.name || payer.id)) {
@@ -441,7 +463,6 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
     const key = `${provider.id}_${payer.id}`;
     if (newStatus === 'Custom') {
-
       const existingNote = cellCustomNotes[key]?.note || '';
       setCustomNoteModal({
         provider,
@@ -456,7 +477,33 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
       [key]: newStatus,
     }));
 
-    addToast(`Set ${provider.firstName} ${provider.lastName} × ${payer.name} to ${newStatus}.`, 'success');
+    // Update and persist to Supabase provider payerEnrollments
+    const currentEnrollments = Array.isArray(provider.payerEnrollments)
+      ? [...provider.payerEnrollments]
+      : [];
+    const existingIdx = currentEnrollments.findIndex((e) => e.payerId === payer.id);
+    const dbStatus = newStatus === 'Yes' ? 'Approved' : newStatus === 'No' ? 'Closed' : 'Pending';
+
+    if (existingIdx >= 0) {
+      currentEnrollments[existingIdx] = {
+        ...currentEnrollments[existingIdx],
+        status: dbStatus,
+        notes: `Manage Insurances: ${newStatus}`,
+      };
+    } else {
+      currentEnrollments.push({
+        payerId: payer.id,
+        payerName: payer.name,
+        status: dbStatus,
+        notes: `Manage Insurances: ${newStatus}`,
+      });
+    }
+
+    updateProvider(provider.id, {
+      payerEnrollments: currentEnrollments,
+    });
+
+    addToast(`Set ${provider.firstName} ${provider.lastName} × ${payer.name} to ${newStatus} (Saved to Supabase).`, 'success');
   };
 
   // Save Custom Note Modal
@@ -1162,7 +1209,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                           onChange={async (e) => {
                             const newMode = e.target.value;
                             try {
-                              updatePayer(activeIndividualPayer.id, { submissionMethod: newMode as any });
+                              await updatePayer(activeIndividualPayer.id, { submissionMethod: newMode as any });
                               addToast(`Submission Mode set to "${newMode}" for ${activeIndividualPayer.name} and saved to Supabase.`, 'success');
                             } catch (err: any) {
                               addToast(`Failed to update Submission Mode: ${err.message || 'Error'}`, 'error');
@@ -1171,10 +1218,15 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                           className="px-2 py-0.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#2B4C9D] cursor-pointer"
                         >
                           <option value="Online Portal">Online Portal</option>
+                          <option value="Portal">Portal</option>
                           <option value="Availity">Availity</option>
                           <option value="Email">Email</option>
                           <option value="Mail">Mail</option>
                           <option value="State Portal / PAVE">State Portal / PAVE</option>
+                          {activeIndividualPayer.submissionMethod &&
+                            !['Online Portal', 'Portal', 'Availity', 'Email', 'Mail', 'State Portal / PAVE'].includes(activeIndividualPayer.submissionMethod) && (
+                              <option value={activeIndividualPayer.submissionMethod}>{activeIndividualPayer.submissionMethod}</option>
+                            )}
                         </select>
                       ) : (
                         <strong className="text-slate-800">{activeIndividualPayer.submissionMethod || 'Online Portal'}</strong>

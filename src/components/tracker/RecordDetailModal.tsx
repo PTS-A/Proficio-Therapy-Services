@@ -555,17 +555,23 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                       {payer && isAdmin ? (
                         <select
                           value={payer.submissionMethod || 'Online Portal'}
-                          onChange={(e) => {
-                            updatePayer(payer.id, { submissionMethod: e.target.value as any });
+                          onChange={async (e) => {
+                            await updatePayer(payer.id, { submissionMethod: e.target.value as any });
                             addToast(`Payer submission method updated to "${e.target.value}" and saved to Supabase.`, 'success');
                           }}
                           className="mt-0.5 block w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
                           title="Change submission method for this insurance payer (persists to Supabase)"
                         >
                           <option value="Online Portal">Online Portal</option>
+                          <option value="Portal">Portal</option>
                           <option value="Availity">Availity</option>
                           <option value="Email">Email</option>
                           <option value="Mail">Mail</option>
+                          <option value="State Portal / PAVE">State Portal / PAVE</option>
+                          {payer.submissionMethod &&
+                            !['Online Portal', 'Portal', 'Availity', 'Email', 'Mail', 'State Portal / PAVE'].includes(payer.submissionMethod) && (
+                              <option value={payer.submissionMethod}>{payer.submissionMethod}</option>
+                            )}
                         </select>
                       ) : (
                         <div className="font-semibold text-slate-800 mt-0.5">{payer?.submissionMethod || 'Online Portal'}</div>

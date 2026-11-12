@@ -7,10 +7,27 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { safeStorage } from '../utils/safeStorage';
 
+// Safe env getter that works in both Vite (ESM) and Node/server (CJS) without triggering esbuild import.meta warnings
+function getSafeEnv(key: string): string | undefined {
+  if (typeof process !== 'undefined' && process.env && process.env[key]) {
+    return process.env[key];
+  }
+  try {
+    // Indirect eval-free check to satisfy esbuild in CJS mode while preserving Vite env access
+    const metaEnv = (new Function('try { return import.meta.env; } catch(e) { return null; }'))();
+    if (metaEnv && metaEnv[key]) {
+      return metaEnv[key];
+    }
+  } catch {
+    // Ignore in non-ESM environments
+  }
+  return undefined;
+}
+
 // Safe public client configuration loaded from environment
 const rawSupabaseUrl = 
-  (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_SUPABASE_URL) ||
-  (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL)) ||
+  getSafeEnv('VITE_SUPABASE_URL') ||
+  getSafeEnv('SUPABASE_URL') ||
   'https://uqaiotacheqjvfbanxtp.supabase.co';
 
 export const supabaseUrl = rawSupabaseUrl.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '');
@@ -21,8 +38,9 @@ const DEFAULT_SUPABASE_ANON_KEY =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVxYWlvdGFjaGVxanZmYmFueHRwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg5MzA1MzYsImV4cCI6MjEwNDUwNjUzNn0.zrfm1xEZhxmmwkDQ8H87MY1vBwIg5NMZiaIgj-K6urI';
 
 const supabaseAnonKey = 
-  (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_SUPABASE_ANON_KEY) ||
-  (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY)) ||
+  getSafeEnv('VITE_SUPABASE_ANON_KEY') ||
+  getSafeEnv('SUPABASE_ANON_KEY') ||
+  getSafeEnv('SUPABASE_PUBLISHABLE_KEY') ||
   DEFAULT_SUPABASE_ANON_KEY;
 
 export let isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey && supabaseUrl.startsWith('http'));
@@ -551,6 +569,23 @@ function toPostgresRow(collectionName: string, item: any): any {
     if (item.legalName && !mapped.legal_name) mapped.legal_name = item.legalName;
     if (item.name && !mapped.legal_name) mapped.legal_name = item.name;
   }
+  if (tableName === 'payers') {
+    mapped.updated_at = new Date().toISOString();
+    if (item.submissionMethod && !mapped.submission_method) mapped.submission_method = item.submissionMethod;
+    if (item.portalUrl && !mapped.portal_url) mapped.portal_url = item.portalUrl;
+    if (item.portals && Array.isArray(item.portals) && item.portals.length > 0 && !mapped.portal_url) {
+      mapped.portal_url = item.portals[0].url;
+    }
+    if (item.averageTatDays !== undefined && mapped.average_tat_days === undefined) mapped.average_tat_days = Number(item.averageTatDays);
+    if (item.followUpCadenceDays !== undefined && mapped.follow_up_cadence_days === undefined) mapped.follow_up_cadence_days = Number(item.followUpCadenceDays);
+    if (item.statesServed && !mapped.states_served) mapped.states_served = item.statesServed;
+    if (item.contacts && !mapped.contacts) mapped.contacts = item.contacts;
+    if (item.requiredDocuments && !mapped.required_documents) mapped.required_documents = item.requiredDocuments;
+    if (item.requiresPave !== undefined && mapped.requires_pave === undefined) mapped.requires_pave = Boolean(item.requiresPave);
+    if (item.requiresCaqh !== undefined && mapped.requires_caqh === undefined) mapped.requires_caqh = Boolean(item.requiresCaqh);
+    if (item.active !== undefined && mapped.active === undefined) mapped.active = Boolean(item.active);
+    else if (item.status && mapped.active === undefined) mapped.active = item.status === 'Active';
+  }
 
   return mapped;
 }
@@ -694,6 +729,33 @@ function fromPostgresRow(collectionName: string, row: any): any {
     }
   }
 
+  if (tableName === 'payers') {
+    if (result.active === undefined) result.active = true;
+    if (!result.status) result.status = result.active ? 'Active' : 'Legacy';
+    if (result.isApproved === undefined) result.isApproved = result.active !== false && result.status !== 'Legacy';
+    if (!result.submissionMethod && result.submission_method) result.submissionMethod = result.submission_method;
+    if (!result.portalUrl && result.portal_url) result.portalUrl = result.portal_url;
+    if (!result.averageTatDays && result.average_tat_days !== undefined) result.averageTatDays = Number(result.average_tat_days);
+    if (!result.followUpCadenceDays && result.follow_up_cadence_days !== undefined) result.followUpCadenceDays = Number(result.follow_up_cadence_days);
+    if (!result.statesServed && result.states_served) result.statesServed = Array.isArray(result.states_served) ? result.states_served : [result.states_served];
+    if (!result.contacts && result.contacts) result.contacts = Array.isArray(result.contacts) ? result.contacts : [];
+    if (!result.requiredDocuments && result.required_documents) result.requiredDocuments = Array.isArray(result.required_documents) ? result.required_documents : [];
+    if (!result.portals || !Array.isArray(result.portals) || result.portals.length === 0) {
+      if (result.portalUrl) {
+        result.portals = [
+          {
+            id: `portal-${result.id}-main`,
+            name: `${result.name || 'Payer'} Portal`,
+            category: 'Main Portal',
+            url: result.portalUrl,
+          }
+        ];
+      } else {
+        result.portals = [];
+      }
+    }
+  }
+
   return result;
 }
 
@@ -747,24 +809,30 @@ export async function triggerGlobalSync(): Promise<void> {
  */
 export async function saveDocument(collectionName: string, docId: string, data: any): Promise<void> {
   const mapping = COLLECTION_TO_TABLE[collectionName] || { table: collectionName };
-  const payload = toPostgresRow(collectionName, { ...data, id: docId });
+  const cacheKey = LOCAL_STORAGE_PREFIX + collectionName;
+  let fullItem: any = { ...data, id: docId };
 
   // 1. Optimistic Local Cache Update
   try {
-    const cacheKey = LOCAL_STORAGE_PREFIX + collectionName;
     const existing: any[] = JSON.parse(safeStorage.getItem(cacheKey) || '[]');
     const index = existing.findIndex((item) => item.id === docId);
     if (index >= 0) {
-      existing[index] = { ...existing[index], ...data, id: docId };
+      fullItem = { ...existing[index], ...data, id: docId };
+      existing[index] = fullItem;
     } else {
-      existing.push({ ...data, id: docId });
+      existing.push(fullItem);
     }
     safeStorage.setItem(cacheKey, JSON.stringify(existing));
-    localChannel?.postMessage({ type: 'UPDATE', collection: collectionName, id: docId, data });
+    if (collectionName === 'payers') {
+      safeStorage.setItem('cred_payers', JSON.stringify(existing));
+    }
+    localChannel?.postMessage({ type: 'UPDATE', collection: collectionName, id: docId, data: fullItem });
 
     // Immediately notify all in-app subscribers
     notifySubscribers(collectionName, existing);
   } catch {}
+
+  const payload = toPostgresRow(collectionName, fullItem);
 
   // 2. Persist to Supabase if connected
   if (supabase && mapping.table !== 'system_savepoints' && collectionName !== 'savepoints') {
@@ -839,8 +907,18 @@ export async function saveDocument(collectionName: string, docId: string, data: 
         }
       }
 
-      const { error } = await supabase.from(mapping.table).upsert(payload, { onConflict: 'id' });
-      if (error) throw error;
+      // Attempt update first to modify existing record in-place without triggering NOT NULL constraints on other columns
+      const { data: updatedRows, error: updateErr } = await supabase
+        .from(mapping.table)
+        .update(payload)
+        .eq('id', docId)
+        .select('id');
+
+      if (updateErr || !Array.isArray(updatedRows) || updatedRows.length === 0) {
+        // Record does not exist yet or update required upsert
+        const { error: upsertErr } = await supabase.from(mapping.table).upsert(payload, { onConflict: 'id' });
+        if (upsertErr) throw upsertErr;
+      }
       updateSyncStatus({
         isSyncing: false,
         lastSyncedAt: new Date().toISOString(),

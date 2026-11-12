@@ -108,9 +108,9 @@ export const AdminInsuranceManager: React.FC = () => {
     setEditEntityIds(payer.entityIds || []);
   };
 
-  const handleSaveEdit = (payerId: string) => {
+  const handleSaveEdit = async (payerId: string) => {
     try {
-      updatePayer(payerId, {
+      await updatePayer(payerId, {
         averageTatDays: Number(editTatValue) || 60,
         entityIds: editEntityIds,
       });

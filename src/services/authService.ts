@@ -11,16 +11,31 @@
 import { supabase, ensureSupabaseClient } from '../lib/supabase';
 import { AppAccount } from '../types';
 
+// Safe env helper to avoid esbuild cjs warnings
+function getSafeAuthEnv(key: string): string | undefined {
+  if (typeof process !== 'undefined' && process.env && process.env[key]) {
+    return process.env[key];
+  }
+  try {
+    const metaEnv = (new Function('try { return import.meta.env; } catch(e) { return null; }'))();
+    if (metaEnv && metaEnv[key]) {
+      return metaEnv[key];
+    }
+  } catch {
+    // Ignore in non-ESM
+  }
+  return undefined;
+}
+
 // Custom Production SSO Redirection Configuration
 export const CUSTOM_PRODUCTION_SSO_DOMAIN =
-  (typeof import.meta !== 'undefined' && (import.meta.env?.VITE_CUSTOM_PRODUCTION_SSO_DOMAIN || import.meta.env?.VITE_APP_URL)) ||
+  getSafeAuthEnv('VITE_CUSTOM_PRODUCTION_SSO_DOMAIN') ||
+  getSafeAuthEnv('VITE_APP_URL') ||
   'https://credentialing.ageslearningsolutions.com';
 
 export const ENABLE_CUSTOM_DOMAIN_REDIRECT =
-  (typeof import.meta !== 'undefined' &&
-    (import.meta.env?.VITE_ENABLE_CUSTOM_DOMAIN_REDIRECT === 'true' ||
-      import.meta.env?.ENABLE_CUSTOM_DOMAIN_REDIRECT === 'true')) ||
-  false;
+  getSafeAuthEnv('VITE_ENABLE_CUSTOM_DOMAIN_REDIRECT') === 'true' ||
+  getSafeAuthEnv('ENABLE_CUSTOM_DOMAIN_REDIRECT') === 'true';
 
 export const APPROVED_WHITELIST_DOMAINS = [
   'https://credentialing.ageslearningsolutions.com',
@@ -574,7 +589,7 @@ export async function initiateGoogleSignIn(options?: {
 
     // 4. Guaranteed Direct Supabase Authorize URL Fallback (100% reliability even on static CDN or offline server)
     if (!authUrl) {
-      const targetSupabaseUrl = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) || 'https://uqaiotacheqjvfbanxtp.supabase.co';
+      const targetSupabaseUrl = getSafeAuthEnv('VITE_SUPABASE_URL') || 'https://uqaiotacheqjvfbanxtp.supabase.co';
       authUrl = `${targetSupabaseUrl.replace(/\/$/, '')}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(redirectUrl)}&prompt=select_account%20consent${sessionId ? `&state=${encodeURIComponent(sessionId)}` : ''}`;
     }
 

@@ -221,7 +221,7 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
 
       const finalAudit = [...(editingPayer.auditHistory || []), auditEntry];
 
-      updatePayer(editingPayer.id, { ...updated, auditHistory: finalAudit });
+      await updatePayer(editingPayer.id, { ...updated, auditHistory: finalAudit });
 
       // Persist to Supabase
       await saveDocument('payers', editingPayer.id, {
@@ -366,7 +366,7 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
     }
 
     const updatedPayer = { ...activePayer, contacts: updatedContacts };
-    updatePayer(activePayer.id, { contacts: updatedContacts });
+    await updatePayer(activePayer.id, { contacts: updatedContacts });
     await saveDocument('payers', activePayer.id, updatedPayer);
     addToast(`Saved contact for ${activePayer.name}.`, 'success');
     setIsContactModalOpen(false);
@@ -378,7 +378,7 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
 
     const updatedContacts = (activePayer.contacts || []).filter((c) => c.id !== contactId);
     const updatedPayer = { ...activePayer, contacts: updatedContacts };
-    updatePayer(activePayer.id, { contacts: updatedContacts });
+    await updatePayer(activePayer.id, { contacts: updatedContacts });
     await saveDocument('payers', activePayer.id, updatedPayer);
     addToast('Contact person removed.', 'info');
   };
@@ -436,7 +436,7 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
     }
 
     const updatedPayer = { ...activePayer, portals: updatedPortals };
-    updatePayer(activePayer.id, { portals: updatedPortals });
+    await updatePayer(activePayer.id, { portals: updatedPortals });
     await saveDocument('payers', activePayer.id, updatedPayer);
     addToast(`Saved portal URL for ${activePayer.name}.`, 'success');
     setIsPortalModalOpen(false);
@@ -448,7 +448,7 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
 
     const updatedPortals = (activePayer.portals || []).filter((p) => p.id !== portalId);
     const updatedPayer = { ...activePayer, portals: updatedPortals };
-    updatePayer(activePayer.id, { portals: updatedPortals });
+    await updatePayer(activePayer.id, { portals: updatedPortals });
     await saveDocument('payers', activePayer.id, updatedPayer);
     addToast('Portal website removed.', 'info');
   };
@@ -538,7 +538,7 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
       supportedDisciplines: updatedDisciplines,
     };
 
-    updatePayer(activePayer.id, updatedPayer);
+    await updatePayer(activePayer.id, updatedPayer);
     await saveDocument('payers', activePayer.id, updatedPayer);
     addToast(`Saved eligibility rule for ${activePayer.name}.`, 'success');
     setIsRuleModalOpen(false);
@@ -552,7 +552,7 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
     });
 
     const updatedPayer = { ...activePayer, eligibilityRules: updatedRules };
-    updatePayer(activePayer.id, { eligibilityRules: updatedRules });
+    await updatePayer(activePayer.id, { eligibilityRules: updatedRules });
     await saveDocument('payers', activePayer.id, updatedPayer);
     addToast('Toggled eligibility rule status.', 'info');
   };
@@ -570,7 +570,7 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
       entityIds: updatedEntityIds,
     };
 
-    updatePayer(activePayer.id, updatedPayer);
+    await updatePayer(activePayer.id, updatedPayer);
     await saveDocument('payers', activePayer.id, updatedPayer);
     addToast('Eligibility rule removed.', 'info');
   };

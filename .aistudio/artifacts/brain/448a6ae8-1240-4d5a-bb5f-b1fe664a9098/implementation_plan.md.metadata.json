@@ -1,6 +1,0 @@
-{
-  "summary":  "Implementation plan to automate Google Sheets synchronization without manual copy-paste using the exact Joel Mathew Reji template architecture (About, Dashboard, Main Register, dynamic active Month subsheets, and No Follow-Up queue) with live database records replacing template data.",
-  "updatedAt":  "2026-10-20T11:45:27.318243739Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}

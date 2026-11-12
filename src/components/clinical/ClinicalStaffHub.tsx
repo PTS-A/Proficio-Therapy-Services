@@ -32,7 +32,6 @@ import {
   Info,
   Save
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
 import { useCredentialing } from '../../context/CredentialingContext';
 import { LegalEntity, Provider, Payer, ProviderPayerEnrollment } from '../../types';
 import { DeleteStaffSafetyModal } from '../modals/DeleteStaffSafetyModal';
@@ -1285,7 +1284,9 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                     <div className="flex justify-between">
                       <span className="text-slate-400">Clinical Disciplines:</span>
                       <span className="font-bold text-[#2B4C9D]">
-                        {isAgesEntity ? 'BCBA • RBT (Registered Behavior Technician)' : (Array.from(new Set(entityProviders.flatMap(p => p.disciplines || [(p as any).discipline || 'Clinical']))).slice(0, 3).join(', ') || 'ABA, Speech, OT')}
+                        {isAgesEntity 
+                          ? 'BCBA • RBT (Registered Behavior Technician)' 
+                          : (Array.from(new Set(entityProviders.flatMap(p => Array.isArray(p.disciplines) ? p.disciplines : ((p as any).discipline ? [(p as any).discipline] : ['Clinical'])))).slice(0, 3).join(', ') || 'ABA, Speech, OT')}
                       </span>
                     </div>
                     <div className="flex justify-between">

@@ -14,7 +14,6 @@ import {
   ApplicationDocument,
   ApplicationComment
 } from '../types';
-import { APPROVED_INSURANCE_PAYERS } from './approvedInsuranceMaster';
 
 // HIPAA §164.312(a)(1) & ISO/IEC 27001:2022 A.8.5: Zero plaintext credentials in source code.
 // Default credential authentication is resolved via cryptographic hashes in CredentialingContext.
@@ -512,7 +511,7 @@ export const INITIAL_LOCATIONS: Location[] = [
   },
 ];
 
-export const INITIAL_PAYERS: Payer[] = APPROVED_INSURANCE_PAYERS;
+export const INITIAL_PAYERS: Payer[] = [];
 
 // Production Providers Database (loaded dynamically from Supabase / Cloud database)
 export const INITIAL_PROVIDERS: Provider[] = [

@@ -236,11 +236,41 @@ export const InsuranceMatrixView: React.FC = () => {
 
     const cellKey = `${activeCell.provider.id}_${activeCell.payer.id}`;
     
-    // Save status override
+    // Save status override locally
     setCellOverrides((prev) => ({
       ...prev,
       [cellKey]: editingStatus,
     }));
+
+    // Persist status change to Supabase provider record payerEnrollments
+    const currentEnrollments = Array.isArray(activeCell.provider.payerEnrollments)
+      ? [...activeCell.provider.payerEnrollments]
+      : [];
+    const existingEnrollmentIdx = currentEnrollments.findIndex(
+      (enr) => enr.payerId === activeCell.payer.id
+    );
+
+    const mappedStatus = editingStatus === 'Yes' ? 'Approved' : editingStatus === 'Pending' ? 'Application In Progress' : 'Closed';
+    const noteText = newCommentText.trim() ? newCommentText.trim() : `Status updated to ${editingStatus}`;
+
+    if (existingEnrollmentIdx >= 0) {
+      currentEnrollments[existingEnrollmentIdx] = {
+        ...currentEnrollments[existingEnrollmentIdx],
+        status: mappedStatus,
+        notes: noteText,
+      };
+    } else {
+      currentEnrollments.push({
+        payerId: activeCell.payer.id,
+        payerName: activeCell.payer.name,
+        status: mappedStatus,
+        notes: noteText,
+      });
+    }
+
+    updateProvider(activeCell.provider.id, {
+      payerEnrollments: currentEnrollments,
+    });
 
     // If comment was provided, record it
     if (newCommentText.trim()) {
@@ -257,7 +287,7 @@ export const InsuranceMatrixView: React.FC = () => {
       setCommentsHistory((prev) => [newComment, ...prev]);
     }
 
-    showToast(`Status for ${activeCell.provider.firstName} ${activeCell.provider.lastName} - ${activeCell.payer.name} updated to ${editingStatus}.`, 'success');
+    showToast(`Status for ${activeCell.provider.firstName} ${activeCell.provider.lastName} - ${activeCell.payer.name} updated to ${editingStatus} and saved to Supabase.`, 'success');
     setActiveCell(null);
   };
 

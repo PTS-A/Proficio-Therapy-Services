@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useCredentialing } from '../../context/CredentialingContext';
 import { saveBatch, logAuditEvent } from '../../lib/databaseBridge';
-import { isCatalightPayer, CATALIGHT_RESTRICTION_MESSAGE } from '../../utils/catalightRestriction';
+import { isCatalightPayer, getCatalightRestrictionMessage } from '../../utils/catalightRestriction';
 
 interface PayerCsvImportModalProps {
   isOpen: boolean;
@@ -38,7 +38,7 @@ export const PayerCsvImportModal: React.FC<PayerCsvImportModalProps> = ({
   onClose,
   onImportComplete,
 }) => {
-  const { payers, entities, currentUser, addToast } = useCredentialing();
+  const { payers, entities, currentUser, addToast, catalightLockConfig } = useCredentialing();
 
   const [file, setFile] = useState<File | null>(null);
   const [fileName, setFileName] = useState<string>('');
@@ -110,10 +110,19 @@ export const PayerCsvImportModal: React.FC<PayerCsvImportModalProps> = ({
             errors.push(`State "${state}" is outside core CA/UT jurisdiction.`);
           }
 
-          // Strict Catalight rule:
-          // In the CSV, Catalight is ABA, CA. If any CSV row specifies Catalight with non-ABA, flag it!
-          if (isCatalight && discipline !== 'ABA') {
-            errors.push(CATALIGHT_RESTRICTION_MESSAGE);
+          // Editable Catalight rule: check against dynamic lock config
+          const catalightMsg = getCatalightRestrictionMessage(catalightLockConfig);
+          if (isCatalight && catalightLockConfig.lockEnabled) {
+            const discAllowed =
+              ((discipline === 'ABA' || discipline === 'BCBA' || discipline === 'BT' || discipline === 'PS' || discipline === 'RBT') &&
+                catalightLockConfig.allowedSpecializations.some((s) => ['PS', 'BT', 'RBT', 'BCBA', 'ABA'].includes(s))) ||
+              ((discipline === 'Speech' || discipline === 'SLP') &&
+                catalightLockConfig.allowedSpecializations.some((s) => ['SLP', 'SLPA'].includes(s))) ||
+              (discipline === 'OT' &&
+                catalightLockConfig.allowedSpecializations.some((s) => ['OT', 'OTR/L', 'COTA'].includes(s)));
+            if (!discAllowed) {
+              errors.push(catalightMsg);
+            }
           }
 
           let entityHint = 'AGES (ent-1)';
@@ -128,7 +137,7 @@ export const PayerCsvImportModal: React.FC<PayerCsvImportModalProps> = ({
             discipline,
             state,
             entityHint,
-            isValid: errors.length === 0 || errors.every((e) => !e.includes(CATALIGHT_RESTRICTION_MESSAGE)),
+            isValid: errors.length === 0 || errors.every((e) => e !== catalightMsg),
             isCatalight,
             isNew: !existingNames.has(insurance.toLowerCase().trim()),
             errors,
@@ -191,7 +200,7 @@ export const PayerCsvImportModal: React.FC<PayerCsvImportModalProps> = ({
             discipline: r.discipline,
             state: r.state,
             isActive: true,
-            notes: isCatalight ? CATALIGHT_RESTRICTION_MESSAGE : 'Imported via CSV',
+            notes: isCatalight ? getCatalightRestrictionMessage(catalightLockConfig) : 'Imported via CSV',
           };
         });
 
@@ -219,7 +228,7 @@ export const PayerCsvImportModal: React.FC<PayerCsvImportModalProps> = ({
             statesServed: mergedStates,
             supportedDisciplines: mergedDisciplines,
             eligibilityRules: mergedRules,
-            notes: isCatalight ? CATALIGHT_RESTRICTION_MESSAGE : current.notes,
+            notes: isCatalight ? getCatalightRestrictionMessage(catalightLockConfig) : current.notes,
             auditHistory: [
               ...(current.auditHistory || []),
               {
@@ -287,8 +296,8 @@ export const PayerCsvImportModal: React.FC<PayerCsvImportModalProps> = ({
             requiresPave: isMedicaid || name.toLowerCase().includes('pave'),
             requiresMedicaidId: isMedicaid,
             recredentialingCycleDays: 1095,
-            credentialingInstructions: isCatalight ? CATALIGHT_RESTRICTION_MESSAGE : 'Standard clean claim and roster enrollment.',
-            notes: isCatalight ? CATALIGHT_RESTRICTION_MESSAGE : 'Approved via CSV import.',
+            credentialingInstructions: isCatalight ? getCatalightRestrictionMessage(catalightLockConfig) : 'Standard clean claim and roster enrollment.',
+            notes: isCatalight ? getCatalightRestrictionMessage(catalightLockConfig) : 'Approved via CSV import.',
             eligibilityRules: rules,
             auditHistory: [
               {

@@ -90,7 +90,7 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
   // 4. Can they use the dev dashboard -> canAccessDev
   // 5. Can they only view or can they also edit those data -> canEditData
   const [allowedTabs, setAllowedTabs] = useState<string[]>([
-    'dashboard', 'tracker', 'providers', 'locations', 'payers', 'staff-approvals', 'clinical-portal', 'aesas', 'comments-roster', 'tickets'
+    'dashboard', 'tracker', 'providers', 'locations', 'payers', 'staff-approvals', 'aesas', 'comments-roster', 'tickets'
   ]);
   const [canAccessAdmin, setCanAccessAdmin] = useState<boolean>(false);
   const [canAccessDev, setCanAccessDev] = useState<boolean>(false);
@@ -106,25 +106,25 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
   const getDefaultPagesForRole = (role: SystemRole): string[] => {
     switch (role) {
       case 'Credentialing Lead / Manager':
-        return ['dashboard', 'tracker', 'providers', 'locations', 'payers', 'entities', 'reports', 'automations', 'admin-dashboard', 'staff-approvals', 'clinical-portal', 'aesas', 'comments-roster', 'tickets'];
+        return ['dashboard', 'tracker', 'providers', 'locations', 'payers', 'entities', 'reports', 'automations', 'admin-dashboard', 'staff-approvals', 'aesas', 'comments-roster', 'tickets'];
       case 'Credentialing Specialist':
-        return ['dashboard', 'tracker', 'providers', 'locations', 'payers', 'staff-approvals', 'clinical-portal', 'aesas', 'comments-roster', 'tickets'];
+        return ['dashboard', 'tracker', 'providers', 'locations', 'payers', 'staff-approvals', 'aesas', 'comments-roster', 'tickets'];
       case 'Billing and Claims':
-        return ['dashboard', 'tracker', 'payers', 'reports', 'clinical-portal', 'comments-roster', 'tickets'];
+        return ['dashboard', 'tracker', 'payers', 'reports', 'comments-roster', 'tickets'];
       case 'HR/Operations':
-        return ['dashboard', 'providers', 'locations', 'entities', 'tracker', 'clinical-portal', 'comments-roster', 'tickets'];
+        return ['dashboard', 'providers', 'locations', 'entities', 'tracker', 'comments-roster', 'tickets'];
       case 'Clinical Team':
-        return ['dashboard', 'providers', 'tracker', 'reports', 'clinical-portal', 'comments-roster', 'tickets'];
+        return ['dashboard', 'providers', 'tracker', 'reports', 'comments-roster', 'tickets'];
       case 'Leadership / Management':
-        return ['dashboard', 'reports', 'tracker', 'payers', 'clinical-portal', 'aesas', 'comments-roster', 'tickets'];
+        return ['dashboard', 'reports', 'tracker', 'payers', 'aesas', 'comments-roster', 'tickets'];
       case 'Developer':
-        return ['dashboard', 'tracker', 'providers', 'locations', 'payers', 'entities', 'reports', 'document-intake', 'admin-dashboard', 'clinical-portal', 'staff-approvals', 'aesas', 'comments-roster', 'tickets', 'dbms-manager'];
+        return ['dashboard', 'tracker', 'providers', 'locations', 'payers', 'entities', 'reports', 'document-intake', 'admin-dashboard', 'staff-approvals', 'aesas', 'comments-roster', 'tickets', 'dbms-manager'];
       case 'System Administrator':
-        return ['dashboard', 'tracker', 'providers', 'locations', 'payers', 'entities', 'reports', 'document-intake', 'admin-dashboard', 'clinical-portal', 'staff-approvals', 'aesas', 'comments-roster', 'tickets', 'dbms-manager'];
+        return ['dashboard', 'tracker', 'providers', 'locations', 'payers', 'entities', 'reports', 'document-intake', 'admin-dashboard', 'staff-approvals', 'aesas', 'comments-roster', 'tickets', 'dbms-manager'];
       case 'Provider':
-        return ['dashboard', 'providers', 'tracker', 'clinical-portal', 'tickets'];
+        return ['dashboard', 'providers', 'tracker', 'tickets'];
       default:
-        return ['dashboard', 'tracker', 'providers', 'clinical-portal', 'comments-roster', 'tickets'];
+        return ['dashboard', 'tracker', 'providers', 'comments-roster', 'tickets'];
     }
   };
 
@@ -208,7 +208,7 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
     setDepartment('Proficio Therapy Credentialing Hub');
     setAssignedDisciplines(['ABA', 'Speech', 'OT']);
     setAssignedEntities(entities.map(e => e.id));
-    setAllowedTabs(['dashboard', 'tracker', 'providers', 'locations', 'payers', 'staff-approvals', 'clinical-portal', 'aesas', 'comments-roster', 'tickets']);
+    setAllowedTabs(['dashboard', 'tracker', 'providers', 'locations', 'payers', 'staff-approvals', 'aesas', 'comments-roster', 'tickets']);
     setCanAccessAdmin(false);
     setCanAccessDev(false);
     setCanEditData(true);

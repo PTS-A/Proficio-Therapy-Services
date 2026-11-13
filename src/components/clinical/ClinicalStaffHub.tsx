@@ -38,9 +38,10 @@ import { LegalEntity, Provider, Payer, ProviderPayerEnrollment } from '../../typ
 import { DeleteStaffSafetyModal } from '../modals/DeleteStaffSafetyModal';
 import { canUserEdit, canViewEntity, canViewProvider } from '../../utils/rbac';
 import { ManageInsurancesView } from '../insurance/ManageInsurancesView';
+import { CatalightLockModal } from '../insurance/CatalightLockModal';
 import { 
   isCatalightPayer, 
-  CATALIGHT_RESTRICTION_MESSAGE, 
+  getCatalightRestrictionMessage, 
   isPermittedCatalightSpecialization 
 } from '../../utils/catalightRestriction';
 
@@ -64,8 +65,11 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     currentAccount,
     addToast,
     updateProviderCredentialing,
-    deleteProvider
+    deleteProvider,
+    catalightLockConfig
   } = useCredentialing();
+
+  const [showCatalightLockModal, setShowCatalightLockModal] = useState(false);
 
   // Deletion modal state
   const [deleteModalStaff, setDeleteModalStaff] = useState<Provider | null>(null);
@@ -399,16 +403,16 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     payer: Payer, 
     newStatus: 'Submitted' | 'Pending' | 'Approved' | 'Not Applicable'
   ) => {
-    // Strict Catalight Specialization Restriction
+    // Editable Catalight Specialization Restriction
     if (newStatus !== 'Not Applicable' && isCatalightPayer(payer.name || payer.id)) {
       const isEligible = isPermittedCatalightSpecialization({
         specialization: (provider as any).specialization,
         disciplines: provider.disciplines,
         providerType: provider.providerType,
         credentials: provider.credentials,
-      });
+      }, catalightLockConfig);
       if (!isEligible) {
-        addToast(CATALIGHT_RESTRICTION_MESSAGE, 'error');
+        addToast(getCatalightRestrictionMessage(catalightLockConfig), 'error');
         return;
       }
     }
@@ -1805,19 +1809,30 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                                 disciplines: selectedProfileEmployee.disciplines,
                                 providerType: selectedProfileEmployee.providerType,
                                 credentials: selectedProfileEmployee.credentials,
-                              });
+                              }, catalightLockConfig);
 
                               if (isCatalight && !isEligibleForCatalight) {
                                 return (
                                   <div className="flex items-center space-x-2 shrink-0">
-                                    <div
-                                      title={CATALIGHT_RESTRICTION_MESSAGE}
-                                      onClick={() => addToast(CATALIGHT_RESTRICTION_MESSAGE, 'error')}
-                                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed flex items-center space-x-1"
+                                    <button
+                                      type="button"
+                                      title={`${getCatalightRestrictionMessage(catalightLockConfig)}${isEditAllowed ? ' Click to edit lock.' : ''}`}
+                                      onClick={() => {
+                                        if (isEditAllowed) {
+                                          setShowCatalightLockModal(true);
+                                        } else {
+                                          addToast(getCatalightRestrictionMessage(catalightLockConfig), 'error');
+                                        }
+                                      }}
+                                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 border border-slate-200 text-slate-500 flex items-center space-x-1 ${
+                                        isEditAllowed ? 'hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200 cursor-pointer' : 'cursor-not-allowed'
+                                      }`}
                                     >
-                                      <Lock className="w-3.5 h-3.5 text-slate-400" />
-                                      <span>Restricted to PS/BT/BCBA</span>
-                                    </div>
+                                      <Lock className="w-3.5 h-3.5" />
+                                      <span>
+                                        Restricted ({catalightLockConfig.allowedSpecializations.join('/')})
+                                      </span>
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Not Applicable')}
@@ -2824,6 +2839,12 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
         staff={deleteModalStaff}
         onClose={() => setDeleteModalStaff(null)}
         onConfirmDelete={handleConfirmDeleteStaff}
+      />
+
+      {/* Editable Catalight Lock Settings Modal */}
+      <CatalightLockModal
+        isOpen={showCatalightLockModal}
+        onClose={() => setShowCatalightLockModal(false)}
       />
     </div>
   );

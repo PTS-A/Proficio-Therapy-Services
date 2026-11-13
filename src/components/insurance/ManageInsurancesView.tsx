@@ -29,16 +29,18 @@ import {
   BellRing,
   Info,
   ArrowLeft,
-  Lock
+  Lock,
+  Unlock
 } from 'lucide-react';
 import { safeStorage } from '../../utils/safeStorage';
 import { canUserEdit, canViewEntity, canViewProvider } from '../../utils/rbac';
 import { saveDocument, deleteDocument } from '../../lib/databaseBridge';
 import { MultiSelectDropdown, MultiSelectOption } from '../common/MultiSelectDropdown';
 import { AnimatedSuccessModal } from '../common/AnimatedSuccessModal';
+import { CatalightLockModal } from './CatalightLockModal';
 import { 
   isCatalightPayer, 
-  CATALIGHT_RESTRICTION_MESSAGE, 
+  getCatalightRestrictionMessage, 
   isPermittedCatalightSpecialization 
 } from '../../utils/catalightRestriction';
 
@@ -101,8 +103,11 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     updateCredentialingRecord,
     updatePayer,
     isAdmin,
+    catalightLockConfig,
     addToast
   } = useCredentialing();
+
+  const [showCatalightLockModal, setShowCatalightLockModal] = useState(false);
 
   // Comment edit state
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
@@ -488,16 +493,16 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
   // Change cell status and persist directly to Supabase provider record
   const handleSetCellStatus = (provider: Provider, payer: Payer, newStatus: MatrixStatus) => {
-    // Strict Catalight Specialization Restriction
+    // Editable Catalight Specialization Restriction
     if (newStatus !== 'No' && isCatalightPayer(payer.name || payer.id)) {
       const isEligible = isPermittedCatalightSpecialization({
         specialization: (provider as any).specialization,
         disciplines: provider.disciplines,
         providerType: provider.providerType,
         credentials: provider.credentials,
-      });
+      }, catalightLockConfig);
       if (!isEligible) {
-        addToast(CATALIGHT_RESTRICTION_MESSAGE, 'error');
+        addToast(getCatalightRestrictionMessage(catalightLockConfig), 'error');
         return;
       }
     }
@@ -1055,21 +1060,30 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                             disciplines: staff.disciplines,
                             providerType: staff.providerType,
                             credentials: staff.credentials,
-                          });
+                          }, catalightLockConfig);
 
                           return (
                             <td key={payer.id} className="py-2 px-2.5 border-r border-slate-100 text-center">
                               <div className="flex flex-col items-center justify-center space-y-1">
                                 <div className="flex items-center justify-center space-x-1">
                                   {isCatalight && !isEligibleForCatalight ? (
-                                    <div
-                                      title={CATALIGHT_RESTRICTION_MESSAGE}
-                                      onClick={() => addToast(CATALIGHT_RESTRICTION_MESSAGE, 'error')}
-                                      className="inline-flex items-center px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed text-[10px] font-semibold"
+                                    <button
+                                      type="button"
+                                      title={`${getCatalightRestrictionMessage(catalightLockConfig)}${(canUserEdit(currentAccount) || isAdmin) ? ' Click to edit lock.' : ''}`}
+                                      onClick={() => {
+                                        if (canUserEdit(currentAccount) || isAdmin) {
+                                          setShowCatalightLockModal(true);
+                                        } else {
+                                          addToast(getCatalightRestrictionMessage(catalightLockConfig), 'error');
+                                        }
+                                      }}
+                                      className={`inline-flex items-center px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-500 text-[10px] font-semibold ${
+                                        (canUserEdit(currentAccount) || isAdmin) ? 'hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200 cursor-pointer' : 'cursor-not-allowed'
+                                      }`}
                                     >
-                                      <Lock className="w-3 h-3 mr-1 text-slate-400" />
+                                      <Lock className="w-3 h-3 mr-1" />
                                       <span>Restricted</span>
-                                    </div>
+                                    </button>
                                   ) : (
                                     /* Status Switcher Pill */
                                     <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[10px]">
@@ -1166,7 +1180,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                               {isCatalight && !isEligibleForCatalight && status === 'Yes' && (
                                 <div
                                   className="text-[9px] text-amber-700 bg-amber-50 border border-amber-200 px-1 py-0.5 rounded flex items-center space-x-1 mt-0.5"
-                                  title={CATALIGHT_RESTRICTION_MESSAGE}
+                                  title={getCatalightRestrictionMessage(catalightLockConfig)}
                                 >
                                   <AlertTriangle className="w-2.5 h-2.5" />
                                   <span>Legacy Ineligible</span>
@@ -1272,6 +1286,25 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
               </div>
 
               <div className="flex items-center space-x-2 text-xs">
+                {isCatalightPayer(activeIndividualPayer.name || activeIndividualPayer.id) && (canUserEdit(currentAccount) || isAdmin) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCatalightLockModal(true)}
+                    className={`px-3 py-1.5 rounded-xl font-bold border flex items-center space-x-1.5 cursor-pointer transition-colors ${
+                      catalightLockConfig.lockEnabled
+                        ? 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                    }`}
+                    title={getCatalightRestrictionMessage(catalightLockConfig)}
+                  >
+                    {catalightLockConfig.lockEnabled ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                    <span>
+                      {catalightLockConfig.lockEnabled
+                        ? `Edit Lock (${catalightLockConfig.allowedSpecializations.join(', ')})`
+                        : 'Lock: Unlocked (Edit)'}
+                    </span>
+                  </button>
+                )}
                 {activeIndividualPayer.portalUrl && (
                   <a
                     href={activeIndividualPayer.portalUrl}
@@ -1350,23 +1383,32 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                                 disciplines: staff.disciplines,
                                 providerType: staff.providerType,
                                 credentials: staff.credentials,
-                              });
+                              }, catalightLockConfig);
 
                               if (isCatalight && !isEligibleForCatalight) {
                                 return (
                                   <div className="flex flex-col items-center justify-center space-y-1">
-                                    <div
-                                      title={CATALIGHT_RESTRICTION_MESSAGE}
-                                      onClick={() => addToast(CATALIGHT_RESTRICTION_MESSAGE, 'error')}
-                                      className="inline-flex items-center px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed text-[10px] font-semibold"
+                                    <button
+                                      type="button"
+                                      title={`${getCatalightRestrictionMessage(catalightLockConfig)}${(canUserEdit(currentAccount) || isAdmin) ? ' Click to edit lock.' : ''}`}
+                                      onClick={() => {
+                                        if (canUserEdit(currentAccount) || isAdmin) {
+                                          setShowCatalightLockModal(true);
+                                        } else {
+                                          addToast(getCatalightRestrictionMessage(catalightLockConfig), 'error');
+                                        }
+                                      }}
+                                      className={`inline-flex items-center px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-500 text-[10px] font-semibold ${
+                                        (canUserEdit(currentAccount) || isAdmin) ? 'hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200 cursor-pointer' : 'cursor-not-allowed'
+                                      }`}
                                     >
-                                      <Lock className="w-3 h-3 mr-1 text-slate-400" />
+                                      <Lock className="w-3 h-3 mr-1" />
                                       <span>Restricted</span>
-                                    </div>
+                                    </button>
                                     {status === 'Yes' && (
                                       <div
                                         className="text-[9px] text-amber-700 bg-amber-50 border border-amber-200 px-1 py-0.5 rounded flex items-center space-x-1"
-                                        title={CATALIGHT_RESTRICTION_MESSAGE}
+                                        title={getCatalightRestrictionMessage(catalightLockConfig)}
                                       >
                                         <AlertTriangle className="w-2.5 h-2.5" />
                                         <span>Legacy Ineligible</span>
@@ -1924,6 +1966,12 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         title={successInfo.title}
         message={successInfo.message}
         onClose={() => setShowSuccessModal(false)}
+      />
+
+      {/* Catalight Lock Configuration Modal */}
+      <CatalightLockModal
+        isOpen={showCatalightLockModal}
+        onClose={() => setShowCatalightLockModal(false)}
       />
     </div>
   );

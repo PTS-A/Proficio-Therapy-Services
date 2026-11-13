@@ -215,7 +215,6 @@ async function verifyEmployeeClientFallback(
     'reports',
     'document-intake',
     'admin-dashboard',
-    'clinical-portal',
     'staff-approvals',
     'aesas',
     'comments-roster',
@@ -223,7 +222,7 @@ async function verifyEmployeeClientFallback(
     'dbms-manager',
   ];
 
-  const assignedTabs = metaPayload?.allowedTabs || (canAccessAdmin ? defaultAllTabs : ['dashboard', 'tracker', 'providers', 'clinical-portal', 'reports']);
+  const assignedTabs = metaPayload?.allowedTabs || (canAccessAdmin ? defaultAllTabs : ['dashboard', 'tracker', 'providers', 'reports']);
 
   const account: AppAccount = {
     id: existingUser?.id || `acc-${cleanEmail.replace(/[^a-zA-Z0-9]/g, '-')}`,

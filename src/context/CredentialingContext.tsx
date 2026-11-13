@@ -61,7 +61,10 @@ import {
 import { 
   isCatalightPayer, 
   CATALIGHT_RESTRICTION_MESSAGE, 
-  isPermittedCatalightSpecialization 
+  isPermittedCatalightSpecialization,
+  CatalightLockConfig,
+  DEFAULT_CATALIGHT_LOCK_CONFIG,
+  getCatalightRestrictionMessage
 } from '../utils/catalightRestriction';
 import { addBusinessDays, calculateBusinessDays, calculateDaysBetween, getAgingBucket, isFollowUpOverdue } from '../utils/slaCalculator';
 import { validateCredentialingRecord } from '../utils/entityValidation';
@@ -433,6 +436,8 @@ interface CredentialingContextType {
   updateHolidays: (holidays: HolidayItem[]) => void;
   emailTemplates: NotificationTemplate[];
   updateEmailTemplates: (templates: NotificationTemplate[]) => void;
+  catalightLockConfig: CatalightLockConfig;
+  updateCatalightLockConfig: (updates: Partial<CatalightLockConfig>) => Promise<void>;
 
   // System Tools
   resetToDefaultData: () => void;
@@ -905,6 +910,19 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     return DEFAULT_TEMPLATES;
   });
 
+  const [catalightLockConfig, setCatalightLockConfig] = useState<CatalightLockConfig>(() => {
+    const saved = localStorage.getItem('cred_catalight_lock_config');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed.lockEnabled === 'boolean' && Array.isArray(parsed.allowedSpecializations)) {
+          return parsed;
+        }
+      } catch {}
+    }
+    return DEFAULT_CATALIGHT_LOCK_CONFIG;
+  });
+
   // Subscribe to SyncEngine status updates
   useEffect(() => {
     return subscribeToSyncStatus((status) => {
@@ -1143,11 +1161,30 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         } else {
           saveDocument('system_config', 'templates', { id: 'templates', items: DEFAULT_TEMPLATES }).catch(console.error);
         }
+
+        const catalightDoc = cloudConfigs.find((c: any) => c.id === 'catalight_lock_config');
+        if (catalightDoc && typeof catalightDoc.lockEnabled === 'boolean' && Array.isArray(catalightDoc.allowedSpecializations)) {
+          const nextLock: CatalightLockConfig = {
+            lockEnabled: catalightDoc.lockEnabled,
+            allowedSpecializations: catalightDoc.allowedSpecializations,
+          };
+          setCatalightLockConfig(nextLock);
+          safeStorage.setItem('cred_catalight_lock_config', JSON.stringify(nextLock));
+        } else {
+          saveDocument('system_config', 'catalight_lock_config', {
+            id: 'catalight_lock_config',
+            ...DEFAULT_CATALIGHT_LOCK_CONFIG,
+          }).catch(console.error);
+        }
       } else {
         await Promise.all([
           saveDocument('system_config', 'settings', { id: 'settings', ...DEFAULT_SYSTEM_SETTINGS }),
           saveDocument('system_config', 'holidays', { id: 'holidays', items: DEFAULT_HOLIDAYS }),
           saveDocument('system_config', 'templates', { id: 'templates', items: DEFAULT_TEMPLATES }),
+          saveDocument('system_config', 'catalight_lock_config', {
+            id: 'catalight_lock_config',
+            ...DEFAULT_CATALIGHT_LOCK_CONFIG,
+          }),
         ]);
       }
 
@@ -1326,6 +1363,22 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     setEmailTemplates(newTemplates);
     localStorage.setItem('cred_system_templates', JSON.stringify(newTemplates));
     saveDocument('system_config', 'templates', { id: 'templates', items: newTemplates }).catch(console.error);
+  };
+
+  const updateCatalightLockConfig = async (updates: Partial<CatalightLockConfig>): Promise<void> => {
+    const next: CatalightLockConfig = {
+      lockEnabled: updates.lockEnabled !== undefined ? updates.lockEnabled : catalightLockConfig.lockEnabled,
+      allowedSpecializations:
+        updates.allowedSpecializations !== undefined
+          ? updates.allowedSpecializations
+          : catalightLockConfig.allowedSpecializations,
+    };
+    setCatalightLockConfig(next);
+    safeStorage.setItem('cred_catalight_lock_config', JSON.stringify(next));
+    await saveDocument('system_config', 'catalight_lock_config', {
+      id: 'catalight_lock_config',
+      ...next,
+    });
   };
 
   // Immediate full sync to cloud helper
@@ -2981,18 +3034,21 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       ...recordData,
     };
 
-    // Strict Catalight Specialization Restriction
+    // Catalight Specialization Restriction (dynamic Supabase lock config)
     const targetPayer = payers.find((p) => p.id === newRec.payerId);
     if (isCatalightPayer(targetPayer?.name || newRec.payerId)) {
       const prov = providers.find((p) => p.id === newRec.providerId);
-      const isEligible = isPermittedCatalightSpecialization({
-        specialization: (prov as any)?.specialization || (newRec as any)?.specialization,
-        disciplines: prov?.disciplines || [newRec.discipline],
-        providerType: prov?.providerType,
-        credentials: prov?.credentials,
-      });
+      const isEligible = isPermittedCatalightSpecialization(
+        {
+          specialization: (prov as any)?.specialization || (newRec as any)?.specialization,
+          disciplines: prov?.disciplines || [newRec.discipline],
+          providerType: prov?.providerType,
+          credentials: prov?.credentials,
+        },
+        catalightLockConfig
+      );
       if (!isEligible) {
-        throw new Error(CATALIGHT_RESTRICTION_MESSAGE);
+        throw new Error(getCatalightRestrictionMessage(catalightLockConfig));
       }
     }
 
@@ -3583,15 +3639,18 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const updateProvider = (id: string, updates: Partial<Provider>) => {
-    // Strict Catalight Specialization Restriction check
+    // Catalight Specialization Restriction check (dynamic Supabase lock config)
     const prov = providers.find((p) => p.id === id);
     if (prov) {
-      const isEligible = isPermittedCatalightSpecialization({
-        specialization: (prov as any).specialization,
-        disciplines: prov.disciplines,
-        providerType: prov.providerType,
-        credentials: prov.credentials,
-      });
+      const isEligible = isPermittedCatalightSpecialization(
+        {
+          specialization: (prov as any).specialization,
+          disciplines: prov.disciplines,
+          providerType: prov.providerType,
+          credentials: prov.credentials,
+        },
+        catalightLockConfig
+      );
 
       if (!isEligible) {
         if (updates.payerEnrollments) {
@@ -3604,7 +3663,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
             );
           });
           if (hasCatalightEnrollment) {
-            throw new Error(CATALIGHT_RESTRICTION_MESSAGE);
+            throw new Error(getCatalightRestrictionMessage(catalightLockConfig));
           }
         }
         if ((updates as any).credentialedPayerIds) {
@@ -3613,10 +3672,9 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
             return isCatalightPayer(payerObj?.name || pid);
           });
           if (hasCatalightId) {
-            throw new Error(CATALIGHT_RESTRICTION_MESSAGE);
+            throw new Error(getCatalightRestrictionMessage(catalightLockConfig));
           }
         }
-
       }
     }
 
@@ -5333,9 +5391,11 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         systemSettings,
         holidays,
         emailTemplates,
+        catalightLockConfig,
         updateSystemSettings,
         updateHolidays,
         updateEmailTemplates,
+        updateCatalightLockConfig,
         accessRequests,
         pendingAccessRequestsCount,
         submitAccessRequest,

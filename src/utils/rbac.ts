@@ -19,7 +19,6 @@ export type ActiveTabType =
   | 'security-center'
   | 'google-authenticator'
   | 'admin-dashboard'
-  | 'clinical-portal'
   | 'staff-approvals'
   | 'aesas'
   | 'comments-roster'
@@ -172,7 +171,7 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
 
   // If explicit granular allowedTabs are configured, strictly honor them
   if (Array.isArray(account.allowedTabs) && account.allowedTabs.length > 0 && !isSuperAdmin(account)) {
-    const customTabs = [...account.allowedTabs] as ActiveTabType[];
+    const customTabs = account.allowedTabs.filter((t) => (t as string) !== 'clinical-portal') as ActiveTabType[];
     if (account.canAccessAdmin && !customTabs.includes('admin-dashboard')) {
       customTabs.push('admin-dashboard');
     }
@@ -194,7 +193,6 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
       'entities',
       'reports',
       'document-intake',
-      'clinical-portal',
       'aesas',
       'comments-roster',
       'tickets',
@@ -230,7 +228,6 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
       'security-center',
       'google-authenticator',
       'admin-dashboard',
-      'clinical-portal',
       'staff-approvals',
       'aesas',
       'comments-roster',
@@ -250,7 +247,6 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'automations',
         'admin-dashboard',
         'staff-approvals',
-        'clinical-portal',
         'aesas',
         'comments-roster'
       ];
@@ -263,7 +259,6 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'locations',
         'payers',
         'staff-approvals',
-        'clinical-portal',
         'aesas',
         'comments-roster'
       ];
@@ -274,7 +269,6 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'tracker',
         'payers',
         'reports',
-        'clinical-portal',
         'comments-roster'
       ];
 
@@ -285,7 +279,6 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'locations',
         'entities',
         'tracker',
-        'clinical-portal',
         'comments-roster'
       ];
 
@@ -295,7 +288,6 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'providers',
         'tracker',
         'reports',
-        'clinical-portal',
         'comments-roster'
       ];
 
@@ -305,7 +297,6 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'reports',
         'tracker',
         'payers',
-        'clinical-portal',
         'aesas',
         'comments-roster'
       ];
@@ -314,12 +305,11 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
       return [
         'dashboard',
         'providers',
-        'tracker',
-        'clinical-portal'
+        'tracker'
       ];
 
     default:
-      return ['dashboard', 'tracker', 'providers', 'clinical-portal', 'comments-roster'];
+      return ['dashboard', 'tracker', 'providers', 'comments-roster'];
   }
 };
 
@@ -371,9 +361,6 @@ export const canAccessTab = (account: AppAccount | null | undefined, tab: Active
     return isSuperAdmin(account) || isAdminAccount(account) || Boolean(isHeadOrLead);
   }
   if (tab === 'comments-roster') {
-    return true;
-  }
-  if (tab === 'clinical-portal') {
     return true;
   }
   const allowed = getAllowedTabs(account);

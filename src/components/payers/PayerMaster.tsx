@@ -31,9 +31,17 @@ import {
   ChevronDown,
   ChevronUp,
   Save,
-  RotateCcw
+  RotateCcw,
+  Unlock
 } from 'lucide-react';
-import { isCatalightPayer, CATALIGHT_RESTRICTION_MESSAGE, isPermittedCatalightSpecialization } from '../../utils/catalightRestriction';
+import {
+  isCatalightPayer,
+  isPermittedCatalightSpecialization,
+  getCatalightRestrictionMessage,
+  ALL_CATALIGHT_SPECIALIZATION_OPTIONS
+} from '../../utils/catalightRestriction';
+import { CatalightLockModal } from '../insurance/CatalightLockModal';
+import { canUserEdit } from '../../utils/rbac';
 import { saveDocument, logAuditEvent } from '../../lib/databaseBridge';
 
 interface PayerMasterProps {
@@ -53,8 +61,12 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
     updatePayer, 
     deletePayer,
     updateProviderCredentialing,
+    catalightLockConfig,
+    updateCatalightLockConfig,
     addToast
   } = useCredentialing();
+
+  const [isCatalightLockModalOpen, setIsCatalightLockModalOpen] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<PayerType | 'All'>('All');
@@ -202,11 +214,12 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
     const isCatalight = isCatalightPayer(payerFormData.name);
 
     if (editingPayer) {
+      const catalightNote = getCatalightRestrictionMessage(catalightLockConfig);
       const updated: Partial<Payer> = {
         ...payerFormData,
         active: payerFormData.status === 'Active',
-        notes: isCatalight ? CATALIGHT_RESTRICTION_MESSAGE : payerFormData.notes,
-        credentialingInstructions: isCatalight ? CATALIGHT_RESTRICTION_MESSAGE : payerFormData.credentialingInstructions,
+        notes: isCatalight ? catalightNote : payerFormData.notes,
+        credentialingInstructions: isCatalight ? catalightNote : payerFormData.credentialingInstructions,
       };
 
       const auditEntry = {
@@ -484,10 +497,17 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
     e.preventDefault();
     if (!activePayer) return;
 
-    // Strict Catalight Specialization Restriction
-    if (isCatalightPayer(activePayer.name)) {
-      if (ruleForm.discipline !== 'ABA') {
-        setRuleModalError(CATALIGHT_RESTRICTION_MESSAGE);
+    // Editable Catalight Specialization Restriction
+    if (isCatalightPayer(activePayer.name) && catalightLockConfig.lockEnabled) {
+      const ruleAllowed =
+        (ruleForm.discipline === 'ABA' &&
+          catalightLockConfig.allowedSpecializations.some((s) => ['PS', 'BT', 'RBT', 'BCBA', 'ABA'].includes(s))) ||
+        (ruleForm.discipline === 'Speech' &&
+          catalightLockConfig.allowedSpecializations.some((s) => ['SLP', 'SLPA'].includes(s))) ||
+        (ruleForm.discipline === 'OT' &&
+          catalightLockConfig.allowedSpecializations.some((s) => ['OT', 'OTR/L', 'COTA'].includes(s)));
+      if (!ruleAllowed) {
+        setRuleModalError(getCatalightRestrictionMessage(catalightLockConfig));
         return;
       }
     }
@@ -715,8 +735,16 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
                           <div className="font-bold text-xs text-slate-900 flex items-center space-x-1.5">
                             <span>{p.name}</span>
                             {isPayerCatalight && (
-                              <span className="px-1.5 py-0.2 bg-amber-50 text-amber-700 border border-amber-200 rounded text-[9px] font-bold">
-                                PS/BT/BCBA Only
+                              <span
+                                className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${
+                                  catalightLockConfig.lockEnabled
+                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}
+                              >
+                                {catalightLockConfig.lockEnabled
+                                  ? `${catalightLockConfig.allowedSpecializations.join('/')} Only`
+                                  : 'Unlocked'}
                               </span>
                             )}
                           </div>
@@ -775,8 +803,16 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
                             </span>
                           )}
                           {isCatalight && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                              Strict PS/BT/BCBA Rule
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                catalightLockConfig.lockEnabled
+                                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}
+                            >
+                              {catalightLockConfig.lockEnabled
+                                ? `Lock: ${catalightLockConfig.allowedSpecializations.join('/')}`
+                                : 'Lock: Unlocked'}
                             </span>
                           )}
                         </div>
@@ -820,16 +856,103 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
                     </div>
                   </div>
 
-                  {/* Strict Catalight Warning Banner */}
+                  {/* Editable Catalight Specialization Lock Card */}
                   {isCatalight && (
-                    <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-xs flex items-start space-x-2.5">
-                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                      <div>
-                        <div className="font-bold">Strict Catalight Specialization Restriction Active</div>
-                        <p className="mt-0.5 text-amber-700">
-                          {CATALIGHT_RESTRICTION_MESSAGE} Any assignment or credentialing configuration for non-PS/BT/BCBA disciplines is strictly blocked.
-                        </p>
+                    <div
+                      className={`p-3.5 rounded-xl text-xs border space-y-3 ${
+                        catalightLockConfig.lockEnabled
+                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start space-x-2.5">
+                          {catalightLockConfig.lockEnabled ? (
+                            <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          ) : (
+                            <Unlock className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                          )}
+                          <div>
+                            <div className="font-bold">
+                              {catalightLockConfig.lockEnabled
+                                ? 'Catalight Specialization Restriction Lock Active'
+                                : 'Catalight Specialization Restriction Unlocked'}
+                            </div>
+                            <p className="mt-0.5 opacity-90">
+                              {getCatalightRestrictionMessage(catalightLockConfig)}
+                            </p>
+                          </div>
+                        </div>
+                        {canUserEdit(currentAccount) && (
+                          <div className="flex items-center space-x-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const nextLock = !catalightLockConfig.lockEnabled;
+                                await updateCatalightLockConfig({ lockEnabled: nextLock });
+                                addToast(
+                                  nextLock
+                                    ? 'Catalight specialization lock enabled and saved to Supabase.'
+                                    : 'Catalight specialization lock unlocked and saved to Supabase.',
+                                  'success'
+                                );
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold text-white cursor-pointer flex items-center space-x-1 ${
+                                catalightLockConfig.lockEnabled
+                                  ? 'bg-amber-600 hover:bg-amber-700'
+                                  : 'bg-emerald-600 hover:bg-emerald-700'
+                              }`}
+                            >
+                              {catalightLockConfig.lockEnabled ? (
+                                <Unlock className="w-3 h-3" />
+                              ) : (
+                                <Lock className="w-3 h-3" />
+                              )}
+                              <span>{catalightLockConfig.lockEnabled ? 'Unlock' : 'Lock'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setIsCatalightLockModalOpen(true)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            >
+                              Edit Lock
+                            </button>
+                          </div>
+                        )}
                       </div>
+
+                      {canUserEdit(currentAccount) && catalightLockConfig.lockEnabled && (
+                        <div className="pt-2 border-t border-amber-200/70 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10.5px] font-bold text-amber-800 mr-1">Permitted:</span>
+                          {ALL_CATALIGHT_SPECIALIZATION_OPTIONS.map((spec) => {
+                            const active = catalightLockConfig.allowedSpecializations.includes(spec);
+                            return (
+                              <button
+                                key={spec}
+                                type="button"
+                                onClick={async () => {
+                                  const next = active
+                                    ? catalightLockConfig.allowedSpecializations.filter((s) => s !== spec)
+                                    : [...catalightLockConfig.allowedSpecializations, spec];
+                                  if (next.length === 0) {
+                                    addToast('Select at least one specialization or click Unlock.', 'error');
+                                    return;
+                                  }
+                                  await updateCatalightLockConfig({ allowedSpecializations: next });
+                                  addToast(`Updated Catalight permitted specializations in Supabase (${next.join(', ')}).`, 'success');
+                                }}
+                                className={`px-2 py-0.5 rounded-lg text-[10.5px] font-bold border transition-all cursor-pointer ${
+                                  active
+                                    ? 'bg-[#2B4C9D] text-white border-[#2B4C9D]'
+                                    : 'bg-white/80 text-slate-600 border-amber-200 hover:bg-white'
+                                }`}
+                              >
+                                {spec}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1286,13 +1409,13 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
                           const isInReview = rec && ['Application Submitted', 'Resubmitted', 'Payer Review'].includes(rec.stage);
                           const entity = entities.find((e) => e.id === prov.primaryEntityId);
 
-                          // Strict Catalight rule: check if staff specialization is PS, BT, or BCBA
+                          // Catalight rule: check against dynamic Supabase lock config (PS, BT, RBT, BCBA by default)
                           const isEligibleForCatalight = !isCatalight || isPermittedCatalightSpecialization({
                             specialization: (prov as any).specialization,
                             disciplines: prov.disciplines,
                             providerType: prov.providerType,
                             credentials: prov.credentials,
-                          });
+                          }, catalightLockConfig);
 
                           return (
                             <div key={prov.id} className="p-2.5 flex items-center justify-between hover:bg-slate-50 transition-colors">
@@ -1334,15 +1457,25 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
                                   </span>
                                 )}
 
-                                {/* Action toggle button with Catalight guard */}
+                                {/* Action toggle button with editable Catalight guard */}
                                 {isCatalight && !isEligibleForCatalight ? (
-                                  <div
-                                    title={CATALIGHT_RESTRICTION_MESSAGE}
-                                    className="px-2 py-1 text-[11px] font-semibold rounded-lg bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed flex items-center space-x-1"
+                                  <button
+                                    type="button"
+                                    title={`${getCatalightRestrictionMessage(catalightLockConfig)}${canUserEdit(currentAccount) ? ' Click to edit lock.' : ''}`}
+                                    onClick={() => {
+                                      if (canUserEdit(currentAccount)) {
+                                        setIsCatalightLockModalOpen(true);
+                                      } else {
+                                        addToast(getCatalightRestrictionMessage(catalightLockConfig), 'error');
+                                      }
+                                    }}
+                                    className={`px-2 py-1 text-[11px] font-semibold rounded-lg bg-slate-100 text-slate-500 border border-slate-200 flex items-center space-x-1 ${
+                                      canUserEdit(currentAccount) ? 'hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200 cursor-pointer' : 'cursor-not-allowed'
+                                    }`}
                                   >
                                     <Lock className="w-3 h-3" />
                                     <span>Restricted</span>
-                                  </div>
+                                  </button>
                                 ) : (
                                   <button
                                     disabled={isTogglingEmployee === prov.id}
@@ -1933,6 +2066,12 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
             onImportComplete={() => {
               addToast('Approved Insurance CSV imported successfully into Supabase.', 'success');
             }}
+          />
+
+          {/* Catalight Lock Config Modal */}
+          <CatalightLockModal
+            isOpen={isCatalightLockModalOpen}
+            onClose={() => setIsCatalightLockModalOpen(false)}
           />
         </>
       )}

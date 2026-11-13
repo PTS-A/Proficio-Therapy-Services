@@ -90,7 +90,6 @@ const RAW_SEED_ACCOUNTS: Array<Omit<AppAccount, 'password' | 'isSuperAdmin'>> = 
       'reports',
       'document-intake',
       'admin-dashboard',
-      'clinical-portal',
       'staff-approvals',
       'aesas',
       'comments-roster',

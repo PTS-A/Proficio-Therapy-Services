@@ -22,7 +22,6 @@ import { GoogleAuthenticatorView } from './components/admin/GoogleAuthenticatorV
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { StaffApprovalsView } from './components/admin/StaffApprovalsView';
 import { ClinicalStaffHub } from './components/clinical/ClinicalStaffHub';
-import { ClinicalStaffPortal } from './components/clinical/ClinicalStaffPortal';
 import { CommentsRosterView } from './components/clinical/CommentsRosterView';
 import { AesasAlertsView } from './components/automations/AesasAlertsView';
 import { SmartDocumentIntakeHub } from './components/intake/SmartDocumentIntakeHub';
@@ -192,13 +191,6 @@ const MainContent: React.FC = () => {
               onOpenNewApplication={() => setIsNewAppModalOpen(true)}
               onNavigateToIntake={() => setActiveTab('document-intake')}
             />
-          </div>
-        )}
-
-        {/* Dedicated Subpage: Clinical Staff Self-Service Profile Portal */}
-        {activeTab === 'clinical-portal' && (
-          <div className="pt-2">
-            <ClinicalStaffPortal onBackToApp={() => setActiveTab('dashboard')} />
           </div>
         )}
 

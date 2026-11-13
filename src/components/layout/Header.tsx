@@ -64,7 +64,6 @@ export type ActiveTabType =
   | 'security-center' 
   | 'google-authenticator' 
   | 'admin-dashboard' 
-  | 'clinical-portal' 
   | 'staff-approvals'
   | 'aesas'
   | 'comments-roster'
@@ -225,14 +224,6 @@ export const Header: React.FC<HeaderProps> = ({
         icon: BarChart3,
         description: 'Turnaround metrics & custom exports',
         action: () => setActiveTab('reports'),
-      },
-      {
-        id: 'clinical-portal' as const,
-        category: 'operations',
-        label: 'Clinical Staff Portal',
-        icon: User,
-        description: 'Provider self-service credential intake',
-        action: () => setActiveTab('clinical-portal'),
       },
 
       // Administration & Governance
@@ -1168,27 +1159,6 @@ export const Header: React.FC<HeaderProps> = ({
                                   <span className="text-xs truncate">Reports &amp; Analytics</span>
                                 </div>
                                 <span className="text-[10px] text-slate-400">Metrics</span>
-                              </button>
-                            )}
-
-                            {/* Clinical Portal */}
-                            {canAccessTab(currentAccount, 'clinical-portal') && (
-                              <button
-                                onClick={() => {
-                                  setUserMenuOpen(false);
-                                  setActiveTab('clinical-portal');
-                                }}
-                                className={`w-full flex items-center justify-between p-2 rounded-lg text-left transition-colors cursor-pointer ${
-                                  activeTab === 'clinical-portal'
-                                    ? 'bg-blue-50 text-[#2B4C9D] font-bold'
-                                    : 'hover:bg-slate-50 text-slate-700'
-                                }`}
-                              >
-                                <div className="flex items-center space-x-2.5 min-w-0">
-                                  <User className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-                                  <span className="text-xs truncate">Clinical Staff Portal</span>
-                                </div>
-                                <span className="text-[10px] text-slate-400">Self-service</span>
                               </button>
                             )}
                           </div>

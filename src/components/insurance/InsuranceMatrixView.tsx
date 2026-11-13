@@ -143,9 +143,10 @@ export const InsuranceMatrixView: React.FC = () => {
     safeStorage.setItem('cred_matrix_reminder_logs', JSON.stringify(reminderLogs));
   }, [reminderLogs]);
 
-  // Discipline specific Payers
+  // Discipline specific Payers (strictly active, non-legacy Supabase payers)
   const filteredPayers = useMemo(() => {
     return payers.filter((p) => {
+      if (p.active === false || p.status === 'Legacy' || p.isApproved === false) return false;
       // If payer has explicit discipline tags or supported disciplines
       const pDisciplines = (p as any).disciplines || (p as any).supportedDisciplines;
       if (Array.isArray(pDisciplines) && pDisciplines.length > 0) {
@@ -183,14 +184,25 @@ export const InsuranceMatrixView: React.FC = () => {
     });
   }, [providers, selectedDiscipline, selectedEntityId, searchQuery]);
 
-  // Helper to calculate cell status
+  // Helper to calculate cell status (Supabase provider enrollments & records take precedence)
   const getCellStatus = (providerId: string, payerId: string): MatrixStatus => {
-    const overrideKey = `${providerId}_${payerId}`;
-    if (cellOverrides[overrideKey]) {
-      return cellOverrides[overrideKey];
+    // 1. Check live Supabase provider's payerEnrollments
+    const prov = providers.find((p) => p.id === providerId);
+    const enr = prov?.payerEnrollments?.find((e) => e.payerId === payerId);
+    if (enr) {
+      const statusLower = (enr.status || '').toLowerCase();
+      if (statusLower.includes('in-network') || statusLower.includes('effective') || statusLower.includes('approved') || statusLower.includes('contracted')) {
+        return 'Yes';
+      }
+      if (statusLower.includes('pending') || statusLower.includes('review') || statusLower.includes('in progress') || statusLower.includes('submitted')) {
+        return 'Pending';
+      }
+      if (statusLower.includes('closed') || statusLower.includes('not applicable') || statusLower.includes('terminated')) {
+        return 'No';
+      }
     }
 
-    // Check credentialing records
+    // 2. Check live Supabase credentialing records
     const rec = records.find((r) => r.providerId === providerId && r.payerId === payerId);
     if (rec) {
       if (['Approved', 'Linked', 'Effective'].includes(rec.stage)) {
@@ -201,17 +213,9 @@ export const InsuranceMatrixView: React.FC = () => {
       }
     }
 
-    // Check provider's payerEnrollments
-    const prov = providers.find((p) => p.id === providerId);
-    const enr = prov?.payerEnrollments?.find((e) => e.payerId === payerId);
-    if (enr) {
-      const statusLower = (enr.status || '').toLowerCase();
-      if (statusLower.includes('effective') || statusLower.includes('approved') || statusLower.includes('contracted')) {
-        return 'Yes';
-      }
-      if (statusLower.includes('pending') || statusLower.includes('review') || statusLower.includes('in progress')) {
-        return 'Pending';
-      }
+    const overrideKey = `${providerId}_${payerId}`;
+    if (cellOverrides[overrideKey]) {
+      return cellOverrides[overrideKey];
     }
 
     return 'No';
@@ -236,11 +240,13 @@ export const InsuranceMatrixView: React.FC = () => {
 
     const cellKey = `${activeCell.provider.id}_${activeCell.payer.id}`;
     
-    // Save status override locally
-    setCellOverrides((prev) => ({
-      ...prev,
-      [cellKey]: editingStatus,
-    }));
+    // Clear any stale local override since Supabase payerEnrollments is the source of truth
+    setCellOverrides((prev) => {
+      if (!(cellKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[cellKey];
+      return next;
+    });
 
     // Persist status change to Supabase provider record payerEnrollments
     const currentEnrollments = Array.isArray(activeCell.provider.payerEnrollments)

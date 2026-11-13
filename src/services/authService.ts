@@ -248,7 +248,12 @@ async function verifyEmployeeClientFallback(
     isSuperAdmin: isSuperAdminEmail || isDevUser || existingUser?.is_super_admin === true,
     canAccessAdmin: canAccessAdmin,
     canAccessDev: isDevUser,
-    canEditData: true,
+    canEditData:
+      metaPayload?.canEditData !== undefined
+        ? Boolean(metaPayload.canEditData)
+        : existingUser?.access_level === 'READ_ONLY'
+        ? false
+        : true,
     allowedTabs: assignedTabs,
     permissions: Array.isArray(existingUser?.permissions) && existingUser.permissions.length > 0 ? existingUser.permissions : [
       'Platform architecture, database schema management & DBMS migrations',

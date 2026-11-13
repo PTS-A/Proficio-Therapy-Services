@@ -942,12 +942,27 @@ export async function saveDocument(collectionName: string, docId: string, data: 
 export async function deleteDocument(collectionName: string, docId: string): Promise<void> {
   const mapping = COLLECTION_TO_TABLE[collectionName] || { table: collectionName };
 
-  // 1. Local Cache Removal
+  // 1. Local Cache Removal (clear both Supabase cache and cred_* shadow caches)
   try {
     const cacheKey = LOCAL_STORAGE_PREFIX + collectionName;
     const existing: any[] = JSON.parse(safeStorage.getItem(cacheKey) || '[]');
     const filtered = existing.filter((item) => item.id !== docId);
     safeStorage.setItem(cacheKey, JSON.stringify(filtered));
+
+    const credKeys = [`cred_${collectionName}`];
+    if (collectionName === 'users') credKeys.push('cred_accounts');
+    for (const ck of credKeys) {
+      try {
+        const rawCred = safeStorage.getItem(ck);
+        if (rawCred) {
+          const arr = JSON.parse(rawCred);
+          if (Array.isArray(arr)) {
+            safeStorage.setItem(ck, JSON.stringify(arr.filter((item: any) => item?.id !== docId)));
+          }
+        }
+      } catch {}
+    }
+
     localChannel?.postMessage({ type: 'DELETE', collection: collectionName, id: docId });
 
     // Immediately notify all in-app subscribers
@@ -955,6 +970,9 @@ export async function deleteDocument(collectionName: string, docId: string): Pro
   } catch {}
 
   // 2. Remote Deletion
+  if (!supabase && mapping.table !== 'system_savepoints' && collectionName !== 'savepoints') {
+    await ensureSupabaseClient();
+  }
   if (supabase && mapping.table !== 'system_savepoints' && collectionName !== 'savepoints') {
     updateSyncStatus({ isSyncing: true });
     try {
@@ -981,6 +999,7 @@ export async function deleteDocument(collectionName: string, docId: string): Pro
         hasErrors: true,
         errorMessage: err?.message || 'Database delete error',
       });
+      throw err;
     }
   }
 }

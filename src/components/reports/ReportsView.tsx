@@ -82,6 +82,7 @@ import {
   archiveSnapshotToGoogleSheets,
   fetchReportSnapshots,
   saveReportSnapshot,
+  clearReportSnapshots,
   syncToGoogleSheetsViaWebhook,
   testWebhookConnection,
   directPushAllSubsheetsViaGoogleApi,
@@ -104,7 +105,8 @@ export const ReportsView: React.FC = () => {
     currentUser, 
     updateRecord, 
     addRecord, 
-    addToast 
+    addToast,
+    refreshFromCloud,
   } = useCredentialing();
 
   const isAuthorized = Boolean(
@@ -281,9 +283,28 @@ export const ReportsView: React.FC = () => {
 
   // DOCX Report Parser State
   const [isParsingDocx, setIsParsingDocx] = useState(false);
+  const [isImportingFromSystem, setIsImportingFromSystem] = useState(false);
   const [docxParseResult, setDocxParseResult] = useState<DocxParseResult | null>(null);
   const [editableDocxRecords, setEditableDocxRecords] = useState<ExtractedDocxRecord[]>([]);
   const [showDocxConfirmModal, setShowDocxConfirmModal] = useState(false);
+  const [importedDocxReport, setImportedDocxReport] = useState<{
+    fileName: string;
+    importedAt: string;
+    rows: Array<{
+      recordId: string;
+      clinicianName: string;
+      npi: string;
+      discipline: string;
+      legalEntity: string;
+      payerName: string;
+      stage: string;
+      submitted: string;
+      approved: string;
+      effective: string;
+      days: number;
+      nextFollowUp: string;
+    }>;
+  } | null>(null);
   const docxFileInputRef = useRef<HTMLInputElement>(null);
 
   // Table filters & search
@@ -409,11 +430,52 @@ export const ReportsView: React.FC = () => {
     }
   };
 
+  const handleImportFromSystem = async () => {
+    setIsImportingFromSystem(true);
+    try {
+      await refreshFromCloud();
+      setImportedDocxReport(null);
+      setSelectedSnapshotId('live');
+      if (activeTab === 'upload') setActiveTab('weekly');
+      addToast('Imported live operational data directly from Supabase.', 'success');
+    } catch (err: any) {
+      addToast(err?.message || 'Failed to import live data from Supabase.', 'error');
+    } finally {
+      setIsImportingFromSystem(false);
+    }
+  };
+
   const handleConfirmDocxImport = async () => {
     if (editableDocxRecords.length === 0) return;
     try {
       let updatedCount = 0;
-      for (const extracted of editableDocxRecords) {
+      const replacedRows: Array<{
+        recordId: string;
+        clinicianName: string;
+        npi: string;
+        discipline: string;
+        legalEntity: string;
+        payerName: string;
+        stage: string;
+        submitted: string;
+        approved: string;
+        effective: string;
+        days: number;
+        nextFollowUp: string;
+      }> = [];
+
+      for (let i = 0; i < editableDocxRecords.length; i++) {
+        const extracted = editableDocxRecords[i];
+        const provMatch = providers.find((p) => {
+          const pName = (p as any).fullName || `${p.firstName} ${p.lastName}`;
+          return (
+            pName &&
+            extracted.clinicianName &&
+            (pName.toLowerCase().includes(extracted.clinicianName.toLowerCase()) ||
+              extracted.clinicianName.toLowerCase().includes(pName.toLowerCase()))
+          );
+        });
+
         // Match existing record by clinician name and/or payer
         const match = records.find((r) => {
           const prov = providers.find((p) => p.id === r.providerId);
@@ -443,11 +505,48 @@ export const ReportsView: React.FC = () => {
           await updateRecord(match.id, updates);
           updatedCount++;
         }
+
+        const matchedProv = match ? providers.find((p) => p.id === match.providerId) : provMatch;
+        const matchedEnt = match
+          ? entities.find((e) => e.id === match.entityId)
+          : matchedProv?.primaryEntityId
+          ? entities.find((e) => e.id === matchedProv.primaryEntityId)
+          : undefined;
+
+        replacedRows.push({
+          recordId: match?.id || `docx-row-${Date.now()}-${i}`,
+          clinicianName: extracted.clinicianName || 'Unknown Clinician',
+          npi: matchedProv?.npi || '—',
+          discipline: match?.discipline || matchedProv?.disciplines?.[0] || 'ABA',
+          legalEntity: matchedEnt?.dba || matchedEnt?.legalName || matchedEnt?.name || 'Imported DOCX Report',
+          payerName: extracted.payerName || '—',
+          stage: extracted.standardizedStage || match?.stage || 'Application Submitted',
+          submitted: match?.submissionDate || '—',
+          approved: match?.approvalDate || (extracted.standardizedStage === 'Approved' ? extracted.effectiveDate || '—' : '—'),
+          effective: extracted.effectiveDate || match?.effectiveDate || '—',
+          days: match?.daysInCurrentStage || 0,
+          nextFollowUp: extracted.recredentialingDate || match?.nextFollowUpDate || '—',
+        });
       }
+
+      // Clear previous stale snapshots & replace current Reports view with imported DOCX report
+      await clearReportSnapshots();
+      setSavedSnapshots([]);
+      setSelectedSnapshotId('live');
+      setImportedDocxReport({
+        fileName: docxParseResult?.fileName || 'Imported Report.docx',
+        importedAt: new Date().toLocaleString(),
+        rows: replacedRows,
+      });
+
       setShowDocxConfirmModal(false);
       setDocxParseResult(null);
       setEditableDocxRecords([]);
-      addToast(`Updated ${updatedCount} matched credentialing records from DOCX report.`, 'success');
+      if (activeTab === 'upload') setActiveTab('weekly');
+      addToast(
+        `Replaced report view with ${replacedRows.length} rows from DOCX (${updatedCount} existing Supabase records updated).`,
+        'success'
+      );
     } catch (err: any) {
       addToast(err?.message || 'Error applying DOCX updates.', 'error');
     }
@@ -516,6 +615,27 @@ export const ReportsView: React.FC = () => {
   // SIX PRESERVED KPI CALCULATIONS (Identical to reference executive report)
   // --------------------------------------------------------------------------
   const computedKpis = useMemo(() => {
+    if (importedDocxReport) {
+      const rows = importedDocxReport.rows;
+      const activeIntakes = rows.filter((r) => ['Intake', 'Documents Pending', 'Documents Complete'].includes(r.stage)).length;
+      const appPrep = rows.filter((r) => r.stage === 'Application Preparation').length;
+      const submittedToPayers = rows.filter((r) => ['Application Submitted', 'Resubmitted', 'Payer Review'].includes(r.stage)).length;
+      const followUpsDue = rows.filter((r) => r.nextFollowUp && r.nextFollowUp !== '—' && !['Approved', 'Linked', 'Effective', 'Closed / Not Contracted'].includes(r.stage)).length;
+      const approvedActive = rows.filter((r) => ['Approved', 'Linked', 'Effective', 'Payer Approved / In-Network'].includes(r.stage)).length;
+      const overdueDelayed = rows.filter((r) => r.stage === 'Overdue').length;
+      const totalDays = rows.reduce((sum, r) => sum + (r.days || 0), 0);
+      return {
+        activeIntakes,
+        appPrep,
+        submittedToPayers,
+        followUpsDue,
+        approvedActive,
+        overdueDelayed,
+        totalRecords: rows.length,
+        averageCycleDays: rows.length > 0 ? Math.round(totalDays / rows.length) : 0,
+      };
+    }
+
     if (activeSnapshot) {
       // Freeze exact historical snapshot numbers — never recalculate from live data!
       return activeSnapshot.kpis;
@@ -542,12 +662,35 @@ export const ReportsView: React.FC = () => {
       totalRecords: recs.length,
       averageCycleDays: avgDays,
     };
-  }, [activeSnapshot, liveFilteredRecords, kpis.averageCredentialingCycleDays]);
+  }, [importedDocxReport, activeSnapshot, liveFilteredRecords, kpis.averageCredentialingCycleDays]);
 
   // --------------------------------------------------------------------------
   // ENROLLMENT TABLE ROWS (All 11 Preserved Columns)
   // --------------------------------------------------------------------------
   const displayedTableRows = useMemo(() => {
+    if (importedDocxReport) {
+      return importedDocxReport.rows.filter((row) => {
+        if (filterStage !== 'ALL') {
+          if (filterStage === 'SUBMITTED' && !['Application Submitted', 'Resubmitted', 'Payer Review'].includes(row.stage)) return false;
+          if (filterStage === 'APPROVED' && !['Approved', 'Linked', 'Effective'].includes(row.stage)) return false;
+          if (filterStage === 'INTAKE' && !['Intake', 'Documents Pending', 'Documents Complete'].includes(row.stage)) return false;
+          if (filterStage === 'OVERDUE' && row.stage !== 'Overdue') return false;
+          if (filterStage === 'FOLLOW_UP' && (!row.nextFollowUp || row.nextFollowUp === '—')) return false;
+        }
+        if (tableSearchQuery.trim()) {
+          const q = tableSearchQuery.toLowerCase();
+          return (
+            row.clinicianName.toLowerCase().includes(q) ||
+            row.npi.includes(q) ||
+            row.payerName.toLowerCase().includes(q) ||
+            row.discipline.toLowerCase().includes(q) ||
+            row.legalEntity.toLowerCase().includes(q)
+          );
+        }
+        return true;
+      });
+    }
+
     if (activeSnapshot) {
       // Historical Snapshot Rows
       return activeSnapshot.rows.filter((row) => {
@@ -621,7 +764,7 @@ export const ReportsView: React.FC = () => {
           nextFollowUp: r.nextFollowUpDate || '—',
         };
       });
-  }, [activeSnapshot, liveFilteredRecords, providers, payers, entities, filterStage, tableSearchQuery]);
+  }, [importedDocxReport, activeSnapshot, liveFilteredRecords, providers, payers, entities, filterStage, tableSearchQuery]);
 
   // Missing date count helper
   const missingDateCount = useMemo(() => {
@@ -1451,7 +1594,17 @@ export const ReportsView: React.FC = () => {
           </div>
 
           {/* Quick Actions */}
-          <div className="flex items-center space-x-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleImportFromSystem}
+              disabled={isImportingFromSystem}
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
+              title="Pull latest live credentialing data from Supabase and replace current report view"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isImportingFromSystem ? 'animate-spin' : ''}`} />
+              <span>{isImportingFromSystem ? 'Importing...' : 'Import from System'}</span>
+            </button>
 
             <button
               onClick={handleExportCsv}
@@ -1467,7 +1620,7 @@ export const ReportsView: React.FC = () => {
               onClick={() => docxFileInputRef.current?.click()}
               disabled={isParsingDocx}
               className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
-              title="Upload status report (.docx) for deterministic extraction"
+              title="Upload status report (.docx) to replace report data and update Supabase"
             >
               <FileText className="w-3.5 h-3.5" />
               <span>{isParsingDocx ? 'Parsing DOCX...' : 'Import DOCX'}</span>
@@ -1490,6 +1643,25 @@ export const ReportsView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {importedDocxReport && (
+        <div className="bg-sky-50 border border-sky-200 px-4 py-3 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-sky-900 print:hidden">
+          <div className="flex items-center space-x-2">
+            <FileCheck className="w-4 h-4 text-sky-600 shrink-0" />
+            <span>
+              <strong>Viewing Imported DOCX Report:</strong> {importedDocxReport.fileName} ({importedDocxReport.rows.length} rows • Imported {importedDocxReport.importedAt}). Previous snapshots were cleared.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleImportFromSystem}
+            className="px-3 py-1.5 bg-[#2B4C9D] hover:bg-[#203a7a] text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 cursor-pointer shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Import from System (Live Supabase)</span>
+          </button>
+        </div>
+      )}
 
       {/* ========================================================================= */}
       {/* 2. GOOGLE SHEETS CONTINUOUS TWO-WAY SYNCHRONIZATION BAR (ADMIN/DEV ONLY)   */}
@@ -1745,10 +1917,12 @@ export const ReportsView: React.FC = () => {
 
             <MultiSelectDropdown
               label="Insurance Payer"
-              options={payers.map((p) => ({
-                value: p.id,
-                label: p.name,
-              }))}
+              options={payers
+                .filter((p) => p.active !== false && p.status !== 'Legacy' && p.isApproved !== false)
+                .map((p) => ({
+                  value: p.id,
+                  label: p.name,
+                }))}
               selectedValues={selectedPayers}
               onChange={setSelectedPayers}
               placeholder="All Payers"

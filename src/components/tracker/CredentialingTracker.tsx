@@ -50,6 +50,8 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
     getFilteredRecords,
     stageConfigs,
     currentAccount,
+    accounts,
+    users,
   } = useCredentialing();
 
   const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
@@ -216,15 +218,6 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
     { value: 'OT', label: 'OT' },
   ];
 
-  const specializationOptions: MultiSelectOption[] = useMemo(() => {
-    const set = new Set<string>();
-    providers.forEach((p) => {
-      if (p.specialty) set.add(p.specialty);
-      if (p.specialties) p.specialties.forEach((s) => set.add(s));
-    });
-    return Array.from(set).map((s) => ({ value: s, label: s }));
-  }, [providers]);
-
   const stateOptions: MultiSelectOption[] = [
     { value: 'CA', label: 'California (CA)' },
     { value: 'UT', label: 'Utah (UT)' },
@@ -239,7 +232,7 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
   }, [locations]);
 
   const payerOptions: MultiSelectOption[] = useMemo(() => {
-    return payers.map((p) => ({
+    return payers.filter((p) => p.active !== false && p.status !== 'Legacy').map((p) => ({
       value: p.id,
       label: p.name,
       badge: p.type,
@@ -263,16 +256,28 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
 
   const staffOptions: MultiSelectOption[] = useMemo(() => {
     const map = new Map<string, string>();
+    (accounts || []).forEach((acc) => {
+      if (acc.id && acc.name) {
+        map.set(acc.id, acc.name);
+      }
+    });
+    (users || []).forEach((u) => {
+      if (u.id && u.name && !Array.from(map.values()).some((n) => n.toLowerCase() === u.name.toLowerCase())) {
+        map.set(u.id, u.name);
+      }
+    });
     records.forEach((r) => {
-      if (r.assignedSpecialistId && r.assignedSpecialistName) {
+      if (r.assignedSpecialistId && r.assignedSpecialistName && !map.has(r.assignedSpecialistId)) {
         map.set(r.assignedSpecialistId, r.assignedSpecialistName);
       }
     });
-    return Array.from(map.entries()).map(([id, name]) => ({
-      value: id,
-      label: name,
-    }));
-  }, [records]);
+    return Array.from(map.entries())
+      .map(([id, name]) => ({
+        value: id,
+        label: name,
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [accounts, users, records]);
 
   const submissionModeOptions: MultiSelectOption[] = [
     { value: 'Online Portal', label: 'Online Portal' },
@@ -285,7 +290,6 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
     (filters.searchQuery ? 1 : 0) +
     (filters.entityIds?.length || 0) +
     (filters.disciplines?.length || 0) +
-    (filters.specializations?.length || 0) +
     (filters.states?.length || 0) +
     (filters.locationIds?.length || 0) +
     (filters.payerIds?.length || 0) +
@@ -507,7 +511,7 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
         {/* Global Multi-Select Checkbox Filter Bar */}
         <div className="pt-3 border-t border-slate-100 space-y-2.5">
           {/* Row 1: Search & Core Filters */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
             {/* Search */}
             <div className="relative lg:col-span-2">
               <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
@@ -549,15 +553,6 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
               options={disciplineOptions}
               selectedValues={filters.disciplines || []}
               onChange={(values) => setFilters((prev) => ({ ...prev, disciplines: values }))}
-            />
-
-            {/* Specialization Multi-Select */}
-            <MultiSelectDropdown
-              label="Specialization"
-              placeholder="All Specialities"
-              options={specializationOptions}
-              selectedValues={filters.specializations || []}
-              onChange={(values) => setFilters((prev) => ({ ...prev, specializations: values }))}
             />
 
             {/* State Multi-Select (CA, UT) */}

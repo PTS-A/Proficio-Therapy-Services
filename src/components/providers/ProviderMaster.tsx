@@ -80,7 +80,12 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
     addProviderCommentLog,
     createRecord,
     isAdmin,
+    addToast,
   } = useCredentialing();
+
+  const activeSystemPayers = (payers || []).filter(
+    (p) => p.active !== false && p.status !== 'Legacy' && p.isApproved !== false
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [disciplineFilter, setDisciplineFilter] = useState<Discipline | 'All'>('All');
@@ -403,7 +408,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
   const handleOpenLinkModal = (providerToLink?: Provider) => {
     const target = providerToLink || activeProvider;
     if (!target) return;
-    setLinkPayerId(payers[0]?.id || '');
+    setLinkPayerId(activeSystemPayers[0]?.id || '');
     setLinkEntityId(target.primaryEntityId || target.entityIds?.[0] || entities[0]?.id || '');
     setLinkLocationId(target.primaryLocationId || target.locationIds?.[0] || locations[0]?.id || '');
     setLinkAppType('Provider linking');
@@ -493,8 +498,10 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
       targetPerson: assignedUser.name,
     });
 
+    const successText = `Successfully linked ${activeProvider.firstName} ${activeProvider.lastName} with ${entity?.dba || entity?.legalName} & ${payer?.name} (${linkStatus}). Saved to Supabase.`;
     setLinkSuccessRecordId(newRecord?.id || null);
-    setLinkSuccessMsg(`Successfully linked ${activeProvider.firstName} ${activeProvider.lastName} with ${entity?.dba || entity?.legalName} & ${payer?.name}! Record ${newRecord?.id || ''} created.`);
+    setLinkSuccessMsg(successText);
+    addToast(successText, 'success');
     setIsLinkModalOpen(false);
     setLinkNotes('');
     setLinkError(null);
@@ -1115,6 +1122,22 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                         <span>Link with Providers</span>
                       </button>
                     </div>
+
+                    {linkSuccessMsg && (
+                      <div className="bg-emerald-50 border border-emerald-200 p-2.5 rounded-xl flex items-center justify-between gap-2 text-xs text-emerald-900">
+                        <div className="flex items-center space-x-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span className="font-semibold">{linkSuccessMsg}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => { setLinkSuccessMsg(null); setLinkSuccessRecordId(null); }}
+                          className="text-emerald-700 hover:text-emerald-900 p-0.5 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
 
                     {/* Table of Linked Providers / Payers */}
                     {(() => {
@@ -2413,7 +2436,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                   required
                 >
                   <option value="">-- Select Payer / Network --</option>
-                  {payers.map((payer) => (
+                  {activeSystemPayers.map((payer) => (
                     <option key={payer.id} value={payer.id}>
                       {payer.name} ({payer.type || (Array.isArray((payer as any)?.lob) ? (payer as any).lob.join(', ') : 'Commercial')})
                     </option>

@@ -304,7 +304,33 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
   const [expirationEntityFilter, setExpirationEntityFilter] = useState<string>('All');
   const [expirationCategoryFilter, setExpirationCategoryFilter] = useState<string>('All');
   const [expirationSearch, setExpirationSearch] = useState('');
-  const [selectedEntityId, setSelectedEntityId] = useState<string>(() => filters.entityId || 'All');
+  const authorizedEntities = React.useMemo(
+    () => (entities || []).filter((e) => canViewEntity(currentAccount, e.id)),
+    [entities, currentAccount]
+  );
+
+  const [selectedEntityId, setSelectedEntityId] = useState<string>(() => {
+    if (filters.entityId && filters.entityId !== 'All') return filters.entityId;
+    return authorizedEntities.length === 1 ? authorizedEntities[0].id : 'All';
+  });
+
+  React.useEffect(() => {
+    if (authorizedEntities.length === 1) {
+      const onlyId = authorizedEntities[0].id;
+      if (selectedEntityId !== onlyId) {
+        setSelectedEntityId(onlyId);
+        setFilters((prev) => ({ ...prev, entityId: onlyId }));
+      }
+      if (expirationEntityFilter !== onlyId) {
+        setExpirationEntityFilter(onlyId);
+      }
+    } else if (
+      selectedEntityId !== 'All' &&
+      !authorizedEntities.some((e) => e.id === selectedEntityId)
+    ) {
+      setSelectedEntityId('All');
+    }
+  }, [authorizedEntities, selectedEntityId, expirationEntityFilter, setFilters]);
 
   const norm = (id?: string) => (!id ? '' : id === 'ent-2' ? 'ent-pstg-inc' : id);
   const isProviderLinkedToEntity = (prov: Provider | undefined, targetId: string): boolean => {
@@ -952,7 +978,17 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
   // -------------------------------------------------------------
   // 5.11.5 BY LOCATION COMPUTATIONS
   // -------------------------------------------------------------
-  const locationStats = locations.map((loc) => {
+  const scopedLocations = React.useMemo(() => {
+    const authIds = new Set(authorizedEntities.map((e) => norm(e.id)));
+    return (locations || []).filter((loc) => {
+      const locEnt = norm(loc.entityId);
+      if (authIds.size > 0 && !authIds.has(locEnt)) return false;
+      if (selectedEntityId && selectedEntityId !== 'All' && locEnt !== norm(selectedEntityId)) return false;
+      return true;
+    });
+  }, [locations, authorizedEntities, selectedEntityId]);
+
+  const locationStats = scopedLocations.map((loc) => {
     const locRecords = activeRecords.filter(r => r.locationId === loc.id);
     const credentialedProviders = new Set(
       locRecords.filter(r => ['Approved', 'Linked', 'Effective'].includes(r.stage)).map(r => r.providerId)
@@ -1105,14 +1141,14 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
                   }}
                   className="bg-white px-3 py-1.5 rounded-xl border border-slate-200 shadow-xs text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20 cursor-pointer"
                 >
-                  <option value="All">All Authorized Entities ({entities.length})</option>
-                  {entities
-                    .filter(ent => canViewEntity(currentAccount, ent.id))
-                    .map(ent => (
-                      <option key={ent.id} value={ent.id}>
-                        {ent.dba || ent.legalName}
-                      </option>
-                    ))}
+                  {authorizedEntities.length > 1 && (
+                    <option value="All">All Authorized Entities ({authorizedEntities.length})</option>
+                  )}
+                  {authorizedEntities.map(ent => (
+                    <option key={ent.id} value={ent.id}>
+                      {ent.dba || ent.legalName}
+                    </option>
+                  ))}
                 </select>
               </div>
 

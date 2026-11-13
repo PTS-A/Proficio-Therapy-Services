@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Building2, 
   Users, 
@@ -30,7 +30,8 @@ import {
   BellRing,
   AlertTriangle,
   Info,
-  Save
+  Save,
+  Lock
 } from 'lucide-react';
 import { useCredentialing } from '../../context/CredentialingContext';
 import { LegalEntity, Provider, Payer, ProviderPayerEnrollment } from '../../types';
@@ -212,10 +213,25 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
   const isEditAllowed = canUserEdit(currentAccount);
   const isEntityAllowed = selectedEntityId ? canViewEntity(currentAccount, selectedEntityId) : true;
   const visibleEntities = (entities || []).filter(e => canViewEntity(currentAccount, e.id));
+  const authorizedProviders = (providers || []).filter(p => canViewProvider(currentAccount, p));
+
+  useEffect(() => {
+    if (visibleEntities.length === 1) {
+      const onlyId = visibleEntities[0].id;
+      if (masterEntityFilter !== onlyId) {
+        setMasterEntityFilter(onlyId);
+      }
+      if (!selectedEntityId || !canViewEntity(currentAccount, selectedEntityId)) {
+        setSelectedEntityId(onlyId);
+      }
+    } else if (selectedEntityId && !canViewEntity(currentAccount, selectedEntityId)) {
+      setSelectedEntityId(null);
+    }
+  }, [visibleEntities.length, visibleEntities[0]?.id, currentAccount?.id]);
 
   // Filter providers belonging to selected entity and permitted for this employee
   const entityProviders = (selectedEntityId && isEntityAllowed)
-    ? (providers || []).filter((p) => isProviderInEntity(p, selectedEntityId) && canViewProvider(currentAccount, p))
+    ? authorizedProviders.filter((p) => isProviderInEntity(p, selectedEntityId))
     : [];
 
   const agesBcbaCount = entityProviders.filter(isProviderBcba).length;
@@ -258,8 +274,8 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     ? entityProviders.find((p) => p.id === selectedInsuranceEmployeeId) || null
     : null;
 
-  // All active system payers (including any newly uploaded payers or payers from other entities)
-  const allSystemPayers = (payers || []).filter((pyr) => pyr.active !== false);
+  // All active system payers (strictly excluding legacy/unapproved payers)
+  const allSystemPayers = (payers || []).filter((pyr) => pyr.active !== false && pyr.status !== 'Legacy' && pyr.isApproved !== false);
 
   // Payers sorted so payers belonging to the selected entity appear first, followed by others
   const entityPayers = selectedEntityId
@@ -746,7 +762,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                 </button>
               )}
               <span className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-                {providers.length} Clinicians Across {entities.length} Entities
+                {authorizedProviders.length} Clinicians Across {visibleEntities.length} {visibleEntities.length === 1 ? 'Entity' : 'Entities'}
               </span>
             </div>
           </div>
@@ -772,7 +788,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
               </div>
             ) : (
               visibleEntities.map((entity) => {
-              const staffCount = providers.filter((p) => isProviderInEntity(p, entity.id)).length;
+              const staffCount = authorizedProviders.filter((p) => isProviderInEntity(p, entity.id)).length;
               const nameLower = (entity.legalName || entity.dba || '').toLowerCase();
               const isPstg = entity.id === 'ent-pstg-inc' || nameLower.includes('speech');
               const isPts = entity.id === 'ent-pts-llc' || (nameLower.includes('therapy services') && !nameLower.includes('speech'));
@@ -966,8 +982,10 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                       onChange={(e) => setMasterEntityFilter(e.target.value)}
                       className="bg-transparent border-none text-slate-700 font-semibold focus:outline-none cursor-pointer text-xs"
                     >
-                      <option value="ALL">All Operating Entities ({entities.length})</option>
-                      {entities.map((ent) => (
+                      {visibleEntities.length > 1 && (
+                        <option value="ALL">All Operating Entities ({visibleEntities.length})</option>
+                      )}
+                      {visibleEntities.map((ent) => (
                         <option key={ent.id} value={ent.id}>
                           {ent.dba || ent.legalName}
                         </option>
@@ -1203,13 +1221,15 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
           <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-200 shadow-xs space-y-4">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-1.5">
-                <button
-                  onClick={() => setSelectedEntityId(null)}
-                  className="inline-flex items-center space-x-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 transition-colors cursor-pointer mb-1"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Back to All Operating Entities</span>
-                </button>
+                {visibleEntities.length > 1 && (
+                  <button
+                    onClick={() => setSelectedEntityId(null)}
+                    className="inline-flex items-center space-x-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 transition-colors cursor-pointer mb-1"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back to All Operating Entities</span>
+                  </button>
+                )}
                 <div className="flex flex-wrap items-center gap-3">
                   <h1 className="text-2xl font-bold text-slate-900">
                     {activeEntity?.dba || activeEntity?.legalName || 'Operating Entity'}

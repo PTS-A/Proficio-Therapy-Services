@@ -89,6 +89,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
   // Linking State
   const [newLinkingStatus, setNewLinkingStatus] = useState<LinkingStatus>(record?.linkingStatus || 'Pending Approval');
   const [linkEffectiveDate, setLinkEffectiveDate] = useState(record?.linkEffectiveDate || '');
+  const [linkSavedBanner, setLinkSavedBanner] = useState<string | null>(null);
 
   // Override State
   const [showOverrideInput, setShowOverrideInput] = useState(false);
@@ -920,12 +921,23 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                   </div>
                 </div>
 
-                <div className="mt-4 flex justify-end">
+                <div className="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  {linkSavedBanner ? (
+                    <div className="flex items-center gap-2 px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 text-xs font-semibold">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>{linkSavedBanner}</span>
+                    </div>
+                  ) : (
+                    <div />
+                  )}
                   <button
                     onClick={() => {
                       updateProviderLinking(record.id, newLinkingStatus, linkEffectiveDate);
+                      const msg = `Linking status updated to "${newLinkingStatus}"${linkEffectiveDate ? ` (Effective: ${linkEffectiveDate})` : ''} and saved to Supabase.`;
+                      setLinkSavedBanner(msg);
+                      addToast(msg, 'success');
                     }}
-                    className="bg-purple-600 hover:bg-purple-700 text-white font-bold px-4 py-2 rounded-lg text-xs flex items-center space-x-1.5 cursor-pointer"
+                    className="bg-purple-600 hover:bg-purple-700 text-white font-bold px-4 py-2 rounded-lg text-xs flex items-center space-x-1.5 cursor-pointer shrink-0"
                   >
                     <Check className="w-3.5 h-3.5" />
                     <span>Update Linking Status</span>

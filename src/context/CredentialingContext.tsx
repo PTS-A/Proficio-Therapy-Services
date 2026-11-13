@@ -1086,6 +1086,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
         setPayers(authoritativePayers);
         safeStorage.setItem('cred_payers', JSON.stringify(authoritativePayers));
+        safeStorage.setItem('pts_supabase_cache_payers', JSON.stringify(authoritativePayers));
       }
 
 
@@ -1220,6 +1221,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
           });
           setPayers(authoritative);
           safeStorage.setItem('cred_payers', JSON.stringify(authoritative));
+          safeStorage.setItem('pts_supabase_cache_payers', JSON.stringify(authoritative));
         } else if (cloudPayers) {
           setPayers([]);
         }
@@ -3004,6 +3006,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     setRecords((prev) => {
       const next = prev.filter((r) => r.id !== id);
       safeStorage.setItem('cred_records', JSON.stringify(next));
+      safeStorage.setItem('pts_supabase_cache_records', JSON.stringify(next));
       return next;
     });
     deleteDocument('records', id).catch(console.error);
@@ -3722,6 +3725,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     setProviders((prev) => {
       const next = prev.filter((p) => p.id !== id);
       safeStorage.setItem('cred_providers', JSON.stringify(next));
+      safeStorage.setItem('pts_supabase_cache_providers', JSON.stringify(next));
       return next;
     });
     deleteDocument('providers', id).catch(console.error);
@@ -3845,14 +3849,65 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const deletePayer = (id: string): { success: boolean; error?: string } => {
-    const inUse = records.some((r) => r.payerId === id);
-    if (inUse) {
-      return {
-        success: false,
-        error: 'Cannot delete payer: active credentialing applications are currently associated with this insurance payer.',
-      };
+    // System Rule: Completely delete from UI state, local caches, and Supabase across all linked tables
+    const matchingRecords = records.filter((r) => r.payerId === id);
+    if (matchingRecords.length > 0) {
+      setRecords((prev) => {
+        const next = prev.filter((r) => r.payerId !== id);
+        safeStorage.setItem('cred_records', JSON.stringify(next));
+        safeStorage.setItem('pts_supabase_cache_records', JSON.stringify(next));
+        return next;
+      });
+      matchingRecords.forEach((r) => {
+        deleteDocument('records', r.id).catch(console.error);
+      });
     }
-    setPayers((prev) => prev.filter((p) => p.id !== id));
+
+    const affectedProviders: Provider[] = [];
+    setProviders((prev) => {
+      const next = prev.map((prov) => {
+        const hasEnrollment = Array.isArray(prov.payerEnrollments) && prov.payerEnrollments.some((e) => e.payerId === id);
+        const credIds = Array.isArray((prov as any).credentialedPayerIds) ? ((prov as any).credentialedPayerIds as string[]) : [];
+        const hasCredId = credIds.includes(id);
+        if (!hasEnrollment && !hasCredId) return prov;
+
+        const updated: Provider = {
+          ...prov,
+          payerEnrollments: (prov.payerEnrollments || []).filter((e) => e.payerId !== id),
+          ...(hasCredId ? { credentialedPayerIds: credIds.filter((pid) => pid !== id) } : {}),
+          updatedAt: new Date().toISOString().split('T')[0],
+        };
+        affectedProviders.push(updated);
+        return updated;
+      });
+      safeStorage.setItem('cred_providers', JSON.stringify(next));
+      safeStorage.setItem('pts_supabase_cache_providers', JSON.stringify(next));
+      return next;
+    });
+    if (affectedProviders.length > 0) {
+      saveBatch('providers', affectedProviders).catch(console.error);
+    }
+
+    try {
+      const assignVal = safeStorage.getItem('cred_entity_payer_assignments');
+      if (assignVal) {
+        const parsed = JSON.parse(assignVal);
+        if (parsed && typeof parsed === 'object') {
+          const cleaned: Record<string, string[]> = {};
+          Object.entries(parsed).forEach(([entId, ids]) => {
+            if (Array.isArray(ids)) cleaned[entId] = ids.filter((pid) => pid !== id);
+          });
+          safeStorage.setItem('cred_entity_payer_assignments', JSON.stringify(cleaned));
+        }
+      }
+    } catch {}
+
+    setPayers((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      safeStorage.setItem('cred_payers', JSON.stringify(next));
+      safeStorage.setItem('pts_supabase_cache_payers', JSON.stringify(next));
+      return next;
+    });
     deleteDocument('payers', id).catch(console.error);
     return { success: true };
   };
@@ -3890,7 +3945,12 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         error: 'Cannot delete entity: practice locations or credentialing applications are currently linked to this legal tax entity.',
       };
     }
-    setEntities((prev) => prev.filter((e) => e.id !== id));
+    setEntities((prev) => {
+      const next = prev.filter((e) => e.id !== id);
+      safeStorage.setItem('cred_entities', JSON.stringify(next));
+      safeStorage.setItem('pts_supabase_cache_entities', JSON.stringify(next));
+      return next;
+    });
     deleteDocument('entities', id).catch(console.error);
     return { success: true };
   };
@@ -3926,7 +3986,12 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         error: 'Cannot delete location: active credentialing applications are currently linked to this facility or territory.',
       };
     }
-    setLocations((prev) => prev.filter((l) => l.id !== id));
+    setLocations((prev) => {
+      const next = prev.filter((l) => l.id !== id);
+      safeStorage.setItem('cred_locations', JSON.stringify(next));
+      safeStorage.setItem('pts_supabase_cache_locations', JSON.stringify(next));
+      return next;
+    });
     deleteDocument('locations', id).catch(console.error);
     return { success: true };
   };

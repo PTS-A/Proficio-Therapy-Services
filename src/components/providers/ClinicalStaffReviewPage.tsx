@@ -15,7 +15,9 @@ import {
   Sparkles,
   Link2,
   Printer,
-  Edit3
+  Edit3,
+  AlertTriangle,
+  X
 } from 'lucide-react';
 
 interface ClinicalStaffReviewPageProps {
@@ -58,6 +60,11 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
   const [linkEffectiveDate, setLinkEffectiveDate] = useState(new Date().toISOString().split('T')[0]);
   const [linkSpecialistId, setLinkSpecialistId] = useState(users[0]?.id || currentUser.id);
   const [linkSuccessMessage, setLinkSuccessMessage] = useState<string | null>(null);
+  const [linkErrorMessage, setLinkErrorMessage] = useState<string | null>(null);
+
+  const activeSystemPayers = (payers || []).filter(
+    (p) => p.active !== false && p.status !== 'Legacy' && p.isApproved !== false
+  );
 
   if (!provider) {
     return (
@@ -79,9 +86,10 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
   const handleCreateProviderLink = (e: React.FormEvent) => {
     e.preventDefault();
     if (!linkPayerId || !linkEntityId || !linkLocationId) {
-      alert('Please select Payer, Entity, and Location.');
+      setLinkErrorMessage('Please select Payer, Entity, and Location before confirming.');
       return;
     }
+    setLinkErrorMessage(null);
 
     const selectedPayer = payers.find((p) => p.id === linkPayerId);
     const selectedEntity = entities.find((e) => e.id === linkEntityId);
@@ -132,8 +140,7 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
       category: 'Payer Review',
     });
 
-    setLinkSuccessMessage(`Successfully linked with ${selectedPayer?.name}! Record created.`);
-    setTimeout(() => setLinkSuccessMessage(null), 4000);
+    setLinkSuccessMessage(`Successfully linked ${provider.firstName} ${provider.lastName} with ${selectedPayer?.name} (${linkStatus}) and saved to Supabase.`);
   };
 
   const payerEnrollments = provider.payerEnrollments || [];
@@ -271,10 +278,26 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
         </div>
 
         {/* Feedback message */}
+        {linkErrorMessage && (
+          <div className="bg-rose-50 border-b border-rose-200 px-4 py-2.5 text-xs text-rose-800 font-bold flex items-center justify-between space-x-2">
+            <div className="flex items-center space-x-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{linkErrorMessage}</span>
+            </div>
+            <button type="button" onClick={() => setLinkErrorMessage(null)} className="text-rose-500 hover:text-rose-700">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         {linkSuccessMessage && (
-          <div className="bg-emerald-50 border-b border-emerald-200 px-4 py-2.5 text-xs text-emerald-800 font-bold flex items-center space-x-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>{linkSuccessMessage}</span>
+          <div className="bg-emerald-50 border-b border-emerald-200 px-4 py-2.5 text-xs text-emerald-800 font-bold flex items-center justify-between space-x-2">
+            <div className="flex items-center space-x-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{linkSuccessMessage}</span>
+            </div>
+            <button type="button" onClick={() => setLinkSuccessMessage(null)} className="text-emerald-600 hover:text-emerald-800">
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -301,7 +324,7 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
                   onChange={(e) => setLinkPayerId(e.target.value)}
                   className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-medium focus:ring-2 focus:ring-sky-500"
                 >
-                  {payers.map((p) => (
+                  {activeSystemPayers.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
                     </option>

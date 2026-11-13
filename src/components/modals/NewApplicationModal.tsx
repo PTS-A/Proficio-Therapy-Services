@@ -129,6 +129,11 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
   const [selectedLinkLocation, setSelectedLinkLocation] = useState<string>(locations[0]?.id || '');
   const [linkNotes, setLinkNotes] = useState<string>('');
   const [linkSuccessMessage, setLinkSuccessMessage] = useState<string | null>(null);
+  const [linkedSummaryBanner, setLinkedSummaryBanner] = useState<{
+    entityName: string;
+    locationName: string;
+    linkedAt: string;
+  } | null>(null);
 
   const prevIsOpenRef = React.useRef(isOpen);
 
@@ -306,11 +311,15 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
         new Date().toISOString().split('T')[0],
         linkNotes
       );
+      const ent = entities.find((en) => en.id === selectedLinkEntity);
+      const loc = locations.find((lo) => lo.id === selectedLinkLocation);
+      setLinkedSummaryBanner({
+        entityName: ent?.legalName || ent?.dba || selectedLinkEntity || 'Group Practice',
+        locationName: loc ? `${loc.name} (${loc.city})` : 'Selected Location',
+        linkedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      });
       setLinkSuccessMessage('Successfully linked clinician with group provider TIN and rendering location!');
-      setTimeout(() => {
-        setIsLinkingModalOpen(false);
-        setLinkSuccessMessage(null);
-      }, 1500);
+      setIsLinkingModalOpen(false);
     }
   };
 
@@ -1230,6 +1239,23 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
                     <span>Link With Providers</span>
                   </button>
                 </div>
+
+                {linkedSummaryBanner && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-emerald-900 text-xs flex items-center justify-between gap-2 shadow-2xs">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <div>
+                        <span className="font-bold">Provider Linked Successfully</span>
+                        <span className="text-emerald-800 ml-1.5">
+                          — {linkedSummaryBanner.entityName} • {linkedSummaryBanner.locationName} (Status: Linked at {linkedSummaryBanner.linkedAt})
+                        </span>
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold uppercase shrink-0">
+                      Linked
+                    </span>
+                  </div>
+                )}
 
                 {/* Inline Linking Form if open */}
                 {isLinkingModalOpen && (

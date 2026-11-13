@@ -237,6 +237,28 @@ export async function saveReportSnapshot(snapshot: StoredSnapshot): Promise<Stor
 }
 
 /**
+ * Clears all saved report snapshots from local disk and Supabase system_config
+ */
+export async function clearReportSnapshots(): Promise<void> {
+  try {
+    if (fs.existsSync(SNAPSHOTS_FILE)) {
+      fs.unlinkSync(SNAPSHOTS_FILE);
+    }
+  } catch (e) {
+    console.warn('[ReportEngine] Failed to delete snapshots file:', e);
+  }
+
+  const sb = getSupabaseClient();
+  if (sb) {
+    try {
+      await sb.from('system_config').delete().eq('id', 'report_snapshots');
+    } catch (e) {
+      console.warn('[ReportEngine] Failed to delete snapshots from database:', e);
+    }
+  }
+}
+
+/**
  * Automated Snapshot Runner:
  * Checks if current weekly and monthly cycles have been archived.
  * If not, automatically saves period snapshot idempotently.

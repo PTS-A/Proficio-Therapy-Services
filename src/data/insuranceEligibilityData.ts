@@ -38,7 +38,6 @@ export const AUTHORITATIVE_INSURANCE_ELIGIBILITY: AuthoritativeEligibilityItem[]
   // -------------------------------------------------------------
   { payerName: 'Select Health', discipline: 'ABA', state: 'UT', entityHint: 'AGES' },
   { payerName: 'University of Utah', discipline: 'ABA', state: 'UT', entityHint: 'AGES' },
-  { payerName: 'Molina Utah', discipline: 'ABA', state: 'UT', entityHint: 'AGES' },
   { payerName: 'UHC', discipline: 'ABA', state: 'UT', entityHint: 'AGES' },
   { payerName: 'Cigna', discipline: 'ABA', state: 'UT', entityHint: 'AGES' },
   { payerName: 'Aetna UT', discipline: 'ABA', state: 'UT', entityHint: 'AGES' },
@@ -49,8 +48,6 @@ export const AUTHORITATIVE_INSURANCE_ELIGIBILITY: AuthoritativeEligibilityItem[]
   // -------------------------------------------------------------
   // 3. PSTG – California (CA) (Speech)
   // -------------------------------------------------------------
-  { payerName: 'California', discipline: 'Speech', state: 'CA', entityHint: 'PSTG' },
-  { payerName: 'Aetna Preferred Therapy', discipline: 'Speech', state: 'CA', entityHint: 'PSTG' },
   { payerName: 'Cigna', discipline: 'Speech', state: 'CA', entityHint: 'PSTG' },
   { payerName: 'Blue Shield of California', discipline: 'Speech', state: 'CA', entityHint: 'PSTG' },
   { payerName: 'Anthem', discipline: 'Speech', state: 'CA', entityHint: 'PSTG' },
@@ -67,7 +64,6 @@ export const AUTHORITATIVE_INSURANCE_ELIGIBILITY: AuthoritativeEligibilityItem[]
   { payerName: 'Health Plan of San Joaquin', discipline: 'Speech', state: 'CA', entityHint: 'PSTG' },
   { payerName: 'Vivant Health', discipline: 'Speech', state: 'CA', entityHint: 'PSTG' },
   { payerName: 'ASH', discipline: 'Speech', state: 'CA', entityHint: 'PSTG' },
-  { payerName: 'Hill Physicians Group', discipline: 'Speech', state: 'CA', entityHint: 'PSTG' },
   { payerName: 'Alameda Alliance', discipline: 'Speech', state: 'CA', entityHint: 'PSTG' },
   { payerName: 'CHCN', discipline: 'Speech', state: 'CA', entityHint: 'PSTG' },
 
@@ -75,7 +71,6 @@ export const AUTHORITATIVE_INSURANCE_ELIGIBILITY: AuthoritativeEligibilityItem[]
   // 4. PSTG – Utah (UT) (Speech)
   // -------------------------------------------------------------
   { payerName: 'UT Medicaid', discipline: 'Speech', state: 'UT', entityHint: 'PSTG' },
-  { payerName: 'Molina UT', discipline: 'Speech', state: 'UT', entityHint: 'PSTG' },
   { payerName: 'University of UT', discipline: 'Speech', state: 'UT', entityHint: 'PSTG' },
   { payerName: 'Regence of UT', discipline: 'Speech', state: 'UT', entityHint: 'PSTG' },
   { payerName: 'Aetna (Western Rehab)', discipline: 'Speech', state: 'UT', entityHint: 'PSTG' },
@@ -86,7 +81,6 @@ export const AUTHORITATIVE_INSURANCE_ELIGIBILITY: AuthoritativeEligibilityItem[]
   // -------------------------------------------------------------
   // 5. CPTS – California (CA) (OT / ABA / Multi)
   // -------------------------------------------------------------
-  { payerName: 'Aetna Preferred Therapy', discipline: 'OT', state: 'CA', entityHint: 'CPTS' },
   { payerName: 'Cigna/ASH', discipline: 'OT', state: 'CA', entityHint: 'CPTS' },
   { payerName: 'Blue Shield of California', discipline: 'OT', state: 'CA', entityHint: 'CPTS' },
   { payerName: 'Anthem', discipline: 'OT', state: 'CA', entityHint: 'CPTS' },
@@ -100,7 +94,6 @@ export const AUTHORITATIVE_INSURANCE_ELIGIBILITY: AuthoritativeEligibilityItem[]
   { payerName: 'Partnership HealthPlan of California', discipline: 'OT', state: 'CA', entityHint: 'CPTS' },
   { payerName: 'Sutter Health', discipline: 'OT', state: 'CA', entityHint: 'CPTS' },
   { payerName: 'Vivant Health', discipline: 'OT', state: 'CA', entityHint: 'CPTS' },
-  { payerName: 'Hill Physicians Group', discipline: 'OT', state: 'CA', entityHint: 'CPTS' },
   { payerName: 'Alameda Alliance', discipline: 'OT', state: 'CA', entityHint: 'CPTS' },
   { payerName: 'CHCN', discipline: 'OT', state: 'CA', entityHint: 'CPTS' },
 
@@ -111,7 +104,6 @@ export const AUTHORITATIVE_INSURANCE_ELIGIBILITY: AuthoritativeEligibilityItem[]
   { payerName: 'Cigna/ASH', discipline: 'OT', state: 'UT', entityHint: 'CPTS' },
   { payerName: 'Regence of UT', discipline: 'OT', state: 'UT', entityHint: 'CPTS' },
   { payerName: 'Select Health', discipline: 'OT', state: 'UT', entityHint: 'CPTS' },
-  { payerName: 'Molina UT', discipline: 'OT', state: 'UT', entityHint: 'CPTS' },
   { payerName: 'UT Medicaid', discipline: 'OT', state: 'UT', entityHint: 'CPTS' },
   { payerName: 'University of UT', discipline: 'OT', state: 'UT', entityHint: 'CPTS' },
 ];

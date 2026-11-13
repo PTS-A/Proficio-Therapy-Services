@@ -2069,6 +2069,17 @@ export const saveReportSnapshot = async (
   return savedSnapshot;
 };
 
+export const clearReportSnapshots = async (): Promise<void> => {
+  try {
+    localStorage.removeItem('pts_report_snapshots');
+  } catch {}
+  try {
+    await safeFetchJson('/api/reports/snapshots', { method: 'DELETE' });
+  } catch (err) {
+    console.warn('[GoogleSheetsService] Could not clear server snapshots:', err);
+  }
+};
+
 /**
  * Dispatches an automated 1-click sync to Google Sheets via Google Apps Script Webhook.
  * Pushes all subsheets: About, Dashboard, Master Register, Active Month Subsheets, and No Follow-Up.

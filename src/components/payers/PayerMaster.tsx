@@ -801,12 +801,19 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
                       </button>
                       <button
                         onClick={() => {
-                          if (confirm(`Are you sure you want to deactivate or remove ${activePayer.name}?`)) {
-                            deletePayer(activePayer.id);
+                          if (confirm(`Are you sure you want to completely remove ${activePayer.name} from the system and Supabase?`)) {
+                            const res = deletePayer(activePayer.id);
+                            if (res.success) {
+                              addToast(`${activePayer.name} permanently deleted from system and Supabase.`, 'success');
+                              const nextPayer = payers.find((p) => p.id !== activePayer.id);
+                              if (nextPayer) setSelectedPayerId(nextPayer.id);
+                            } else {
+                              addToast(res.error || 'Failed to remove payer.', 'error');
+                            }
                           }
                         }}
                         className="p-1.5 rounded-xl text-rose-500 hover:bg-rose-50 transition-colors cursor-pointer"
-                        title="Delete or Deactivate Payer"
+                        title="Delete Payer Permanently"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>

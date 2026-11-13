@@ -32,10 +32,9 @@ import {
   Lock
 } from 'lucide-react';
 import { safeStorage } from '../../utils/safeStorage';
-import { canUserEdit } from '../../utils/rbac';
+import { canUserEdit, canViewEntity, canViewProvider } from '../../utils/rbac';
 import { saveDocument, deleteDocument } from '../../lib/databaseBridge';
 import { MultiSelectDropdown, MultiSelectOption } from '../common/MultiSelectDropdown';
-import { AUTHORITATIVE_INSURANCE_ELIGIBILITY } from '../../data/insuranceEligibilityData';
 import { AnimatedSuccessModal } from '../common/AnimatedSuccessModal';
 import { 
   isCatalightPayer, 
@@ -96,6 +95,8 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     locations, 
     currentUser, 
     currentAccount,
+    accounts,
+    users,
     updateProvider,
     updateCredentialingRecord,
     updatePayer,
@@ -118,7 +119,6 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     return entityContextId ? [entityContextId] : [];
   });
   const [selectedDisciplines, setSelectedDisciplines] = useState<string[]>([]);
-  const [selectedSpecializations, setSelectedSpecializations] = useState<string[]>([]);
   const [selectedStates, setSelectedStates] = useState<string[]>([]);
   const [selectedLocationIds, setSelectedLocationIds] = useState<string[]>([]);
   const [selectedClinicianIds, setSelectedClinicianIds] = useState<string[]>([]);
@@ -224,12 +224,14 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
   // Options for multi-select filters
   const entityOptions: MultiSelectOption[] = useMemo(() => {
-    return entities.map((e) => ({
-      value: e.id,
-      label: e.dba || e.legalName,
-      badge: e.taxId ? `EIN: ${e.taxId}` : undefined,
-    }));
-  }, [entities]);
+    return entities
+      .filter((e) => canViewEntity(currentAccount, e.id))
+      .map((e) => ({
+        value: e.id,
+        label: e.dba || e.legalName,
+        badge: e.taxId ? `EIN: ${e.taxId}` : undefined,
+      }));
+  }, [entities, currentAccount]);
 
   const disciplineOptions: MultiSelectOption[] = [
     { value: 'BCBA', label: 'BCBA' },
@@ -239,15 +241,6 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     { value: 'SLP', label: 'SLP' },
     { value: 'OT', label: 'OT' },
   ];
-
-  const specializationOptions: MultiSelectOption[] = useMemo(() => {
-    const set = new Set<string>();
-    providers.forEach((p) => {
-      if (p.specialty) set.add(p.specialty);
-      if (p.specialties) p.specialties.forEach((s) => set.add(s));
-    });
-    return Array.from(set).map((s) => ({ value: s, label: s }));
-  }, [providers]);
 
   const stateOptions: MultiSelectOption[] = [
     { value: 'CA', label: 'California (CA)' },
@@ -263,33 +256,49 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
   }, [locations]);
 
   const payerOptions: MultiSelectOption[] = useMemo(() => {
-    return payers.map((p) => ({
-      value: p.id,
-      label: p.name,
-      badge: p.type,
-    }));
+    return payers
+      .filter((p) => p.active !== false && p.status !== 'Legacy' && p.isApproved !== false)
+      .map((p) => ({
+        value: p.id,
+        label: p.name,
+        badge: p.type,
+      }));
   }, [payers]);
 
   const clinicianOptions: MultiSelectOption[] = useMemo(() => {
-    return providers.map((p) => ({
-      value: p.id,
-      label: `${p.firstName} ${p.lastName}`,
-      badge: p.npi,
-    }));
-  }, [providers]);
+    return providers
+      .filter((p) => canViewProvider(currentAccount, p))
+      .map((p) => ({
+        value: p.id,
+        label: `${p.firstName} ${p.lastName}`,
+        badge: p.npi,
+      }));
+  }, [providers, currentAccount]);
 
   const staffOptions: MultiSelectOption[] = useMemo(() => {
     const map = new Map<string, string>();
+    (accounts || []).forEach((acc) => {
+      if (acc.id && acc.name) {
+        map.set(acc.id, acc.name);
+      }
+    });
+    (users || []).forEach((u) => {
+      if (u.id && u.name && !Array.from(map.values()).some((n) => n.toLowerCase() === u.name.toLowerCase())) {
+        map.set(u.id, u.name);
+      }
+    });
     records.forEach((r) => {
-      if (r.assignedSpecialistId && r.assignedSpecialistName) {
+      if (r.assignedSpecialistId && r.assignedSpecialistName && !map.has(r.assignedSpecialistId)) {
         map.set(r.assignedSpecialistId, r.assignedSpecialistName);
       }
     });
-    return Array.from(map.entries()).map(([id, name]) => ({
-      value: id,
-      label: name,
-    }));
-  }, [records]);
+    return Array.from(map.entries())
+      .map(([id, name]) => ({
+        value: id,
+        label: name,
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [accounts, users, records]);
 
   const statusOptions: MultiSelectOption[] = [
     { value: 'Yes', label: 'Yes (Approved / In-Network)' },
@@ -324,7 +333,15 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
   // Filter clinical staff
   const filteredStaff = useMemo(() => {
+    const selectedStaffNames = new Set(
+      selectedStaffIds
+        .map((id) => staffOptions.find((o) => o.value === id)?.label.toLowerCase())
+        .filter(Boolean)
+    );
+
     return providers.filter((prov) => {
+      if (!canViewProvider(currentAccount, prov)) return false;
+
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchName = `${prov.firstName} ${prov.lastName}`.toLowerCase().includes(q);
@@ -336,7 +353,8 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
       if (selectedEntityIds.length > 0) {
         const norm = (id?: string) => (id === 'ent-2' ? 'ent-pstg-inc' : id);
         const provEnt = norm(prov.primaryEntityId);
-        if (!selectedEntityIds.some((id) => norm(id) === provEnt)) return false;
+        const provEnts = (prov.entityIds || []).map(norm);
+        if (!selectedEntityIds.some((id) => norm(id) === provEnt || provEnts.includes(norm(id)))) return false;
       }
 
       if (selectedDisciplines.length > 0) {
@@ -345,12 +363,6 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
           prov.disciplines?.some((d) => selectedDisciplines.includes(d as string)) ||
           ((code === 'BCBA' || code === 'BT' || code === 'RBT') && selectedDisciplines.includes('ABA'));
         if (!hasMatch) return false;
-      }
-
-      if (selectedSpecializations.length > 0) {
-        const specMatch = selectedSpecializations.includes(prov.specialty) ||
-          prov.specialties?.some((s) => selectedSpecializations.includes(s));
-        if (!specMatch) return false;
       }
 
       if (selectedStates.length > 0) {
@@ -366,24 +378,54 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         if (!selectedClinicianIds.includes(prov.id)) return false;
       }
 
+      if (selectedStaffIds.length > 0) {
+        const provRecs = records.filter((r) => r.providerId === prov.id);
+        const matchesStaff = provRecs.some(
+          (r) =>
+            (r.assignedSpecialistId && selectedStaffIds.includes(r.assignedSpecialistId)) ||
+            (r.assignedSpecialistName && selectedStaffNames.has(r.assignedSpecialistName.toLowerCase()))
+        );
+        if (!matchesStaff) return false;
+      }
+
       return true;
     });
   }, [
-    providers, 
+    providers,
+    records,
+    currentAccount,
     searchQuery, 
     selectedEntityIds, 
     selectedDisciplines, 
-    selectedSpecializations, 
     selectedStates, 
     selectedLocationIds, 
-    selectedClinicianIds
+    selectedClinicianIds,
+    selectedStaffIds,
+    staffOptions
   ]);
 
-  // Determine eligible payers using Authoritative Eligibility intersection
+  // Determine eligible payers dynamically from live Supabase payers & entity configuration
   const eligiblePayers = useMemo(() => {
+    const entityAssignedSet = new Set<string>();
+    let hasEntityFilterConfigured = false;
+    if (selectedEntityIds.length > 0) {
+      selectedEntityIds.forEach((eid) => {
+        const ent = entities.find((e) => e.id === eid);
+        const assigned = (ent as any)?.assignedPayerIds;
+        if (Array.isArray(assigned) && assigned.length > 0) {
+          hasEntityFilterConfigured = true;
+          assigned.forEach((pid: string) => entityAssignedSet.add(pid));
+        }
+      });
+    }
+
     return payers.filter((p) => {
-      // Strictly exclude unapproved and legacy payers from new selection and matrix columns
+      // Strictly exclude unapproved and legacy payers from selection and matrix columns
       if (p.isApproved === false || p.status === 'Legacy' || p.active === false) {
+        return false;
+      }
+
+      if (hasEntityFilterConfigured && !entityAssignedSet.has(p.id)) {
         return false;
       }
 
@@ -398,7 +440,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
       return true;
     });
-  }, [payers, selectedPayerIds, selectedStates]);
+  }, [payers, entities, selectedEntityIds, selectedPayerIds, selectedStates]);
 
 
   // Set default individual payer if not selected
@@ -408,12 +450,11 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     }
   }, [eligiblePayers, activeIndividualPayerId]);
 
-  // Get effective status of cell
   // Get effective status of cell - dynamically sourced from Supabase provider payerEnrollments and records
   const getCellStatus = (providerId: string, payerId: string): MatrixStatus => {
     const key = `${providerId}_${payerId}`;
-    if (cellOverrides[key]) {
-      return cellOverrides[key];
+    if (cellOverrides[key] === 'Custom' || cellCustomNotes[key]?.note) {
+      if (cellOverrides[key] === 'Custom') return 'Custom';
     }
 
     // 1. Check provider's payerEnrollments dynamically stored in Supabase
@@ -421,14 +462,14 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     if (prov?.payerEnrollments && Array.isArray(prov.payerEnrollments)) {
       const enr = prov.payerEnrollments.find((e) => e.payerId === payerId);
       if (enr) {
-        const s = (enr.status || '').toLowerCase();
-        if (s.includes('approved') || s.includes('effective') || s.includes('contracted') || s === 'yes') {
+        const s = (enr.status || enr.approvalStatus || '').toLowerCase();
+        if (s.includes('approved') || s.includes('effective') || s.includes('contracted') || s.includes('in-network') || s === 'yes') {
           return 'Yes';
         }
-        if (s.includes('closed') || s.includes('denied') || s === 'no') {
+        if (s.includes('closed') || s.includes('denied') || s.includes('not applicable') || s === 'no') {
           return 'No';
         }
-        if (s.includes('pending') || s.includes('in progress') || s.includes('initiated')) {
+        if (s.includes('pending') || s.includes('submitted') || s.includes('in progress') || s.includes('initiated')) {
           return 'Pending';
         }
       }
@@ -472,10 +513,12 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
       return;
     }
 
-    setCellOverrides((prev) => ({
-      ...prev,
-      [key]: newStatus,
-    }));
+    setCellOverrides((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
 
     // Update and persist to Supabase provider payerEnrollments
     const currentEnrollments = Array.isArray(provider.payerEnrollments)
@@ -681,7 +724,6 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     (searchQuery ? 1 : 0) +
     selectedEntityIds.length +
     selectedDisciplines.length +
-    selectedSpecializations.length +
     selectedStates.length +
     selectedLocationIds.length +
     selectedClinicianIds.length +
@@ -693,7 +735,6 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
   const handleClearAllFilters = () => {
     setSelectedEntityIds(entityContextId ? [entityContextId] : []);
     setSelectedDisciplines([]);
-    setSelectedSpecializations([]);
     setSelectedStates([]);
     setSelectedLocationIds([]);
     setSelectedClinicianIds([]);
@@ -806,7 +847,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
       {/* TOP MULTI-SELECT CHECKBOX FILTER SYSTEM */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-2.5">
         {/* Row 1: Quick Search + Core Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
           <div className="relative lg:col-span-2">
             <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
               Search Clinicians
@@ -845,14 +886,6 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
             options={disciplineOptions}
             selectedValues={selectedDisciplines}
             onChange={setSelectedDisciplines}
-          />
-
-          <MultiSelectDropdown
-            label="Specialization"
-            placeholder="All Specialities"
-            options={specializationOptions}
-            selectedValues={selectedSpecializations}
-            onChange={setSelectedSpecializations}
           />
 
           <MultiSelectDropdown

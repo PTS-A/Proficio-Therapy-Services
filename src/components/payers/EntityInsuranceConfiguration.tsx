@@ -15,7 +15,6 @@ import {
   Sparkles,
   Filter
 } from 'lucide-react';
-import { AUTHORITATIVE_INSURANCE_ELIGIBILITY } from '../../data/insuranceEligibilityData';
 import { safeStorage } from '../../utils/safeStorage';
 import { AnimatedSuccessModal } from '../common/AnimatedSuccessModal';
 
@@ -26,6 +25,12 @@ export const EntityInsuranceConfiguration: React.FC = () => {
     updateEntity, 
     addToast 
   } = useCredentialing();
+
+  const activeSystemPayers = useMemo(() => {
+    return (payers || []).filter(
+      (p) => p.active !== false && p.status !== 'Legacy' && p.isApproved !== false
+    );
+  }, [payers]);
 
   const [selectedEntityId, setSelectedEntityId] = useState<string>(() => {
     return entities[0]?.id || 'ent-1';
@@ -38,40 +43,65 @@ export const EntityInsuranceConfiguration: React.FC = () => {
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [successDetails, setSuccessDetails] = useState({ title: '', message: '' });
 
-  // Entity-to-Payer ID assignments stored in safeStorage / entity state
+  const buildDynamicDefaultsForEntity = (entityId: string): string[] => {
+    const ent = entities.find((e) => e.id === entityId);
+    const activeIds = new Set(activeSystemPayers.map((p) => p.id));
+    if (Array.isArray((ent as any)?.assignedPayerIds) && (ent as any).assignedPayerIds.length > 0) {
+      return (ent as any).assignedPayerIds.filter((pid: string) => activeIds.has(pid));
+    }
+    const matched = activeSystemPayers
+      .filter((p) => !Array.isArray(p.entityIds) || p.entityIds.length === 0 || p.entityIds.includes(entityId))
+      .map((p) => p.id);
+    return matched.length > 0 ? matched : activeSystemPayers.map((p) => p.id);
+  };
+
+  // Entity-to-Payer ID assignments synchronized with live Supabase entities & payers
   const [entityPayerMap, setEntityPayerMap] = useState<Record<string, string[]>>(() => {
+    const initialMap: Record<string, string[]> = {};
+    let savedMap: Record<string, string[]> = {};
     try {
       const saved = safeStorage.getItem('cred_entity_payer_assignments');
-      if (saved) return JSON.parse(saved);
+      if (saved) savedMap = JSON.parse(saved);
     } catch {}
 
-    // Default initialization based on authoritative eligibility
-    const initialMap: Record<string, string[]> = {};
+    const activeIds = new Set(activeSystemPayers.map((p) => p.id));
     entities.forEach((ent) => {
-      const entName = (ent.dba || ent.legalName || '').toLowerCase();
-      let hint: 'AGES' | 'PSTG' | 'CPTS' = 'AGES';
-      if (entName.includes('speech') || entName.includes('pstg')) hint = 'PSTG';
-      else if (entName.includes('child') || entName.includes('cpts')) hint = 'CPTS';
-
-      const eligiblePayerNames = AUTHORITATIVE_INSURANCE_ELIGIBILITY
-        .filter((item) => !item.entityHint || item.entityHint === hint)
-        .map((item) => item.payerName.toLowerCase());
-
-      const matchedIds = payers
-        .filter((p) => eligiblePayerNames.some((en) => p.name.toLowerCase().includes(en) || en.includes(p.name.toLowerCase())))
-        .map((p) => p.id);
-
-      initialMap[ent.id] = matchedIds.length > 0 ? matchedIds : payers.map((p) => p.id);
+      if (Array.isArray((ent as any)?.assignedPayerIds) && (ent as any).assignedPayerIds.length > 0) {
+        initialMap[ent.id] = (ent as any).assignedPayerIds.filter((pid: string) => activeIds.has(pid));
+      } else if (Array.isArray(savedMap[ent.id])) {
+        initialMap[ent.id] = savedMap[ent.id].filter((pid: string) => activeIds.has(pid));
+      } else {
+        initialMap[ent.id] = buildDynamicDefaultsForEntity(ent.id);
+      }
     });
     return initialMap;
   });
 
+  // Prune deleted/legacy payer IDs whenever activeSystemPayers updates from Supabase
+  useEffect(() => {
+    const activeIds = new Set(activeSystemPayers.map((p) => p.id));
+    setEntityPayerMap((prev) => {
+      const next: Record<string, string[]> = {};
+      entities.forEach((ent) => {
+        const current = prev[ent.id];
+        if (Array.isArray((ent as any)?.assignedPayerIds) && (ent as any).assignedPayerIds.length > 0) {
+          next[ent.id] = (ent as any).assignedPayerIds.filter((pid: string) => activeIds.has(pid));
+        } else if (Array.isArray(current)) {
+          next[ent.id] = current.filter((pid) => activeIds.has(pid));
+        } else {
+          next[ent.id] = buildDynamicDefaultsForEntity(ent.id);
+        }
+      });
+      return next;
+    });
+  }, [activeSystemPayers, entities]);
+
   const activeEntity = entities.find((e) => e.id === selectedEntityId) || entities[0];
   const assignedPayerIds = entityPayerMap[selectedEntityId] || [];
 
-  // Filter payers for the configuration catalog
+  // Filter payers for the configuration catalog (live Supabase payers only)
   const filteredPayers = useMemo(() => {
-    return payers.filter((p) => {
+    return activeSystemPayers.filter((p) => {
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchName = p.name.toLowerCase().includes(q);
@@ -91,7 +121,7 @@ export const EntityInsuranceConfiguration: React.FC = () => {
 
       return true;
     });
-  }, [payers, searchQuery, selectedState, selectedDiscipline]);
+  }, [activeSystemPayers, searchQuery, selectedState, selectedDiscipline]);
 
   const handleTogglePayer = (payerId: string) => {
     setEntityPayerMap((prev) => {
@@ -123,17 +153,8 @@ export const EntityInsuranceConfiguration: React.FC = () => {
 
   const handleResetToAuthoritative = () => {
     if (!activeEntity) return;
-    const entName = (activeEntity.dba || activeEntity.legalName || '').toLowerCase();
-    let hint: 'AGES' | 'PSTG' | 'CPTS' = 'AGES';
-    if (entName.includes('speech') || entName.includes('pstg')) hint = 'PSTG';
-    else if (entName.includes('child') || entName.includes('cpts')) hint = 'CPTS';
-
-    const eligiblePayerNames = AUTHORITATIVE_INSURANCE_ELIGIBILITY
-      .filter((item) => !item.entityHint || item.entityHint === hint)
-      .map((item) => item.payerName.toLowerCase());
-
-    const matchedIds = payers
-      .filter((p) => eligiblePayerNames.some((en) => p.name.toLowerCase().includes(en) || en.includes(p.name.toLowerCase())))
+    const matchedIds = activeSystemPayers
+      .filter((p) => !Array.isArray(p.entityIds) || p.entityIds.length === 0 || p.entityIds.includes(activeEntity.id))
       .map((p) => p.id);
 
     setEntityPayerMap((prev) => ({
@@ -141,7 +162,7 @@ export const EntityInsuranceConfiguration: React.FC = () => {
       [selectedEntityId]: matchedIds,
     }));
 
-    addToast(`Reset ${activeEntity.dba || activeEntity.legalName} to authoritative insurance defaults.`, 'info');
+    addToast(`Reset ${activeEntity.dba || activeEntity.legalName} to active Supabase insurance payers.`, 'info');
   };
 
   const handleSaveConfiguration = async () => {
@@ -149,7 +170,7 @@ export const EntityInsuranceConfiguration: React.FC = () => {
     try {
       safeStorage.setItem('cred_entity_payer_assignments', JSON.stringify(entityPayerMap));
 
-      // Also persist to entity object in context
+      // Also persist to entity object in context/Supabase
       if (activeEntity && updateEntity) {
         await updateEntity(activeEntity.id, {
           assignedPayerIds: assignedPayerIds,
@@ -161,7 +182,7 @@ export const EntityInsuranceConfiguration: React.FC = () => {
         message: `Successfully configured ${assignedPayerIds.length} insurance networks for ${activeEntity?.dba || activeEntity?.legalName}. All clinical staff matrices and trackers now reflect this selection.`,
       });
       setShowSuccessModal(true);
-      addToast('Entity insurance configuration saved successfully.', 'success');
+      addToast('Entity insurance configuration saved to Supabase.', 'success');
     } catch (err: any) {
       addToast(err?.message || 'Failed to save entity insurance configuration', 'error');
     } finally {

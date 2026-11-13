@@ -2375,6 +2375,17 @@ async function startServer() {
     }
   });
 
+  // Clear saved report snapshots
+  app.delete(['/api/reports/snapshots', '/api/reports/snapshots/'], async (req, res) => {
+    try {
+      const { clearReportSnapshots } = await import('./server/reportEngine');
+      await clearReportSnapshots();
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
   // Direct Master Workbook Initialization Endpoint (0 popups, 0 credits)
   app.post(['/api/reports/initialize-workbook', '/api/reports/initialize-workbook/'], async (req, res) => {
     try {

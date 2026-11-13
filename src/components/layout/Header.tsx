@@ -446,12 +446,18 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="w-6 h-6 rounded-full bg-[#2B4C9D] text-white flex items-center justify-center text-[10px] font-bold shrink-0 shadow-2xs">
                   {currentAccount?.name ? currentAccount.name.charAt(0).toUpperCase() : 'A'}
                 </div>
-                <div className="hidden sm:block text-left max-w-[100px] lg:max-w-[130px] truncate">
+                <div className="hidden sm:block text-left max-w-[135px] lg:max-w-[175px] truncate">
                   <p className="text-xs font-semibold text-slate-800 leading-tight truncate">
                     {currentAccount?.name || 'Administrator'}
                   </p>
                   <p className="text-[10px] text-slate-400 leading-tight truncate">
-                    {isDevUser ? 'Developer' : isSuperAdmin(currentAccount) ? 'Super Admin' : isAdmin ? 'Administrator' : 'Specialist'}
+                    {isDevUser
+                      ? 'Developer'
+                      : currentAccount?.systemRole && currentAccount.systemRole !== 'System Administrator'
+                      ? currentAccount.systemRole
+                      : isSuperAdmin(currentAccount)
+                      ? 'Super Admin'
+                      : currentAccount?.roleTitle || (isAdmin ? 'Administrator' : 'Team Member')}
                   </p>
                 </div>
                 {totalPendingBadges > 0 && (
@@ -506,7 +512,7 @@ export const Header: React.FC<HeaderProps> = ({
                           ? 'bg-indigo-50 text-[#2B4C9D] border border-indigo-100'
                           : 'bg-emerald-50 text-emerald-700 border border-emerald-100'
                       }`}>
-                        {currentAccount?.systemRole || (isAdmin ? 'Administrator' : 'Specialist')}
+                        {currentAccount?.systemRole || currentAccount?.roleTitle || (isAdmin ? 'Administrator' : 'Team Member')}
                       </span>
 
                       <div 

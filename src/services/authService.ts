@@ -203,6 +203,7 @@ async function verifyEmployeeClientFallback(
   const systemRole =
     existingUser?.system_role ||
     existingUser?.role ||
+    existingUser?.role_title ||
     (isDevUser ? 'Developer' : isSuperAdminEmail ? 'System Administrator' : 'Credentialing Specialist');
 
   const defaultAllTabs = [

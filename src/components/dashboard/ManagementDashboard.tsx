@@ -1022,7 +1022,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
               Management Dashboard
             </h1>
             <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-[#2B4C9D] border border-indigo-100">
-              {currentAccount?.accessLevel === 'ADMINISTRATOR' ? 'Administrator' : 'Specialist'}
+              {currentAccount?.systemRole || currentAccount?.roleTitle || (currentAccount?.accessLevel === 'ADMINISTRATOR' ? 'Administrator' : 'Team Member')}
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">

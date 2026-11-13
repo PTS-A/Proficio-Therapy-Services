@@ -104,7 +104,7 @@ export const ForcePasswordChangeModal: React.FC = () => {
             </div>
             <div className="text-right">
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-[#2B4C9D] border border-indigo-200">
-                {currentAccount.systemRole || 'Specialist'}
+                {currentAccount.systemRole || currentAccount.roleTitle || 'Team Member'}
               </span>
               <p className="text-[10px] text-slate-400 mt-0.5">Assigned Role</p>
             </div>

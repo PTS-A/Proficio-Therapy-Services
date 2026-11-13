@@ -676,7 +676,7 @@ function fromPostgresRow(collectionName: string, row: any): any {
     delete result.password_hash;
     delete result.passwordHash;
     result.name = row.full_name || row.name || result.name;
-    result.systemRole = row.system_role || row.role || result.systemRole || 'Credentialing Specialist';
+    result.systemRole = row.system_role || row.role || row.role_title || result.systemRole || 'Team Member';
     result.roleTitle = row.role_title || result.systemRole;
     result.accessLevel = row.access_level || result.accessLevel || (row.is_super_admin ? 'ADMINISTRATOR' : 'USER');
     result.isSuperAdmin = Boolean(row.is_super_admin || row.access_level === 'ADMINISTRATOR' || result.systemRole === 'System Administrator');

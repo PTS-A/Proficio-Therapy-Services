@@ -44,6 +44,14 @@ import {
   getCatalightRestrictionMessage, 
   isPermittedCatalightSpecialization 
 } from '../../utils/catalightRestriction';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { 
+  formatDateMMDDYYYY, 
+  getTodayMMDDYYYY, 
+  getNowDateTimeMMDDYYYY, 
+  toComparableDateKey, 
+  dateToComparableKey 
+} from '../../utils/dateFormat';
 
 interface ClinicalStaffHubProps {
   onSelectProviderId?: (providerId: string) => void;
@@ -326,7 +334,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
         title: newDocTitle.trim(),
         url: newDocUrl.trim().startsWith('http') ? newDocUrl.trim() : `https://${newDocUrl.trim()}`,
         category: newDocCategory,
-        uploadedAt: new Date().toISOString().split('T')[0],
+        uploadedAt: getTodayMMDDYYYY(),
       };
 
       const existingLinks = selectedProfileEmployee.documentLinks || [];
@@ -372,7 +380,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     try {
       const newComment = {
         id: `pcl-${Date.now()}`,
-        timestamp: new Date().toLocaleString(),
+        timestamp: getNowDateTimeMMDDYYYY(),
         authorId: currentAccount?.id || 'system',
         authorName: currentAccount?.name || 'Credentialing Specialist',
         authorRole: currentAccount?.roleTitle || currentAccount?.systemRole || 'Credentialing Specialist',
@@ -432,8 +440,8 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
               status: newStatus,
               approvalStatus: newStatus,
               // If changing to approved, set default dates if empty
-              startDate: newStatus === 'Approved' ? (e.startDate || new Date().toISOString().split('T')[0]) : e.startDate,
-              expirationDate: newStatus === 'Approved' ? (e.expirationDate || new Date(Date.now() + 3 * 365 * 86400000).toISOString().split('T')[0]) : e.expirationDate,
+              startDate: newStatus === 'Approved' ? (formatDateMMDDYYYY(e.startDate, '') || getTodayMMDDYYYY()) : e.startDate,
+              expirationDate: newStatus === 'Approved' ? (formatDateMMDDYYYY(e.expirationDate, '') || formatDateMMDDYYYY(new Date(Date.now() + 3 * 365 * 86400000))) : e.expirationDate,
             };
           }
           return e;
@@ -444,8 +452,8 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
           payerName: payer.name,
           status: newStatus,
           approvalStatus: newStatus,
-          startDate: newStatus === 'Approved' ? new Date().toISOString().split('T')[0] : undefined,
-          expirationDate: newStatus === 'Approved' ? new Date(Date.now() + 3 * 365 * 86400000).toISOString().split('T')[0] : undefined,
+          startDate: newStatus === 'Approved' ? getTodayMMDDYYYY() : undefined,
+          expirationDate: newStatus === 'Approved' ? formatDateMMDDYYYY(new Date(Date.now() + 3 * 365 * 86400000)) : undefined,
           reminderEmail: currentAccount?.email || 'credentialing@proficiotherapy.com',
           responsiblePerson: currentAccount?.name || 'Credentialing Specialist',
         };
@@ -474,7 +482,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
   const handleSchedulePendingReminder = async (provider: Provider, payer: Payer) => {
     const inputKey = `${provider.id}_${payer.id}`;
     const inputs = pendingReminderInputs[inputKey] || {
-      date: new Date(Date.now() + 86400000).toISOString().split('T')[0],
+      date: formatDateMMDDYYYY(new Date(Date.now() + 86400000)),
       time: '09:00',
       email: currentAccount?.email || 'credentialing@proficiotherapy.com',
     };
@@ -561,8 +569,8 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     const inputKey = `${provider.id}_${payerId}`;
     const enrollment = getEnrollment(provider, payerId);
     const inputs = approvedDateInputs[inputKey] || {
-      startDate: enrollment?.startDate || new Date().toISOString().split('T')[0],
-      expirationDate: enrollment?.expirationDate || new Date(Date.now() + 3 * 365 * 86400000).toISOString().split('T')[0],
+      startDate: formatDateMMDDYYYY(enrollment?.startDate, '') || getTodayMMDDYYYY(),
+      expirationDate: formatDateMMDDYYYY(enrollment?.expirationDate, '') || formatDateMMDDYYYY(new Date(Date.now() + 3 * 365 * 86400000)),
     };
 
     if (!inputs.startDate || !inputs.expirationDate) {
@@ -1158,7 +1166,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                                 </div>
                                 {prov.licenseExpiration && (
                                   <div className="text-[10px] text-slate-500">
-                                    Exp: {prov.licenseExpiration}
+                                    Exp: {formatDateMMDDYYYY(prov.licenseExpiration, prov.licenseExpiration)}
                                   </div>
                                 )}
                               </div>
@@ -1464,8 +1472,8 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                 const commentCount = (prov.commentLogs || []).length;
                 const isProvRbt = isProviderRbt(prov);
                 const rbtCert = (prov as any).rbtCertificationNumber || (prov as any).contractInfo?.rbtCertificationNumber || prov.licenseNumber || '—';
-                const rbtEff = (prov as any).rbtEffectiveDate || (prov as any).contractInfo?.rbtEffectiveDate || '—';
-                const rbtExp = (prov as any).rbtExpiryDate || (prov as any).contractInfo?.rbtExpiryDate || prov.licenseExpiration || '—';
+                const rbtEff = formatDateMMDDYYYY((prov as any).rbtEffectiveDate || (prov as any).contractInfo?.rbtEffectiveDate || '', '') || '—';
+                const rbtExp = formatDateMMDDYYYY((prov as any).rbtExpiryDate || (prov as any).contractInfo?.rbtExpiryDate || prov.licenseExpiration || '', '') || '—';
                 const regionName = (prov as any).region || (prov as any).contractInfo?.region || getLocationName(prov.primaryLocationId);
 
                 return (
@@ -1569,7 +1577,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                           </div>
                           <div>
                             <span className="text-slate-400 block text-[10px]">License Expiry:</span>
-                            <span className="font-semibold text-slate-700">{prov.licenseExpiration || '—'}</span>
+                            <span className="font-semibold text-slate-700">{formatDateMMDDYYYY(prov.licenseExpiration, '') || '—'}</span>
                           </div>
                         </div>
                       )}
@@ -1764,15 +1772,16 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                       const currentStatus = enrollment?.status || enrollment?.approvalStatus || 'Not Enrolled';
                       const inputKey = `${selectedProfileEmployee.id}_${payer.id}`;
                       const pendingInput = pendingReminderInputs[inputKey] || {
-                        date: enrollment?.reminderDate || new Date(Date.now() + 86400000).toISOString().split('T')[0],
+                        date: formatDateMMDDYYYY(enrollment?.reminderDate, '') || formatDateMMDDYYYY(new Date(Date.now() + 86400000)),
                         time: enrollment?.reminderTime || '09:00',
                         email: enrollment?.reminderEmail || currentAccount?.email || 'credentialing@proficiotherapy.com',
                       };
                       const dateInput = approvedDateInputs[inputKey] || {
-                        startDate: enrollment?.startDate || new Date().toISOString().split('T')[0],
-                        expirationDate: enrollment?.expirationDate || new Date(Date.now() + 3 * 365 * 86400000).toISOString().split('T')[0],
+                        startDate: formatDateMMDDYYYY(enrollment?.startDate, '') || getTodayMMDDYYYY(),
+                        expirationDate: formatDateMMDDYYYY(enrollment?.expirationDate, '') || formatDateMMDDYYYY(new Date(Date.now() + 3 * 365 * 86400000)),
                       };
-                      const isExpired = enrollment?.expirationDate ? new Date(enrollment.expirationDate) < new Date() : false;
+                      const expKey = enrollment?.expirationDate ? toComparableDateKey(enrollment.expirationDate) : '';
+                      const isExpired = expKey ? expKey < dateToComparableKey(new Date()) : false;
 
                       return (
                         <div key={payer.id} className="p-4 space-y-3 hover:bg-slate-50/50 transition-colors">
@@ -1926,13 +1935,12 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
                                     Date of Reminding:
                                   </label>
-                                  <input
-                                    type="date"
+                                  <DateInputMMDDYYYY
                                     value={pendingInput.date}
-                                    onChange={(e) => {
+                                    onChange={(val) => {
                                       setPendingReminderInputs((prev) => ({
                                         ...prev,
-                                        [inputKey]: { ...pendingInput, date: e.target.value },
+                                        [inputKey]: { ...pendingInput, date: val },
                                       }));
                                     }}
                                     className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
@@ -2009,13 +2017,12 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
                                     Effective Start Date:
                                   </label>
-                                  <input
-                                    type="date"
+                                  <DateInputMMDDYYYY
                                     value={dateInput.startDate}
-                                    onChange={(e) => {
+                                    onChange={(val) => {
                                       setApprovedDateInputs((prev) => ({
                                         ...prev,
-                                        [inputKey]: { ...dateInput, startDate: e.target.value },
+                                        [inputKey]: { ...dateInput, startDate: val },
                                       }));
                                     }}
                                     className="w-full px-3 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -2026,13 +2033,12 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
                                     Expiration / Recredentialing Date:
                                   </label>
-                                  <input
-                                    type="date"
+                                  <DateInputMMDDYYYY
                                     value={dateInput.expirationDate}
-                                    onChange={(e) => {
+                                    onChange={(val) => {
                                       setApprovedDateInputs((prev) => ({
                                         ...prev,
-                                        [inputKey]: { ...dateInput, expirationDate: e.target.value },
+                                        [inputKey]: { ...dateInput, expirationDate: val },
                                       }));
                                     }}
                                     className="w-full px-3 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -2299,10 +2305,9 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                         <label className="block text-[11px] font-bold text-slate-700 mb-1">
                           Hire / Start Date:
                         </label>
-                        <input
-                          type="date"
+                        <DateInputMMDDYYYY
                           value={edit360Form.startDate}
-                          onChange={(e) => setEdit360Form({ ...edit360Form, startDate: e.target.value })}
+                          onChange={(val) => setEdit360Form({ ...edit360Form, startDate: val })}
                           className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
                         />
                       </div>
@@ -2364,10 +2369,9 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                         <label className="block text-[11px] font-bold text-slate-700 mb-1">
                           License Expiration Date:
                         </label>
-                        <input
-                          type="date"
+                        <DateInputMMDDYYYY
                           value={edit360Form.licenseExpiration}
-                          onChange={(e) => setEdit360Form({ ...edit360Form, licenseExpiration: e.target.value })}
+                          onChange={(val) => setEdit360Form({ ...edit360Form, licenseExpiration: val })}
                           className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
                         />
                       </div>
@@ -2389,10 +2393,9 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                         <label className="block text-[11px] font-bold text-slate-700 mb-1">
                           BACB Effective Date:
                         </label>
-                        <input
-                          type="date"
+                        <DateInputMMDDYYYY
                           value={edit360Form.bcbaEffectiveDate}
-                          onChange={(e) => setEdit360Form({ ...edit360Form, bcbaEffectiveDate: e.target.value })}
+                          onChange={(val) => setEdit360Form({ ...edit360Form, bcbaEffectiveDate: val })}
                           className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
                         />
                       </div>
@@ -2401,10 +2404,9 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                         <label className="block text-[11px] font-bold text-slate-700 mb-1">
                           BACB Expiration Date:
                         </label>
-                        <input
-                          type="date"
+                        <DateInputMMDDYYYY
                           value={edit360Form.bcbaExpiryDate}
-                          onChange={(e) => setEdit360Form({ ...edit360Form, bcbaExpiryDate: e.target.value })}
+                          onChange={(val) => setEdit360Form({ ...edit360Form, bcbaExpiryDate: val })}
                           className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
                         />
                       </div>
@@ -2438,10 +2440,9 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                             <label className="block text-[11px] font-bold text-slate-700 mb-1">
                               RBT Effective Date:
                             </label>
-                            <input
-                              type="date"
+                            <DateInputMMDDYYYY
                               value={edit360Form.rbtEffectiveDate}
-                              onChange={(e) => setEdit360Form({ ...edit360Form, rbtEffectiveDate: e.target.value })}
+                              onChange={(val) => setEdit360Form({ ...edit360Form, rbtEffectiveDate: val })}
                               className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
                             />
                           </div>
@@ -2450,10 +2451,9 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                             <label className="block text-[11px] font-bold text-slate-700 mb-1">
                               RBT Expiration Date:
                             </label>
-                            <input
-                              type="date"
+                            <DateInputMMDDYYYY
                               value={edit360Form.rbtExpiryDate}
-                              onChange={(e) => setEdit360Form({ ...edit360Form, rbtExpiryDate: e.target.value })}
+                              onChange={(val) => setEdit360Form({ ...edit360Form, rbtExpiryDate: val })}
                               className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
                             />
                           </div>
@@ -2514,10 +2514,9 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                         <label className="block text-[11px] font-bold text-slate-700 mb-1">
                           Last Attestation Date:
                         </label>
-                        <input
-                          type="date"
+                        <DateInputMMDDYYYY
                           value={edit360Form.lastAttestationDate}
-                          onChange={(e) => setEdit360Form({ ...edit360Form, lastAttestationDate: e.target.value })}
+                          onChange={(val) => setEdit360Form({ ...edit360Form, lastAttestationDate: val })}
                           className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
                         />
                       </div>
@@ -2526,10 +2525,9 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                         <label className="block text-[11px] font-bold text-slate-700 mb-1">
                           Next Attestation Due:
                         </label>
-                        <input
-                          type="date"
+                        <DateInputMMDDYYYY
                           value={edit360Form.nextAttestationDate}
-                          onChange={(e) => setEdit360Form({ ...edit360Form, nextAttestationDate: e.target.value })}
+                          onChange={(val) => setEdit360Form({ ...edit360Form, nextAttestationDate: val })}
                           className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
                         />
                       </div>

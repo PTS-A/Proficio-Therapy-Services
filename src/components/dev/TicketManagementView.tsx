@@ -26,6 +26,7 @@ import { useCredentialing } from '../../context/CredentialingContext';
 import { SystemTicket } from '../../types';
 import { fetchCollection, saveDocument, deleteDocument } from '../../lib/supabase';
 import { isDeveloper, isAdminAccount } from '../../utils/rbac';
+import { formatDateMMDDYYYY, formatDateTimeMMDDYYYY } from '../../utils/dateFormat';
 
 export const TicketManagementView: React.FC = () => {
   const { currentAccount, addToast, entities } = useCredentialing();
@@ -334,7 +335,7 @@ export const TicketManagementView: React.FC = () => {
                       </div>
                       <div className="flex items-center space-x-1">
                         <Clock className="w-3 h-3 text-slate-400" />
-                        <span>{new Date(t.createdAt).toLocaleDateString()}</span>
+                        <span>{formatDateMMDDYYYY(t.createdAt, '—')}</span>
                       </div>
                     </div>
                   </div>
@@ -387,7 +388,7 @@ export const TicketManagementView: React.FC = () => {
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-400">Logged At:</span>
-                  <span className="text-slate-600">{new Date(selectedTicket.createdAt).toLocaleString()}</span>
+                  <span className="text-slate-600">{formatDateTimeMMDDYYYY(selectedTicket.createdAt, '—')}</span>
                 </div>
               </div>
 

@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { useCredentialing } from '../../context/CredentialingContext';
 import { CredentialingRecord } from '../../types';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { getTodayMMDDYYYY } from '../../utils/dateFormat';
 
 interface AdminApproveModalProps {
   isOpen: boolean;
@@ -42,7 +44,7 @@ export const AdminApproveModal: React.FC<AdminApproveModalProps> = ({
     isAdmin,
   } = useCredentialing();
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTodayMMDDYYYY();
 
   const targetRecords = recordsToApprove && recordsToApprove.length > 0
     ? recordsToApprove
@@ -226,12 +228,11 @@ export const AdminApproveModal: React.FC<AdminApproveModalProps> = ({
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center space-x-1">
                 <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                <span>Payer Approval Date <span className="text-rose-500">*</span></span>
+                <span>Payer Approval Date (MM-DD-YYYY) <span className="text-rose-500">*</span></span>
               </label>
-              <input
-                type="date"
+              <DateInputMMDDYYYY
                 value={approvalDate}
-                onChange={(e) => setApprovalDate(e.target.value)}
+                onChange={setApprovalDate}
                 required
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-[#2B4C9D] focus:outline-none"
               />
@@ -241,12 +242,11 @@ export const AdminApproveModal: React.FC<AdminApproveModalProps> = ({
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center space-x-1">
                 <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                <span>Billing Effective Date <span className="text-rose-500">*</span></span>
+                <span>Billing Effective Date (MM-DD-YYYY) <span className="text-rose-500">*</span></span>
               </label>
-              <input
-                type="date"
+              <DateInputMMDDYYYY
                 value={effectiveDate}
-                onChange={(e) => setEffectiveDate(e.target.value)}
+                onChange={setEffectiveDate}
                 required
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-[#2B4C9D] focus:outline-none"
               />

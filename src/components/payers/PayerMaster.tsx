@@ -3,6 +3,7 @@ import { useCredentialing } from '../../context/CredentialingContext';
 import { Payer, PayerType, PayerContact, PayerPortal, PayerEligibilityRule } from '../../types';
 import { EntityInsuranceConfiguration } from './EntityInsuranceConfiguration';
 import { PayerCsvImportModal } from './PayerCsvImportModal';
+import { formatDateMMDDYYYY, getTodayMMDDYYYY } from '../../utils/dateFormat';
 import { 
   AlertCircle, 
   Building, 
@@ -1309,7 +1310,7 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
                               </div>
                               <div className="text-right text-[10px] text-slate-400 shrink-0 pl-3">
                                 <div>{log.changedBy}</div>
-                                <div>{new Date(log.changedAt).toLocaleDateString()}</div>
+                                <div>{formatDateMMDDYYYY(log.changedAt, '—')}</div>
                               </div>
                             </div>
                           ))
@@ -1495,7 +1496,7 @@ export const PayerMaster: React.FC<PayerMasterProps> = ({ onSelectPayerApplicati
                                             ...((prov as any)?.payerEnrollments || {}),
                                             [activePayer.id]: {
                                               status: isApproved ? 'Not Enrolled' : 'Credentialed',
-                                              effectiveDate: isApproved ? '' : new Date().toISOString().split('T')[0],
+                                              effectiveDate: isApproved ? '' : getTodayMMDDYYYY(),
                                             },
                                           },
                                         });

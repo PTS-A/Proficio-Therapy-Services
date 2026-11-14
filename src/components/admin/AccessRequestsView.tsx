@@ -3,6 +3,7 @@ import { useCredentialing } from '../../context/CredentialingContext';
 import { AccessLevel, AccessRequest, Discipline, SystemRole } from '../../types';
 import { SYSTEM_ROLES } from '../../data/roleConfig';
 import { isSuperAdmin } from '../../utils/rbac';
+import { formatDateMMDDYYYY, formatDateTimeMMDDYYYY } from '../../utils/dateFormat';
 import { 
   UserCheck, 
   UserX, 
@@ -793,7 +794,7 @@ export const AccessRequestsView: React.FC<AccessRequestsViewProps> = ({
                             )}
                             <span className="text-slate-400">&bull;</span>
                             <span className="text-[11px] text-slate-400">
-                              Submitted: {new Date(req.createdAt).toLocaleDateString()} at {new Date(req.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              Submitted: {formatDateTimeMMDDYYYY(req.createdAt, '—')}
                             </span>
                           </div>
                         </div>
@@ -940,7 +941,7 @@ export const AccessRequestsView: React.FC<AccessRequestsViewProps> = ({
                             <span className="font-semibold">Approved by {req.reviewedBy || 'Super Administrator'}</span>
                             {req.reviewedAt && (
                               <span className="text-emerald-700 ml-1">
-                                on {new Date(req.reviewedAt).toLocaleDateString()}
+                                on {formatDateMMDDYYYY(req.reviewedAt, '—')}
                               </span>
                             )}
                             <span className="text-slate-500 ml-2">

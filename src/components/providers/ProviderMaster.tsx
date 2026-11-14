@@ -47,6 +47,9 @@ import { ClinicalStaffDocuments } from './ClinicalStaffDocuments';
 import { maskTaxId } from '../../utils/entityValidation';
 import { ClinicalStaffReviewPage } from './ClinicalStaffReviewPage';
 import { DeleteStaffSafetyModal } from '../modals/DeleteStaffSafetyModal';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { getTodayMMDDYYYY, formatDateMMDDYYYY, parseDateLocal } from '../../utils/dateFormat';
+import { isCredentialingStaffAccount } from '../../utils/rbac';
 
 interface ProviderMasterProps {
   onSelectRecord: (recordId: string) => void;
@@ -73,6 +76,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
     entities,
     locations,
     users,
+    accounts,
     currentUser,
     addProvider,
     updateProvider,
@@ -82,6 +86,14 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
     isAdmin,
     addToast,
   } = useCredentialing();
+
+  const credentialingSpecialists = React.useMemo(() => {
+    const filtered = (accounts || []).filter(isCredentialingStaffAccount);
+    if (filtered.length > 0) {
+      return filtered.map((a) => ({ id: a.id, name: a.name, role: a.roleTitle || a.systemRole }));
+    }
+    return users;
+  }, [accounts, users]);
 
   const activeSystemPayers = (payers || []).filter(
     (p) => p.active !== false && p.status !== 'Legacy' && p.isApproved !== false
@@ -194,7 +206,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
     dba: entities[0]?.dba || 'AGES Learning Solutions',
     employmentStatus: 'Full-Time',
     contractStatus: 'W-2 Full-Time',
-    startDate: new Date().toISOString().split('T')[0],
+    startDate: getTodayMMDDYYYY(),
     groupAffiliation: 'AGES Learning Solutions Clinical Group',
     renderingProviderInfo: 'Type 1 Rendering Clinician providing direct therapy and clinical assessments.',
 
@@ -202,22 +214,22 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
     locationIds: [locations[0]?.id || 'loc-3'],
     additionalLocationIds: [],
     serviceTypes: ['In-Clinic', 'In-Home', 'In-School', 'Telehealth'],
-    locationEffectiveDate: new Date().toISOString().split('T')[0],
+    locationEffectiveDate: getTodayMMDDYYYY(),
 
     caqhId: '',
     caqhStatus: 'Attested',
-    lastAttestationDate: new Date().toISOString().split('T')[0],
+    lastAttestationDate: getTodayMMDDYYYY(),
     nextAttestationDate: '',
     paveStatus: 'Approved',
     medicaidId: '',
     npiVerified: true,
-    effectiveDate: new Date().toISOString().split('T')[0],
+    effectiveDate: getTodayMMDDYYYY(),
     recredentialingDate: '',
     contractInfo: {
       contractNumber: '',
       contractType: 'Group Agreement',
       feeScheduleTier: 'Tier 1 Standard',
-      contractEffectiveDate: new Date().toISOString().split('T')[0],
+      contractEffectiveDate: getTodayMMDDYYYY(),
       recredentialingCycleYears: 3,
       notes: ''
     },
@@ -276,7 +288,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
       dba: defaultEntity?.dba || 'AGES Learning Solutions',
       employmentStatus: 'Full-Time',
       contractStatus: 'W-2 Full-Time',
-      startDate: new Date().toISOString().split('T')[0],
+      startDate: getTodayMMDDYYYY(),
       groupAffiliation: defaultEntity?.legalName || 'AGES Learning Solutions Clinical Group',
       renderingProviderInfo: 'Type 1 Rendering Clinician billed under group Type 2 NPI.',
 
@@ -284,28 +296,28 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
       locationIds: defaultLocation ? [defaultLocation.id] : ['loc-3'],
       additionalLocationIds: [],
       serviceTypes: ['In-Clinic', 'In-Home', 'Telehealth'],
-      locationEffectiveDate: new Date().toISOString().split('T')[0],
+      locationEffectiveDate: getTodayMMDDYYYY(),
 
       caqhId: '',
       caqhStatus: 'Attested',
-      lastAttestationDate: new Date().toISOString().split('T')[0],
+      lastAttestationDate: getTodayMMDDYYYY(),
       nextAttestationDate: '',
       paveStatus: 'Approved',
       medicaidId: '',
       npiVerified: true,
-      effectiveDate: new Date().toISOString().split('T')[0],
+      effectiveDate: getTodayMMDDYYYY(),
       recredentialingDate: '',
       contractInfo: {
         contractNumber: '',
         contractType: 'Group Agreement',
         feeScheduleTier: 'Tier 1 Standard',
-        contractEffectiveDate: new Date().toISOString().split('T')[0],
+        contractEffectiveDate: getTodayMMDDYYYY(),
         recredentialingCycleYears: 3,
         notes: ''
       },
       payerEnrollments: [
-        { payerId: 'pyr-aetna', payerName: 'Aetna', status: 'In-Network', effectiveDate: '2025-01-01', recredentialingDate: '2028-01-01', providerIdNumber: '' },
-        { payerId: 'pyr-cigna', payerName: 'Cigna', status: 'In-Network', effectiveDate: '2025-01-01', recredentialingDate: '2028-01-01', providerIdNumber: '' }
+        { payerId: 'pyr-aetna', payerName: 'Aetna', status: 'In-Network', effectiveDate: '01-01-2025', recredentialingDate: '01-01-2028', providerIdNumber: '' },
+        { payerId: 'pyr-cigna', payerName: 'Cigna', status: 'In-Network', effectiveDate: '01-01-2025', recredentialingDate: '01-01-2028', providerIdNumber: '' }
       ],
       notes: '',
     });
@@ -385,7 +397,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
     const payload = {
       ...formData,
       nppesRecordMatch: true,
-      npiVerificationDate: new Date().toISOString().split('T')[0],
+      npiVerificationDate: getTodayMMDDYYYY(),
       active: true,
     };
 
@@ -412,9 +424,9 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
     setLinkEntityId(target.primaryEntityId || target.entityIds?.[0] || entities[0]?.id || '');
     setLinkLocationId(target.primaryLocationId || target.locationIds?.[0] || locations[0]?.id || '');
     setLinkAppType('Provider linking');
-    setLinkSpecialistId(users[0]?.id || currentUser.id);
+    setLinkSpecialistId(credentialingSpecialists[0]?.id || currentUser.id);
     setLinkStatus('Linked');
-    setLinkEffectiveDate(new Date().toISOString().split('T')[0]);
+    setLinkEffectiveDate(getTodayMMDDYYYY());
     setLinkNotes('');
     setLinkError(null);
     setIsLinkModalOpen(true);
@@ -434,9 +446,9 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
     const payer = payers.find((p) => p.id === linkPayerId);
     const entity = entities.find((e) => e.id === linkEntityId) || entities[0];
     const location = locations.find((l) => l.id === linkLocationId) || locations[0];
-    const assignedUser = users.find((u) => u.id === linkSpecialistId) || users[0] || currentUser;
-    const today = new Date().toISOString().split('T')[0];
-    const effDate = linkEffectiveDate || today;
+    const assignedUser = credentialingSpecialists.find((u) => u.id === linkSpecialistId) || credentialingSpecialists[0] || currentUser;
+    const today = getTodayMMDDYYYY();
+    const effDate = formatDateMMDDYYYY(linkEffectiveDate, today) || today;
 
     // 1. Create formal Credentialing/Linking Record with linking status so it appears in trackers
     const newRecord = createRecord({
@@ -545,7 +557,8 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
   const getLicenseStatusBadge = (expirationDate: string) => {
     if (!expirationDate) return null;
     const now = new Date();
-    const exp = new Date(expirationDate);
+    const exp = parseDateLocal(expirationDate) || new Date(expirationDate);
+    if (isNaN(exp.getTime())) return null;
     const diffDays = Math.ceil((exp.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
 
     if (diffDays < 0) {
@@ -1009,7 +1022,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                           {activeProvider.bcbaCertificationNumber || activeProvider.licenseNumber} ({activeProvider.licenseState || 'CA'})
                         </div>
                         <span className="text-[10px] text-slate-500">
-                          {activeProvider.bcbaEffectiveDate ? `Effective: ${activeProvider.bcbaEffectiveDate}` : `State: ${activeProvider.licenseState || 'CA'}`}
+                          {activeProvider.bcbaEffectiveDate ? `Effective: ${formatDateMMDDYYYY(activeProvider.bcbaEffectiveDate, activeProvider.bcbaEffectiveDate)}` : `State: ${activeProvider.licenseState || 'CA'}`}
                         </span>
                       </div>
 
@@ -1028,7 +1041,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
 
                       <div>
                         <span className="text-slate-400 block text-[10px] uppercase font-bold">License Expiration</span>
-                        <div className="font-bold text-slate-800 mt-0.5">{activeProvider.licenseExpiration}</div>
+                        <div className="font-bold text-slate-800 mt-0.5">{formatDateMMDDYYYY(activeProvider.licenseExpiration, '—')}</div>
                         <span className="text-[10px] text-slate-500">Board renewal cycle</span>
                       </div>
 
@@ -1249,7 +1262,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                                       </span>
                                     </td>
                                     <td className="px-3 py-2 text-slate-600 font-mono text-[11px]">
-                                      {enr.effectiveDate || 'Active'}
+                                      {enr.effectiveDate ? formatDateMMDDYYYY(enr.effectiveDate, enr.effectiveDate) : 'Active'}
                                     </td>
                                     <td className="px-3 py-2 text-right">
                                       <span className="text-[10px] text-slate-400 font-semibold">Enrolled</span>
@@ -1275,7 +1288,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                         <span>Employment & Group Affiliation Master</span>
                       </span>
                       <span className="bg-sky-100 text-sky-800 font-bold px-2 py-0.5 rounded-full text-[10px]">
-                        Effective Date: {activeProvider.startDate}
+                        Effective Date: {formatDateMMDDYYYY(activeProvider.startDate, activeProvider.startDate)}
                       </span>
                     </div>
 
@@ -1353,7 +1366,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                         <span>Practice Locations & Service Delivery</span>
                       </span>
                       <span className="text-slate-500 font-semibold text-[11px]">
-                        Location Effective: {activeProvider.locationEffectiveDate || activeProvider.startDate}
+                        Location Effective: {formatDateMMDDYYYY(activeProvider.locationEffectiveDate || activeProvider.startDate, '—')}
                       </span>
                     </div>
 
@@ -1449,7 +1462,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                         </span>
                       </div>
                       <div className="text-[10px] text-slate-500 mt-1">
-                        Next Attestation: <strong>{activeProvider.nextAttestationDate || 'Due Quarterly'}</strong>
+                        Next Attestation: <strong>{activeProvider.nextAttestationDate ? formatDateMMDDYYYY(activeProvider.nextAttestationDate, activeProvider.nextAttestationDate) : 'Due Quarterly'}</strong>
                       </div>
                     </div>
 
@@ -1478,10 +1491,10 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                         <Calendar className="w-3.5 h-3.5 text-slate-400" />
                       </div>
                       <div className="text-[11px] text-slate-700 mt-1">
-                        Effective: <strong>{activeProvider.effectiveDate || activeProvider.startDate}</strong>
+                        Effective: <strong>{formatDateMMDDYYYY(activeProvider.effectiveDate || activeProvider.startDate, '—')}</strong>
                       </div>
                       <div className="text-[11px] text-amber-700 mt-0.5">
-                        Recred Due: <strong>{activeProvider.recredentialingDate || '3-Year Cycle'}</strong>
+                        Recred Due: <strong>{activeProvider.recredentialingDate ? formatDateMMDDYYYY(activeProvider.recredentialingDate, activeProvider.recredentialingDate) : '3-Year Cycle'}</strong>
                       </div>
                     </div>
                   </div>
@@ -1518,7 +1531,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                       <div>
                         <span className="text-slate-400 block text-[10px] uppercase font-bold">Contract Effective Date</span>
                         <div className="font-semibold text-slate-800 mt-0.5">
-                          {activeProvider.contractInfo?.contractEffectiveDate || activeProvider.startDate}
+                          {formatDateMMDDYYYY(activeProvider.contractInfo?.contractEffectiveDate || activeProvider.startDate, '—')}
                         </div>
                       </div>
 
@@ -1558,8 +1571,8 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                               <div className="font-bold text-slate-900">{pe.payerName}</div>
                               <div className="text-[10px] text-slate-500 flex items-center space-x-2 mt-0.5">
                                 {pe.providerIdNumber && <span>PIN: <strong>{pe.providerIdNumber}</strong></span>}
-                                {pe.effectiveDate && <span>• Eff: {pe.effectiveDate}</span>}
-                                {pe.recredentialingDate && <span>• Recred: {pe.recredentialingDate}</span>}
+                                {pe.effectiveDate && <span>• Eff: {formatDateMMDDYYYY(pe.effectiveDate, pe.effectiveDate)}</span>}
+                                {pe.recredentialingDate && <span>• Recred: {formatDateMMDDYYYY(pe.recredentialingDate, pe.recredentialingDate)}</span>}
                               </div>
                             </div>
                             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
@@ -1857,10 +1870,9 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                     </div>
                     <div>
                       <label className="font-semibold text-slate-700">License Expiration Date *</label>
-                      <input
-                        type="date"
+                      <DateInputMMDDYYYY
                         value={formData.licenseExpiration}
-                        onChange={(e) => setFormData({ ...formData, licenseExpiration: e.target.value })}
+                        onChange={(val) => setFormData({ ...formData, licenseExpiration: val })}
                         className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                         required
                       />
@@ -2031,10 +2043,9 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
 
                     <div>
                       <label className="font-semibold text-slate-700">Clinical Effective Date *</label>
-                      <input
-                        type="date"
+                      <DateInputMMDDYYYY
                         value={formData.startDate}
-                        onChange={(e) => setFormData({ ...formData, startDate: e.target.value })}
+                        onChange={(val) => setFormData({ ...formData, startDate: val })}
                         className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                         required
                       />
@@ -2178,10 +2189,9 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
 
                   <div>
                     <label className="font-semibold text-slate-700">Location Effective Date</label>
-                    <input
-                      type="date"
+                    <DateInputMMDDYYYY
                       value={formData.locationEffectiveDate}
-                      onChange={(e) => setFormData({ ...formData, locationEffectiveDate: e.target.value })}
+                      onChange={(val) => setFormData({ ...formData, locationEffectiveDate: val })}
                       className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                     />
                   </div>
@@ -2249,20 +2259,18 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
 
                     <div>
                       <label className="font-semibold text-slate-700">Credentialing Effective Date</label>
-                      <input
-                        type="date"
+                      <DateInputMMDDYYYY
                         value={formData.effectiveDate}
-                        onChange={(e) => setFormData({ ...formData, effectiveDate: e.target.value })}
+                        onChange={(val) => setFormData({ ...formData, effectiveDate: val })}
                         className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                       />
                     </div>
 
                     <div>
                       <label className="font-semibold text-slate-700">Next Recredentialing Date</label>
-                      <input
-                        type="date"
+                      <DateInputMMDDYYYY
                         value={formData.recredentialingDate}
-                        onChange={(e) => setFormData({ ...formData, recredentialingDate: e.target.value })}
+                        onChange={(val) => setFormData({ ...formData, recredentialingDate: val })}
                         className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                       />
                     </div>
@@ -2504,10 +2512,9 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                   <label className="block font-semibold text-slate-700 mb-1">
                     Effective Date
                   </label>
-                  <input
-                    type="date"
+                  <DateInputMMDDYYYY
                     value={linkEffectiveDate}
-                    onChange={(e) => setLinkEffectiveDate(e.target.value)}
+                    onChange={(val) => setLinkEffectiveDate(val)}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-1 focus:ring-emerald-500"
                   />
                 </div>
@@ -2523,7 +2530,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
                   onChange={(e) => setLinkSpecialistId(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-1 focus:ring-emerald-500"
                 >
-                  {users.map((user) => (
+                  {credentialingSpecialists.map((user) => (
                     <option key={user.id} value={user.id}>
                       {user.name} ({user.role})
                     </option>

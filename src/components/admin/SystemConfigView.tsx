@@ -38,6 +38,8 @@ import {
   ExternalLink,
   Copy
 } from 'lucide-react';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { formatDateMMDDYYYY } from '../../utils/dateFormat';
 
 interface SystemConfigViewProps {
   onBackToDashboard: () => void;
@@ -963,10 +965,9 @@ export const SystemConfigView: React.FC<SystemConfigViewProps> = ({ onBackToDash
             </div>
             <div>
               <label className="font-bold text-slate-700 block mb-1">Observed Date:</label>
-              <input
-                type="date"
+              <DateInputMMDDYYYY
                 value={newHolidayDate}
-                onChange={(e) => setNewHolidayDate(e.target.value)}
+                onChange={(val) => setNewHolidayDate(val)}
                 className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
               />
             </div>
@@ -998,7 +999,7 @@ export const SystemConfigView: React.FC<SystemConfigViewProps> = ({ onBackToDash
                 {holidays.map((hol) => (
                   <tr key={hol.id} className="hover:bg-slate-50/80">
                     <td className="py-2.5 px-4 font-bold text-slate-900">{hol.name}</td>
-                    <td className="py-2.5 px-4 font-mono">{hol.date}</td>
+                    <td className="py-2.5 px-4 font-mono">{formatDateMMDDYYYY(hol.date, '—')}</td>
                     <td className="py-2.5 px-4">
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                         hol.type === 'Federal' ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'bg-amber-50 text-amber-700 border border-amber-200'

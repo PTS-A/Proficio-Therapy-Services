@@ -20,6 +20,10 @@ import {
   X
 } from 'lucide-react';
 
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { formatDateMMDDYYYY, getTodayMMDDYYYY } from '../../utils/dateFormat';
+import { isCredentialingStaffAccount } from '../../utils/rbac';
+
 interface ClinicalStaffReviewPageProps {
   providerId: string;
   onBackToDirectory: () => void;
@@ -38,12 +42,21 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
     payers, 
     entities, 
     locations, 
-    users, 
+    users,
+    accounts,
     currentUser, 
     addRecord, 
     updateProvider,
     addProviderCommentLog
   } = useCredentialing();
+
+  const credentialingSpecialists = React.useMemo(() => {
+    const filtered = (accounts || []).filter(isCredentialingStaffAccount);
+    if (filtered.length > 0) {
+      return filtered.map((a) => ({ id: a.id, name: a.name, role: a.roleTitle || a.systemRole }));
+    }
+    return users;
+  }, [accounts, users]);
 
   const provider = providers.find((p) => p.id === providerId);
 
@@ -57,8 +70,8 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
   const [linkLocationId, setLinkLocationId] = useState(provider?.primaryLocationId || locations[0]?.id || '');
   const [linkAppType, setLinkAppType] = useState<ApplicationType>('Provider linking');
   const [linkStatus, setLinkStatus] = useState<'Linked' | 'Pending Approval' | 'In Progress'>('Linked');
-  const [linkEffectiveDate, setLinkEffectiveDate] = useState(new Date().toISOString().split('T')[0]);
-  const [linkSpecialistId, setLinkSpecialistId] = useState(users[0]?.id || currentUser.id);
+  const [linkEffectiveDate, setLinkEffectiveDate] = useState(getTodayMMDDYYYY());
+  const [linkSpecialistId, setLinkSpecialistId] = useState(() => credentialingSpecialists[0]?.id || currentUser.id);
   const [linkSuccessMessage, setLinkSuccessMessage] = useState<string | null>(null);
   const [linkErrorMessage, setLinkErrorMessage] = useState<string | null>(null);
 
@@ -105,7 +118,7 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
       specialistId: linkSpecialistId,
       currentStage: linkStatus === 'Linked' ? 'STAGE_8_LINK_EFFECTIVE' : 'STAGE_4_PACKET_SUBMITTED',
       linkEffectiveDate: linkStatus === 'Linked' ? linkEffectiveDate : undefined,
-      submissionDate: new Date().toISOString().split('T')[0],
+      submissionDate: getTodayMMDDYYYY(),
       approvalDate: linkStatus === 'Linked' ? linkEffectiveDate : undefined,
     });
 
@@ -408,11 +421,10 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
                   Effective Date *
                 </label>
-                <input
-                  type="date"
+                <DateInputMMDDYYYY
                   required
                   value={linkEffectiveDate}
-                  onChange={(e) => setLinkEffectiveDate(e.target.value)}
+                  onChange={(val) => setLinkEffectiveDate(val)}
                   className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-sky-500"
                 />
               </div>
@@ -427,7 +439,7 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
                   onChange={(e) => setLinkSpecialistId(e.target.value)}
                   className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-sky-500"
                 >
-                  {users.map((u) => (
+                  {credentialingSpecialists.map((u) => (
                     <option key={u.id} value={u.id}>
                       {u.name} ({u.role})
                     </option>
@@ -490,10 +502,10 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
                   </div>
 
                   <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-200/60">
-                    <span>Effective: {enr.effectiveDate || 'Pending'}</span>
+                    <span>Effective: {enr.effectiveDate ? formatDateMMDDYYYY(enr.effectiveDate, enr.effectiveDate) : 'Pending'}</span>
                     {enr.recredentialingDate && (
                       <span className="text-[10px] text-slate-400">
-                        Due: {enr.recredentialingDate}
+                        Due: {formatDateMMDDYYYY(enr.recredentialingDate, enr.recredentialingDate)}
                       </span>
                     )}
                   </div>
@@ -603,7 +615,7 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
               <div>
                 <span className="text-slate-400 block text-[10px]">License Expiration</span>
                 <span className="font-semibold text-slate-800">
-                  {provider.licenseExpiration || 'Not specified'}
+                  {provider.licenseExpiration ? formatDateMMDDYYYY(provider.licenseExpiration, provider.licenseExpiration) : 'Not specified'}
                 </span>
               </div>
 
@@ -677,7 +689,7 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
               <div>
                 <span className="text-slate-400 block text-[10px]">Effective Date</span>
                 <span className="font-semibold text-slate-800">
-                  {provider.startDate || 'Current'}
+                  {provider.startDate ? formatDateMMDDYYYY(provider.startDate, provider.startDate) : 'Current'}
                 </span>
               </div>
 

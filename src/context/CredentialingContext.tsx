@@ -40,8 +40,15 @@ import {
   encryptData, 
   decryptData, 
   encryptBackupCodes, 
-  decryptBackupCodes 
+  decryptBackupCodes,
+  hashPasswordSync,
+  verifyPasswordHashSync,
 } from '../utils/cryptoSecurity';
+import {
+  getTodayMMDDYYYY,
+  getNowDateTimeMMDDYYYY,
+  formatDateMMDDYYYY,
+} from '../utils/dateFormat';
 import {
   DEFAULT_STAGE_CONFIGS,
   INITIAL_ACCOUNTS,
@@ -1657,19 +1664,20 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
   // Auth Operations - Failed login attempt tracking (HIPAA §164.308(a)(5)(ii)(C) & ISO 27001 A.8.5)
   const failedAttemptsRef = useRef<Map<string, { count: number; lockedUntil: number }>>(new Map());
 
-  // Password verification: verifies against user's stored password or credential rules
+  // Strict password verification: verifies candidate password against stored hash or exact credential.
+  // Never accepts arbitrary strings.
   const isPasswordValid = (account: AppAccount, candidatePassword?: string): boolean => {
     if (!candidatePassword || !candidatePassword.trim()) {
       return false;
     }
-    if (account.password && account.password === candidatePassword) {
-      return true;
+    if (account.passwordHash) {
+      return verifyPasswordHashSync(candidatePassword, account.passwordHash);
     }
-    // Allow verified corporate/roster staff member first-time login with valid password (min 6 chars)
-    if (candidatePassword.length >= 6) {
-      return true;
+    if (account.password) {
+      return account.password === candidatePassword;
     }
-    return false;
+    // Legacy accounts created prior to password_hash persistence only permit their initial default password ('proficio')
+    return candidatePassword === 'proficio';
   };
 
   const login = (email: string, password?: string): { success: boolean; error?: string } => {
@@ -1699,12 +1707,13 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         const isManager = (emp.roleTitle || '').toLowerCase().includes('lead') || (emp.roleTitle || '').toLowerCase().includes('manager');
         const isSpecialist = (emp.roleTitle || '').toLowerCase().includes('specialist') || (emp.department || '').toLowerCase().includes('credentialing');
         const role = isManager ? 'Credentialing Lead / Manager' : isSpecialist ? 'Credentialing Specialist' : 'Provider';
+        const todayStr = getTodayMMDDYYYY();
 
         const synthesized: AppAccount = {
           id: `acc-${cleanEmail.replace(/[^a-zA-Z0-9]/g, '-')}`,
           name: emp.fullName || `${emp.firstName || ''} ${emp.lastName || ''}`.trim() || 'Team Member',
           email: cleanEmail,
-          password: password || 'proficio',
+          passwordHash: hashPasswordSync('proficio'),
           accessLevel: isManager ? 'ADMINISTRATOR' : 'USER',
           systemRole: role,
           roleTitle: emp.roleTitle || 'Clinical Staff Member',
@@ -1712,8 +1721,8 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
           status: 'Active',
           mustChangePasswordOnFirstLogin: true,
           hasChangedInitialPassword: false,
-          createdAt: new Date().toISOString().split('T')[0],
-          lastLogin: new Date().toISOString().split('T')[0],
+          createdAt: todayStr,
+          lastLogin: todayStr,
         };
 
         setAccounts((prev) => [...prev, synthesized]);
@@ -1730,7 +1739,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       return { success: false, error: 'Please enter your password to sign in.' };
     }
 
-    // Verify password against stored credentials (hash-based verification)
+    // Verify password strictly against stored credentials (hash-based verification)
     if (!isPasswordValid(found, password)) {
       const currentCount = (attemptRecord?.count || 0) + 1;
       const lockedUntil = currentCount >= 5 ? now + 15 * 60 * 1000 : 0;
@@ -1759,24 +1768,29 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     // Clear failed attempts upon successful authentication
     attemptsMap.delete(cleanEmail);
 
+    // Ensure legacy account without a persisted hash gets upgraded to salted SHA-256 hash on verified sign-in
+    const verifiedAccount: AppAccount = found.passwordHash
+      ? found
+      : { ...found, passwordHash: hashPasswordSync(password) };
+
     logAuditEvent({
-      userId: found.id,
-      userName: found.name,
+      userId: verifiedAccount.id,
+      userName: verifiedAccount.name,
       userEmail: cleanEmail,
       action: 'AUTH_SUCCESS',
       entityType: 'AUTH',
-      entityId: found.id,
-      details: { role: found.systemRole },
+      entityId: verifiedAccount.id,
+      details: { role: verifiedAccount.systemRole },
     }).catch(() => {});
 
-    if (found.isEmergencyLocked || found.status === 'Locked' || found.status === 'Emergency Lockdown') {
+    if (verifiedAccount.isEmergencyLocked || verifiedAccount.status === 'Locked' || verifiedAccount.status === 'Emergency Lockdown') {
       return {
         success: false,
-        error: `Account suspended under Emergency Security Procedure: ${found.emergencyLockedReason || 'Administrative Lock'}. All access revoked.`,
+        error: `Account suspended under Emergency Security Procedure: ${verifiedAccount.emergencyLockedReason || 'Administrative Lock'}. All access revoked.`,
       };
     }
 
-    if (isGlobalLockdownActive && !isSuperAdmin(found)) {
+    if (isGlobalLockdownActive && !isSuperAdmin(verifiedAccount)) {
       return {
         success: false,
         error: 'System Emergency Lockdown is engaged. Non-administrative access is temporarily suspended.',
@@ -1784,7 +1798,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     // MFA is removed: finalize login immediately
-    finalizeLogin(found);
+    finalizeLogin(verifiedAccount);
     return { success: true };
   };
 
@@ -1855,8 +1869,8 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
               status: 'Active',
               mustChangePasswordOnFirstLogin: false,
               hasChangedInitialPassword: true,
-              createdAt: new Date().toISOString().split('T')[0],
-              lastLogin: new Date().toISOString().split('T')[0],
+              createdAt: getTodayMMDDYYYY(),
+              lastLogin: getTodayMMDDYYYY(),
               assignedDisciplines: emp.disciplines || ['ABA', 'Speech', 'OT'],
               permissions: isManager
                 ? ['Work allocation and quality control', 'Escalations and payer issue resolution', 'Management reporting']
@@ -1949,7 +1963,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const updated: AppAccount = {
       ...acc,
-      lastLogin: new Date().toISOString().split('T')[0],
+      lastLogin: getTodayMMDDYYYY(),
     };
     setCurrentAccount(updated);
     switchDataForAccount(updated);
@@ -2358,9 +2372,10 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       return { success: false, error: 'Password must contain at least one uppercase letter, one lowercase letter, and one number.' };
     }
 
+    const { password: _strippedPwd, ...restCurrent } = currentAccount;
     const updated: AppAccount = {
-      ...currentAccount,
-      password: cleanPwd,
+      ...restCurrent,
+      passwordHash: hashPasswordSync(cleanPwd),
       mustChangePasswordOnFirstLogin: false,
       hasChangedInitialPassword: true,
     };
@@ -2389,13 +2404,17 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     const isRoleSuperAdmin = accData.systemRole === 'System Administrator';
+    const initialPwd = (accData.password && accData.password.trim()) ? accData.password.trim() : 'proficio';
+    const passwordHash = hashPasswordSync(initialPwd);
+    const todayStr = getTodayMMDDYYYY();
+    const { password: _discardPwd, ...restAccData } = accData;
 
     const newAcc: AppAccount = {
-      ...accData,
+      ...restAccData,
       id: `acc-${Date.now()}`,
       name: accData.name.trim(),
       email: cleanEmail,
-      password: accData.password || 'proficio',
+      passwordHash,
       accessLevel: accData.accessLevel || (isRoleSuperAdmin ? 'ADMINISTRATOR' : 'USER'),
       systemRole: accData.systemRole,
       roleTitle: accData.roleTitle || (accData.accessLevel === 'ADMINISTRATOR' ? 'Credentialing Administrator' : 'Credentialing Specialist'),
@@ -2407,8 +2426,8 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       mustChangePasswordOnFirstLogin: accData.mustChangePasswordOnFirstLogin ?? true,
       hasChangedInitialPassword: accData.hasChangedInitialPassword ?? false,
       isSuperAdmin: accData.isSuperAdmin ?? isRoleSuperAdmin,
-      createdAt: new Date().toISOString().split('T')[0],
-      lastLogin: new Date().toISOString().split('T')[0],
+      createdAt: todayStr,
+      lastLogin: todayStr,
     };
 
     setAccounts((prev) => [...prev, newAcc]);
@@ -2437,7 +2456,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     });
 
     // Automatically trigger AESAS onboarding credentials email via Resend
-    sendOnboardingEmail(newAcc).catch((e) => console.warn('[AESAS] Auto-onboard dispatch notice:', e));
+    sendOnboardingEmail({ ...newAcc, password: initialPwd }).catch((e) => console.warn('[AESAS] Auto-onboard dispatch notice:', e));
 
     return { success: true, account: newAcc };
   };
@@ -2500,9 +2519,17 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
             updates.systemRole === 'System Administrator' ||
             updates.isSuperAdmin === true;
 
+          const { password: newPlainPwd, ...restUpdates } = updates;
+          const nextPasswordHash =
+            newPlainPwd && newPlainPwd.trim()
+              ? hashPasswordSync(newPlainPwd.trim())
+              : (restUpdates.passwordHash || a.passwordHash);
+
+          const { password: _oldPlain, ...restAccount } = a;
           const updated: AppAccount = {
-            ...a,
-            ...updates,
+            ...restAccount,
+            ...restUpdates,
+            ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
             isSuperAdmin: updates.isSuperAdmin !== undefined
               ? updates.isSuperAdmin
               : (isElevating ? true : (a.isSuperAdmin ?? false)),
@@ -2717,7 +2744,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         department: details.department,
         roleTitle: details.roleTitle || details.systemRole,
         employmentStatus: 'Full-Time',
-        startDate: new Date().toISOString().split('T')[0],
+        startDate: getTodayMMDDYYYY(),
         entityId: details.entityId,
         officeLocationId: details.locationId,
         notes: `Access Level: ${details.accessLevel} | System Role: ${details.systemRole} | Disciplines: ${(details.assignedDisciplines || []).join(', ')}`,
@@ -2873,7 +2900,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
             return {
               ...p,
               ...data.providerUpdates,
-              updatedAt: new Date().toISOString().split('T')[0],
+              updatedAt: getTodayMMDDYYYY(),
             };
           }
           return p;
@@ -2884,8 +2911,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     const provider = providers.find((p) => p.id === data.providerId);
     const payer = payers.find((p) => p.id === data.payerId);
     const assignedUser = users.find((u) => u.id === data.assignedSpecialistId) || currentUser;
-    const now = new Date();
-    const todayStr = data.intakeDate || now.toISOString().split('T')[0];
+    const todayStr = data.intakeDate ? formatDateMMDDYYYY(data.intakeDate, getTodayMMDDYYYY()) : getTodayMMDDYYYY();
     
     // Auto-generate ID: APP-2026-XXXX
     const nextSeq = (records.length + 1).toString().padStart(4, '0');
@@ -2939,7 +2965,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       auditTrail: [
         {
           id: `aud-${Date.now()}`,
-          timestamp: new Date().toLocaleString(),
+          timestamp: getNowDateTimeMMDDYYYY(),
           userId: currentUser.id,
           userName: currentUser.name,
           action: 'Created Credentialing Record',
@@ -2964,7 +2990,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       type: 'MISSING_DOCS',
       title: `New Application Created: ${recordId}`,
       message: `Assigned to ${assignedUser.name} for ${provider?.firstName} ${provider?.lastName} (${payer?.name}).`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       recordId,
       providerId: provider?.id,
       severity: 'info',
@@ -2984,7 +3010,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
           const updated = {
             ...rec,
             ...updates,
-            updatedAt: new Date().toISOString().split('T')[0],
+            updatedAt: getTodayMMDDYYYY(),
           };
 
           // Re-validate
@@ -3003,7 +3029,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const addRecord = (recordData: Partial<CredentialingRecord>): CredentialingRecord => {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayMMDDYYYY();
     const id = recordData.id || `rec-${Date.now()}`;
     const newRec: CredentialingRecord = {
       id,
@@ -3098,10 +3124,10 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       };
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayMMDDYYYY();
     const updatedAudit: AuditEntry = {
       id: `aud-${Date.now()}`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       userId: currentUser.id,
       userName: currentUser.name,
       action: 'Stage Transitioned',
@@ -3160,7 +3186,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const auditEntry: AuditEntry = {
       id: `aud-${Date.now()}`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       userId: currentUser.id,
       userName: currentUser.name,
       action: 'Logged Follow-up',
@@ -3184,7 +3210,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         type: 'ESCALATION',
         title: `Payer Issue Escalated: ${record.id}`,
         message: `Escalated by ${currentUser.name}: ${followUp.payerResponse}. Immediate manager review required.`,
-        timestamp: new Date().toLocaleString(),
+        timestamp: getNowDateTimeMMDDYYYY(),
         recordId,
         providerId: record.providerId,
         severity: 'error',
@@ -3202,12 +3228,12 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     const newDoc: DocumentItem = {
       id: `doc-${Date.now()}`,
       ...doc,
-      uploadDate: new Date().toISOString().split('T')[0],
+      uploadDate: getTodayMMDDYYYY(),
     };
 
     const auditEntry: AuditEntry = {
       id: `aud-${Date.now()}`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       userId: currentUser.id,
       userName: currentUser.name,
       action: 'Uploaded Document',
@@ -3231,7 +3257,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         return {
           ...item,
           isCompleted: nextState,
-          completedDate: nextState ? new Date().toISOString().split('T')[0] : undefined,
+          completedDate: nextState ? getTodayMMDDYYYY() : undefined,
           completedBy: nextState ? currentUser.name : undefined,
         };
       }
@@ -3246,10 +3272,10 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     const record = records.find((r) => r.id === recordId);
     if (!record) return;
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayMMDDYYYY();
     const auditEntry: AuditEntry = {
       id: `aud-${Date.now()}`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       userId: currentUser.id,
       userName: currentUser.name,
       action: 'Validation Overridden',
@@ -3273,7 +3299,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const auditEntry: AuditEntry = {
       id: `aud-${Date.now()}`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       userId: currentUser.id,
       userName: currentUser.name,
       action: 'Updated Provider Linking',
@@ -3308,9 +3334,9 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     const record = records.find((r) => r.id === recordId);
     if (!record) return { success: false, error: 'Record not found.' };
 
-    const todayStr = new Date().toISOString().split('T')[0];
-    const appDate = options?.approvalDate || todayStr;
-    const effDate = options?.effectiveDate || appDate;
+    const todayStr = getTodayMMDDYYYY();
+    const appDate = options?.approvalDate ? formatDateMMDDYYYY(options.approvalDate, todayStr) : todayStr;
+    const effDate = options?.effectiveDate ? formatDateMMDDYYYY(options.effectiveDate, appDate) : appDate;
     const isAutoLink = options?.autoLink ?? true;
 
     const provider = providers.find((p) => p.id === record.providerId);
@@ -3336,7 +3362,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const auditEntry: AuditEntry = {
       id: `aud-${Date.now()}`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       userId: currentUser.id,
       userName: currentUser.name,
       action: 'Admin Verified & Approved Application',
@@ -3404,7 +3430,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       type: 'APPROVAL_RECEIVED',
       title: `Application Verified & Approved: ${record.id}`,
       message: `Administrator ${currentUser.name} verified and approved application ${record.id} for ${provider ? provider.firstName + ' ' + provider.lastName : 'Provider'} (${record.discipline}) with ${payer?.name || 'Payer'}.`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       recordId: record.id,
       providerId: record.providerId,
       severity: 'info',
@@ -3472,7 +3498,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     const record = records.find((r) => r.id === recordId);
     if (!record) return;
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayMMDDYYYY();
     const updatedDocs = (record.documents || []).map((doc) => {
       if (doc.id === docId) {
         return {
@@ -3488,7 +3514,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const auditEntry: AuditEntry = {
       id: `aud-${Date.now()}`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       userId: currentUser.id,
       userName: currentUser.name,
       action: `Document ${status}`,
@@ -3505,7 +3531,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     const record = records.find((r) => r.id === recordId);
     if (!record) return;
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayMMDDYYYY();
     const updatedDocs = (record.documents || []).map((doc) => ({
       ...doc,
       verificationStatus: 'Verified' as const,
@@ -3515,7 +3541,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const auditEntry: AuditEntry = {
       id: `aud-${Date.now()}`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       userId: currentUser.id,
       userName: currentUser.name,
       action: 'All Documents Verified',
@@ -3532,7 +3558,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     const record = records.find((r) => r.id === recordId);
     if (!record) return;
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayMMDDYYYY();
     const updatedChecklist = (record.checklist || []).map((item) => ({
       ...item,
       isCompleted: true,
@@ -3542,7 +3568,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const auditEntry: AuditEntry = {
       id: `aud-${Date.now()}`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       userId: currentUser.id,
       userName: currentUser.name,
       action: 'All Checklist Items Completed',
@@ -3569,8 +3595,8 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       primaryEntityId: entityId,
       entityIds,
       documents: [],
-      createdAt: new Date().toISOString().split('T')[0],
-      updatedAt: new Date().toISOString().split('T')[0],
+      createdAt: getTodayMMDDYYYY(),
+      updatedAt: getTodayMMDDYYYY(),
     };
 
     setProviders((prev) => {
@@ -3627,7 +3653,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       type: 'MISSING_DOCS',
       title: `Provider Added: ${newProvider.firstName} ${newProvider.lastName}`,
       message: `${newProvider.providerType} (${(newProvider.disciplines || []).join(', ')}) registered in Master Directory.`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       providerId: newProvider.id,
       severity: 'info',
       isRead: false,
@@ -3681,7 +3707,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     setProviders((prev) => {
       const next = prev.map((p) => {
         if (p.id === id) {
-          const updated = { ...p, ...updates, updatedAt: new Date().toISOString().split('T')[0] };
+          const updated = { ...p, ...updates, updatedAt: getTodayMMDDYYYY() };
           saveDocument('providers', id, updated).catch(console.error);
           return updated;
         }
@@ -3726,7 +3752,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
             mappedStatus = 'In Progress';
           }
 
-          const effDate = enrollment.startDate || enrollment.effectiveDate || new Date().toISOString().split('T')[0];
+          const effDate = enrollment.startDate || enrollment.effectiveDate || getTodayMMDDYYYY();
           const expDate = enrollment.expirationDate || enrollment.recredentialingDueDate;
 
           if (existingIdx >= 0) {
@@ -3736,7 +3762,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
               status: mappedStatus,
               effectiveDate: mappedStage === 'Approved' ? effDate : nextRecords[existingIdx].effectiveDate,
               expirationDate: expDate || nextRecords[existingIdx].expirationDate,
-              updatedAt: new Date().toISOString().split('T')[0],
+              updatedAt: getTodayMMDDYYYY(),
             };
             saveDocument('records', nextRecords[existingIdx].id, nextRecords[existingIdx]).catch(console.error);
           } else if (st !== 'Not Applicable') {
@@ -3759,14 +3785,14 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
               daysInCurrentStage: 0,
               totalCycleDays: 0,
               auditTrail: [],
-              intakeDate: new Date().toISOString().split('T')[0],
+              intakeDate: getTodayMMDDYYYY(),
               effectiveDate: mappedStage === 'Approved' ? effDate : undefined,
               expirationDate: expDate,
               assignedSpecialistId: specialist?.id || 'user-1',
               assignedSpecialistName: specialist?.name || 'Assigned Specialist',
               notes: `Enrollment status: ${st}`,
-              createdAt: new Date().toISOString().split('T')[0],
-              updatedAt: new Date().toISOString().split('T')[0],
+              createdAt: getTodayMMDDYYYY(),
+              updatedAt: getTodayMMDDYYYY(),
             };
             nextRecords.push(newRec);
             saveDocument('records', newRec.id, newRec).catch(console.error);
@@ -3799,7 +3825,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const newLog: ProviderCommentLog = {
       id: `pcl-${Date.now()}`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       authorId,
       authorName,
       authorRole,
@@ -3814,7 +3840,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
             ...p,
             commentLogs: [newLog, ...currentLogs],
             currentStatus: logData.statusTo || p.currentStatus,
-            updatedAt: new Date().toISOString().split('T')[0]
+            updatedAt: getTodayMMDDYYYY()
           };
           saveDocument('providers', providerId, updated).catch(console.error);
           return updated;
@@ -3827,7 +3853,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
   const addProviderDocument = (providerId: string, docData: Omit<DocumentItem, 'id' | 'uploadDate'>) => {
     const newDoc: DocumentItem = {
       id: `pdoc-${Date.now()}`,
-      uploadDate: new Date().toISOString().split('T')[0],
+      uploadDate: getTodayMMDDYYYY(),
       providerId,
       ...docData,
     };
@@ -3839,7 +3865,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
           const updated = {
             ...p,
             documents: [newDoc, ...currentDocs],
-            updatedAt: new Date().toISOString().split('T')[0]
+            updatedAt: getTodayMMDDYYYY()
           };
           saveDocument('providers', providerId, updated).catch(console.error);
           return updated;
@@ -3856,7 +3882,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
           const updated = {
             ...p,
             documents: (p.documents || []).filter((d) => d.id !== docId),
-            updatedAt: new Date().toISOString().split('T')[0]
+            updatedAt: getTodayMMDDYYYY()
           };
           saveDocument('providers', providerId, updated).catch(console.error);
           return updated;
@@ -3933,7 +3959,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
           ...prov,
           payerEnrollments: (prov.payerEnrollments || []).filter((e) => e.payerId !== id),
           ...(hasCredId ? { credentialedPayerIds: credIds.filter((pid) => pid !== id) } : {}),
-          updatedAt: new Date().toISOString().split('T')[0],
+          updatedAt: getTodayMMDDYYYY(),
         };
         affectedProviders.push(updated);
         return updated;
@@ -4330,7 +4356,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     };
 
     records.forEach((r) => {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = getTodayMMDDYYYY();
       const days = calculateDaysBetween(r.intakeDate, r.approvalDate || todayStr);
       const bucket = getAgingBucket(days);
       if (bucket === '0-30') agingBuckets.under30++;
@@ -4694,7 +4720,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       type: 'APPROVAL_RECEIVED',
       title: 'Spreadsheet Ingestion Complete',
       message: `Successfully imported ${importedRecords.length} records and ${importedProviders?.length || 0} providers from Excel.`,
-      timestamp: new Date().toLocaleString(),
+      timestamp: getNowDateTimeMMDDYYYY(),
       severity: 'success',
       isRead: false,
     };
@@ -4790,7 +4816,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       authorName: currentAccount?.name || currentUser.name,
       authorRole: currentAccount?.systemRole || currentUser.role,
       commentText: comment.commentText,
-      dateCreated: now.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
+      dateCreated: getTodayMMDDYYYY(),
       timeCreated: now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
       timestamp: now.toISOString(),
     };
@@ -4833,8 +4859,8 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       name: doc.name,
       type: doc.type,
       documentUrl: doc.documentUrl,
-      uploadDate: new Date().toISOString().split('T')[0],
-      expirationDate: doc.expirationDate,
+      uploadDate: getTodayMMDDYYYY(),
+      expirationDate: doc.expirationDate ? formatDateMMDDYYYY(doc.expirationDate, doc.expirationDate) : undefined,
       verificationStatus: 'Verified',
       notes: 'Added via document manager link.',
     };
@@ -4999,6 +5025,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
           : 'MS, OTR/L');
 
       // 7. Step 1 (DB): Automatically create Employee record
+      const todayMMDDYYYY = getTodayMMDDYYYY();
       const newEmployee: Employee = {
         id: employeeId,
         firstName,
@@ -5009,7 +5036,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         department: 'Clinical Services',
         roleTitle: `${targetProviderType} (${targetDiscipline})`,
         employmentStatus: 'Full-Time',
-        startDate: new Date().toISOString().split('T')[0],
+        startDate: todayMMDDYYYY,
         officeLocationId: targetLocationId,
         entityId: targetEntityId,
         notes: `Clinical staff member. Created via credentialing workflow for Application ${applicationId}.`,
@@ -5030,7 +5057,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         providerType: targetProviderType,
         licenseNumber,
         licenseState: data.isUtah ? 'UT' : 'CA',
-        licenseExpiration: '2028-12-31',
+        licenseExpiration: '12-31-2028',
         isUtah: Boolean(data.isUtah),
         utahLicenseNumber: data.utahLicenseNumber || '',
         utStateLicense: data.utahLicenseNumber || '',
@@ -5061,8 +5088,8 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         name: doc.name || `Credentialing Document ${idx + 1}`,
         type: doc.type || 'Other',
         documentUrl: doc.url || '',
-        uploadDate: new Date().toISOString().split('T')[0],
-        expirationDate: doc.expirationDate || '',
+        uploadDate: todayMMDDYYYY,
+        expirationDate: doc.expirationDate ? formatDateMMDDYYYY(doc.expirationDate, '') : '',
         verificationStatus: 'Verified',
         notes: 'Linked during new application credentialing intake.',
       }));
@@ -5089,13 +5116,11 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         authorName: c.authorName || currentAccount?.name || currentUser.name,
         authorRole: currentAccount?.systemRole || currentUser.role,
         commentText: c.commentText,
-        dateCreated:
-          c.dateCreated ||
-          new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
+        dateCreated: c.dateCreated ? formatDateMMDDYYYY(c.dateCreated, todayMMDDYYYY) : todayMMDDYYYY,
         timeCreated:
           c.timeCreated ||
           new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
-        timestamp: c.timestamp || new Date().toISOString(),
+        timestamp: c.timestamp || getNowDateTimeMMDDYYYY(),
       }));
 
       // 11. Step 5 (DB): Selected Payers
@@ -5115,7 +5140,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         phone,
         licenseNumber,
         licenseState: data.isUtah ? 'UT' : 'CA',
-        licenseExpiration: '2028-12-31',
+        licenseExpiration: '12-31-2028',
         isUtah: Boolean(data.isUtah),
         utahLicenseNumber: data.utahLicenseNumber || '',
         utStateLicense: data.utahLicenseNumber || '',
@@ -5130,7 +5155,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         primaryEntityId: targetEntityId,
         employmentStatus: 'Full-Time',
         contractStatus: 'W-2 Full-Time',
-        startDate: new Date().toISOString().split('T')[0],
+        startDate: todayMMDDYYYY,
         primaryLocationId: targetLocationId,
         locationIds: [targetLocationId],
         caqhId,
@@ -5147,8 +5172,8 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         })),
         currentStatus: 'In Credentialing',
         active: true,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: todayMMDDYYYY,
+        updatedAt: todayMMDDYYYY,
       };
 
       // 13. Step 7 (DB): Automatically create Credentialing Application record
@@ -5163,12 +5188,12 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         stage: 'Application Submitted',
         assignedSpecialistId: currentAccount?.id || currentUser.id,
         assignedSpecialistName: currentAccount?.name || currentUser.name,
-        intakeDate: new Date().toISOString().split('T')[0],
-        documentsRequestedDate: new Date().toISOString().split('T')[0],
-        documentsReceivedDate: new Date().toISOString().split('T')[0],
-        documentsCompleteDate: new Date().toISOString().split('T')[0],
-        submissionDate: new Date().toISOString().split('T')[0],
-        targetTurnaroundDate: addBusinessDays(new Date().toISOString().split('T')[0], 60),
+        intakeDate: todayMMDDYYYY,
+        documentsRequestedDate: todayMMDDYYYY,
+        documentsReceivedDate: todayMMDDYYYY,
+        documentsCompleteDate: todayMMDDYYYY,
+        submissionDate: todayMMDDYYYY,
+        targetTurnaroundDate: addBusinessDays(todayMMDDYYYY, 60),
         followUps: [],
         isOverdue: false,
         daysInCurrentStage: 0,
@@ -5180,7 +5205,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
             category: 'Administrative',
             isRequired: true,
             isCompleted: true,
-            completedDate: new Date().toISOString().split('T')[0],
+            completedDate: todayMMDDYYYY,
           },
           {
             id: 'chk-2',
@@ -5188,7 +5213,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
             category: 'Validation',
             isRequired: true,
             isCompleted: true,
-            completedDate: new Date().toISOString().split('T')[0],
+            completedDate: todayMMDDYYYY,
           },
           {
             id: 'chk-3',
@@ -5196,7 +5221,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
             category: 'Portal',
             isRequired: true,
             isCompleted: true,
-            completedDate: new Date().toISOString().split('T')[0],
+            completedDate: todayMMDDYYYY,
           },
           { id: 'chk-4', title: 'Payer committee credentialing approval', category: 'Administrative', isRequired: true, isCompleted: false },
           { id: 'chk-5', title: 'Provider linking to group TIN and location', category: 'Administrative', isRequired: true, isCompleted: false },
@@ -5210,7 +5235,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         auditTrail: [
           {
             id: `aud-${Date.now()}`,
-            timestamp: new Date().toISOString(),
+            timestamp: getNowDateTimeMMDDYYYY(),
             userId: currentAccount?.id || currentUser.id,
             userName: currentAccount?.name || currentUser.name,
             action: 'Credentialing Application Created',

@@ -21,6 +21,8 @@ import {
   Calendar,
   Check
 } from 'lucide-react';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { formatDateMMDDYYYY, getTodayMMDDYYYY } from '../../utils/dateFormat';
 
 export const EntityLocationMaster: React.FC = () => {
   const { entities, locations, addEntity, updateEntity, addLocation, updateLocation, records } = useCredentialing();
@@ -61,7 +63,7 @@ export const EntityLocationMaster: React.FC = () => {
     payerApplicability: ['All'] as string[],
     leaseAgreementStatus: 'Active' as PracticeLocation['leaseAgreementStatus'],
     leaseExpiryDate: '',
-    effectiveDate: new Date().toISOString().split('T')[0],
+    effectiveDate: getTodayMMDDYYYY(),
     paveStatus: 'Approved' as PracticeLocation['paveStatus'],
     insuranceCoverageValid: true,
     locationApprovalStatus: 'Approved' as PracticeLocation['locationApprovalStatus'],
@@ -98,9 +100,9 @@ export const EntityLocationMaster: React.FC = () => {
       w9OnFile: e.w9OnFile,
       w9Year: e.w9Year || 2026,
       glPolicyNumber: e.generalLiabilityPolicy?.policyNumber || '',
-      glExpirationDate: e.generalLiabilityPolicy?.expirationDate || '',
+      glExpirationDate: formatDateMMDDYYYY(e.generalLiabilityPolicy?.expirationDate || '', ''),
       wcPolicyNumber: e.workersCompPolicy?.policyNumber || '',
-      wcExpirationDate: e.workersCompPolicy?.expirationDate || '',
+      wcExpirationDate: formatDateMMDDYYYY(e.workersCompPolicy?.expirationDate || '', ''),
     });
     setIsEntityModalOpen(true);
   };
@@ -119,8 +121,8 @@ export const EntityLocationMaster: React.FC = () => {
       serviceTypes: ['In-Clinic', 'In-Home'],
       payerApplicability: ['All'],
       leaseAgreementStatus: 'Active',
-      leaseExpiryDate: '2028-12-31',
-      effectiveDate: new Date().toISOString().split('T')[0],
+      leaseExpiryDate: '12-31-2028',
+      effectiveDate: getTodayMMDDYYYY(),
       paveStatus: 'Approved',
       insuranceCoverageValid: true,
       locationApprovalStatus: 'Approved',
@@ -143,8 +145,8 @@ export const EntityLocationMaster: React.FC = () => {
       serviceTypes: loc.serviceTypes || ['In-Clinic'],
       payerApplicability: loc.payerApplicability || ['All'],
       leaseAgreementStatus: loc.leaseAgreementStatus || 'Active',
-      leaseExpiryDate: loc.leaseExpiryDate || loc.leaseExpirationDate || '',
-      effectiveDate: loc.effectiveDate || '',
+      leaseExpiryDate: formatDateMMDDYYYY(loc.leaseExpiryDate || loc.leaseExpirationDate || '', ''),
+      effectiveDate: formatDateMMDDYYYY(loc.effectiveDate || '', ''),
       paveStatus: loc.paveStatus || loc.paveLocationStatus || 'Approved',
       insuranceCoverageValid: loc.insuranceCoverageValid !== undefined ? loc.insuranceCoverageValid : true,
       locationApprovalStatus: loc.locationApprovalStatus || 'Approved',
@@ -471,14 +473,14 @@ export const EntityLocationMaster: React.FC = () => {
                   <div className="mt-4 pt-3 border-t border-slate-100 space-y-2 text-xs">
                     <div className="flex justify-between items-center">
                       <span className="text-slate-400">Effective Date:</span>
-                      <span className="font-semibold text-slate-800">{loc.effectiveDate || '2023-01-01'}</span>
+                      <span className="font-semibold text-slate-800">{formatDateMMDDYYYY(loc.effectiveDate, '') || '01-01-2023'}</span>
                     </div>
                     <div className="flex justify-between items-center">
                       <span className="text-slate-400">Lease / Sublease:</span>
                       <span className="font-semibold text-slate-800 flex items-center space-x-1">
                         <span>{loc.leaseAgreementStatus}</span>
                         {(loc.leaseExpiryDate || loc.leaseExpirationDate) && (
-                          <span className="text-[10px] text-slate-500">({loc.leaseExpiryDate || loc.leaseExpirationDate})</span>
+                          <span className="text-[10px] text-slate-500">({formatDateMMDDYYYY(loc.leaseExpiryDate || loc.leaseExpirationDate, loc.leaseExpiryDate || loc.leaseExpirationDate || '')})</span>
                         )}
                       </span>
                     </div>
@@ -603,10 +605,9 @@ export const EntityLocationMaster: React.FC = () => {
 
                 <div>
                   <label className="font-semibold text-slate-700">GL Expiration Date</label>
-                  <input
-                    type="date"
+                  <DateInputMMDDYYYY
                     value={entityForm.glExpirationDate}
-                    onChange={(e) => setEntityForm({ ...entityForm, glExpirationDate: e.target.value })}
+                    onChange={(val) => setEntityForm({ ...entityForm, glExpirationDate: val })}
                     className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                   />
                 </div>
@@ -626,10 +627,9 @@ export const EntityLocationMaster: React.FC = () => {
 
                 <div>
                   <label className="font-semibold text-slate-700">WC Expiration Date</label>
-                  <input
-                    type="date"
+                  <DateInputMMDDYYYY
                     value={entityForm.wcExpirationDate}
-                    onChange={(e) => setEntityForm({ ...entityForm, wcExpirationDate: e.target.value })}
+                    onChange={(val) => setEntityForm({ ...entityForm, wcExpirationDate: val })}
                     className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                   />
                 </div>
@@ -817,20 +817,18 @@ export const EntityLocationMaster: React.FC = () => {
 
                 <div>
                   <label className="font-semibold text-slate-700">Lease Expiry Date</label>
-                  <input
-                    type="date"
+                  <DateInputMMDDYYYY
                     value={locationForm.leaseExpiryDate}
-                    onChange={(e) => setLocationForm({ ...locationForm, leaseExpiryDate: e.target.value })}
+                    onChange={(val) => setLocationForm({ ...locationForm, leaseExpiryDate: val })}
                     className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                   />
                 </div>
 
                 <div>
                   <label className="font-semibold text-slate-700">Effective Date</label>
-                  <input
-                    type="date"
+                  <DateInputMMDDYYYY
                     value={locationForm.effectiveDate}
-                    onChange={(e) => setLocationForm({ ...locationForm, effectiveDate: e.target.value })}
+                    onChange={(val) => setLocationForm({ ...locationForm, effectiveDate: val })}
                     className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                   />
                 </div>

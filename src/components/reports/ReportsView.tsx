@@ -16,7 +16,6 @@ import {
   CalendarDays, 
   FileCheck, 
   ArrowRight, 
-  Upload, 
   Plus,
   FileUp, 
   Filter, 
@@ -42,25 +41,23 @@ import {
   Code,
   Terminal,
   BookOpen,
-  LogOut
+  LogOut,
+  Trash2
 } from 'lucide-react';
 import { Discipline, CredentialingRecord } from '../../types';
 import { ProficioLogo } from '../common/ProficioLogo';
 import { MultiSelectDropdown } from '../common/MultiSelectDropdown';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
 import { parseDocxReportFile, DocxParseResult, ExtractedDocxRecord } from '../../services/docxReportParser';
-import { 
-  downloadWeeklyTemplateXls,
-  downloadWeeklyTemplateCsv,
-  downloadMonthlyTemplateXls,
-  downloadMonthlyTemplateCsv,
-  downloadWeeklyExecutiveReportHtml,
-  downloadMonthlyExecutiveReportHtml,
-  downloadEntityRosterXls,
-  downloadEntityRosterCsv,
-  parseUploadedReport,
-  ParsedReportRow,
-  triggerFileDownload
-} from '../../utils/reportExportUtils';
+import { triggerFileDownload } from '../../utils/reportExportUtils';
+import {
+  dateToMMDDYYYY,
+  formatDateMMDDYYYY,
+  formatDateTimeMMDDYYYY,
+  getNowDateTimeMMDDYYYY,
+  getTodayMMDDYYYY,
+  toComparableDateKey
+} from '../../utils/dateFormat';
 import { logAuditEvent } from '../../lib/supabase';
 import { isAdminAccount, isDeveloper } from '../../utils/rbac';
 import {
@@ -129,8 +126,10 @@ export const ReportsView: React.FC = () => {
   // Only Administrator or Developer accounts can connect or synchronize the Google Sheets workbook
   const canManageSheetsWorkbook = isAuthorized && !isClinicalStaff;
 
-  // Main Tabs
-  const [activeTab, setActiveTab] = useState<'weekly' | 'monthly' | 'upload'>('weekly');
+  // Main Tabs & Clean On-Demand Loading State
+  const [activeTab, setActiveTab] = useState<'weekly' | 'monthly'>('weekly');
+  const [hasLoadedReportData, setHasLoadedReportData] = useState<boolean>(false);
+  const [isFlushing, setIsFlushing] = useState<boolean>(false);
   const [selectedMonthlyDiscipline, setSelectedMonthlyDiscipline] = useState<'Consolidated' | 'Speech' | 'ABA' | 'OT'>('Consolidated');
   
   // Generation & Loading state
@@ -218,14 +217,14 @@ export const ReportsView: React.FC = () => {
   const currentYear = now.getFullYear();
   const currentWeekNum = Math.ceil(now.getDate() / 7);
 
-  // Helper to calculate weekly cycle dates
+  // Helper to calculate weekly cycle dates (MM-DD-YYYY)
   const getWeeklyDates = (weekIndex: number, year: number) => {
     // 7-day cadence calculation matching Proficio's standard weekly reporting
     const start = new Date(year, now.getMonth(), (weekIndex - 1) * 7 + 1);
     const end = new Date(year, now.getMonth(), weekIndex * 7);
     return {
-      startStr: start.toISOString().split('T')[0],
-      endStr: end.toISOString().split('T')[0],
+      startStr: dateToMMDDYYYY(start),
+      endStr: dateToMMDDYYYY(end),
       label: `Week ${weekIndex} • Current Year ${year}`,
     };
   };
@@ -237,8 +236,8 @@ export const ReportsView: React.FC = () => {
     const start = new Date(year, validIdx, 1);
     const end = new Date(year, validIdx + 1, 0);
     return {
-      startStr: start.toISOString().split('T')[0],
-      endStr: end.toISOString().split('T')[0],
+      startStr: dateToMMDDYYYY(start),
+      endStr: dateToMMDDYYYY(end),
       label: `${monthNames[validIdx]} ${year}`,
     };
   };
@@ -311,15 +310,7 @@ export const ReportsView: React.FC = () => {
   const [tableSearchQuery, setTableSearchQuery] = useState('');
   const [filterStage, setFilterStage] = useState<string>('ALL');
 
-  // Upload & Import State
-  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
-  const [parsedRows, setParsedRows] = useState<ParsedReportRow[]>([]);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [isProcessingUpload, setIsProcessingUpload] = useState(false);
-  const [importSuccessMessage, setImportSuccessMessage] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTodayMMDDYYYY();
 
   // --------------------------------------------------------------------------
   // INITIALIZATION & AUTH LISTENERS
@@ -436,12 +427,32 @@ export const ReportsView: React.FC = () => {
       await refreshFromCloud();
       setImportedDocxReport(null);
       setSelectedSnapshotId('live');
-      if (activeTab === 'upload') setActiveTab('weekly');
+      setHasLoadedReportData(true);
       addToast('Imported live operational data directly from Supabase.', 'success');
     } catch (err: any) {
       addToast(err?.message || 'Failed to import live data from Supabase.', 'error');
     } finally {
       setIsImportingFromSystem(false);
+    }
+  };
+
+  const handleFlushReports = async () => {
+    setIsFlushing(true);
+    try {
+      await clearReportSnapshots();
+      setSavedSnapshots([]);
+      setSelectedSnapshotId('live');
+      setImportedDocxReport(null);
+      setDocxParseResult(null);
+      setEditableDocxRecords([]);
+      setHasLoadedReportData(false);
+      setTableSearchQuery('');
+      setFilterStage('ALL');
+      addToast('Reports flushed cleanly. Ready for new DOCX upload or system import.', 'info');
+    } catch (err: any) {
+      addToast(err?.message || 'Failed to flush reports.', 'error');
+    } finally {
+      setIsFlushing(false);
     }
   };
 
@@ -492,13 +503,16 @@ export const ReportsView: React.FC = () => {
           return isProvMatch && (isPayMatch || !extracted.payerName);
         });
 
+        const formattedEff = extracted.effectiveDate ? formatDateMMDDYYYY(extracted.effectiveDate, '') : '';
+        const formattedRecred = extracted.recredentialingDate ? formatDateMMDDYYYY(extracted.recredentialingDate, '') : '';
+
         if (match) {
           const updates: Partial<CredentialingRecord> = {};
-          if (extracted.effectiveDate) updates.effectiveDate = extracted.effectiveDate;
-          if (extracted.recredentialingDate) updates.recredentialingDueDate = extracted.recredentialingDate;
+          if (formattedEff) updates.effectiveDate = formattedEff;
+          if (formattedRecred) updates.recredentialingDueDate = formattedRecred;
           if (extracted.standardizedStage) updates.stage = extracted.standardizedStage;
           if (extracted.comments.length > 0) {
-            const commentPrefix = `[DOCX ${extracted.commentType || 'General'} - ${new Date().toLocaleDateString()}]: `;
+            const commentPrefix = `[DOCX ${extracted.commentType || 'General'} - ${getTodayMMDDYYYY()}]: `;
             updates.internalNotes = (match.internalNotes ? match.internalNotes + '\n' : '') +
               commentPrefix + extracted.comments.join('; ');
           }
@@ -521,11 +535,13 @@ export const ReportsView: React.FC = () => {
           legalEntity: matchedEnt?.dba || matchedEnt?.legalName || matchedEnt?.name || 'Imported DOCX Report',
           payerName: extracted.payerName || '—',
           stage: extracted.standardizedStage || match?.stage || 'Application Submitted',
-          submitted: match?.submissionDate || '—',
-          approved: match?.approvalDate || (extracted.standardizedStage === 'Approved' ? extracted.effectiveDate || '—' : '—'),
-          effective: extracted.effectiveDate || match?.effectiveDate || '—',
+          submitted: match?.submissionDate ? formatDateMMDDYYYY(match.submissionDate, '—') : '—',
+          approved: match?.approvalDate
+            ? formatDateMMDDYYYY(match.approvalDate, '—')
+            : (extracted.standardizedStage === 'Approved' ? (formattedEff || '—') : '—'),
+          effective: formattedEff || (match?.effectiveDate ? formatDateMMDDYYYY(match.effectiveDate, '—') : '—'),
           days: match?.daysInCurrentStage || 0,
-          nextFollowUp: extracted.recredentialingDate || match?.nextFollowUpDate || '—',
+          nextFollowUp: formattedRecred || (match?.nextFollowUpDate ? formatDateMMDDYYYY(match.nextFollowUpDate, '—') : '—'),
         });
       }
 
@@ -535,14 +551,14 @@ export const ReportsView: React.FC = () => {
       setSelectedSnapshotId('live');
       setImportedDocxReport({
         fileName: docxParseResult?.fileName || 'Imported Report.docx',
-        importedAt: new Date().toLocaleString(),
+        importedAt: getNowDateTimeMMDDYYYY(),
         rows: replacedRows,
       });
+      setHasLoadedReportData(true);
 
       setShowDocxConfirmModal(false);
       setDocxParseResult(null);
       setEditableDocxRecords([]);
-      if (activeTab === 'upload') setActiveTab('weekly');
       addToast(
         `Replaced report view with ${replacedRows.length} rows from DOCX (${updatedCount} existing Supabase records updated).`,
         'success'
@@ -562,14 +578,18 @@ export const ReportsView: React.FC = () => {
 
   // Filter live records according to applied date field & range AND global multi-select filters
   const liveFilteredRecords = useMemo(() => {
+    const startKey = appliedStartDate ? toComparableDateKey(appliedStartDate) : '';
+    const endKey = appliedEndDate ? toComparableDateKey(appliedEndDate) : '';
+
     return records.filter((r) => {
-      // 1. Date filtering
+      // 1. Date filtering (chronological YYYY-MM-DD key comparison supporting MM-DD-YYYY values)
       if (appliedDateField !== 'all') {
         const dateVal = (r as any)[appliedDateField];
-        if (!dateVal) return false; // Missing dates handled explicitly: not in range
-        const dateIso = String(dateVal).substring(0, 10);
-        if (appliedStartDate && dateIso < appliedStartDate) return false;
-        if (appliedEndDate && dateIso > appliedEndDate) return false;
+        if (!dateVal) return false;
+        const dateKey = toComparableDateKey(String(dateVal));
+        if (!dateKey) return false;
+        if (startKey && dateKey < startKey) return false;
+        if (endKey && dateKey > endKey) return false;
       }
 
       // 2. Discipline multi-select
@@ -757,11 +777,11 @@ export const ReportsView: React.FC = () => {
           legalEntity,
           payerName: pay?.name || '—',
           stage: r.stage,
-          submitted: r.submissionDate || '—',
-          approved: r.approvalDate || '—',
-          effective: r.effectiveDate || '—',
+          submitted: r.submissionDate ? formatDateMMDDYYYY(r.submissionDate, '—') : '—',
+          approved: r.approvalDate ? formatDateMMDDYYYY(r.approvalDate, '—') : '—',
+          effective: r.effectiveDate ? formatDateMMDDYYYY(r.effectiveDate, '—') : '—',
           days: r.daysInCurrentStage || 0,
-          nextFollowUp: r.nextFollowUpDate || '—',
+          nextFollowUp: r.nextFollowUpDate ? formatDateMMDDYYYY(r.nextFollowUpDate, '—') : '—',
         };
       });
   }, [importedDocxReport, activeSnapshot, liveFilteredRecords, providers, payers, entities, filterStage, tableSearchQuery]);
@@ -817,7 +837,7 @@ export const ReportsView: React.FC = () => {
       setIsSyncing(true);
       const conf = await initializeMasterWorkbookDirectly();
       setSheetsConfig(conf);
-      setActiveTab('sheets');
+      setActiveTab('weekly');
       setShowLinkSheetModal(false);
       addToast('Master Workbook created and attached by system! All 5 subsheets with company logo formula and live records are active.', 'success');
     } catch (err: any) {
@@ -1388,152 +1408,6 @@ export const ReportsView: React.FC = () => {
     window.print();
   };
 
-  // --------------------------------------------------------------------------
-  // UPLOAD & BATCH IMPORT LOGIC
-  // --------------------------------------------------------------------------
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    processSelectedFile(file);
-  };
-
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const file = e.dataTransfer.files?.[0];
-    if (!file) return;
-    processSelectedFile(file);
-  };
-
-  const processSelectedFile = (file: File) => {
-    setUploadedFile(file);
-    setUploadError(null);
-    setImportSuccessMessage(null);
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const text = event.target?.result as string;
-        if (!text) {
-          setUploadError('Uploaded file appears to be empty.');
-          return;
-        }
-        const parsed = parseUploadedReport(text, providers, payers, entities);
-        if (parsed.length === 0) {
-          setUploadError('No valid rows found in uploaded file. Please verify column headers match the template.');
-        } else {
-          setParsedRows(parsed);
-        }
-      } catch (err: any) {
-        setUploadError(`Failed to parse file: ${err?.message || 'Invalid format'}`);
-      }
-    };
-    reader.readAsText(file);
-  };
-
-  const handleCommitImport = async () => {
-    if (parsedRows.length === 0) return;
-    setIsProcessingUpload(true);
-    setImportSuccessMessage(null);
-
-    try {
-      let updatedCount = 0;
-      let createdCount = 0;
-
-      for (const row of parsedRows) {
-        let providerId = row.matchedProviderId;
-        if (!providerId) {
-          const prov = providers[0];
-          providerId = prov ? prov.id : 'prov-default';
-        }
-
-        let payerId = row.matchedPayerId;
-        if (!payerId) {
-          const matchedP = payers.find((p) => p.name.toLowerCase().includes(row.payerName.toLowerCase()));
-          payerId = matchedP ? matchedP.id : (payers[0]?.id || 'pyr-default');
-        }
-
-        let entityId = row.matchedEntityId;
-        if (!entityId) {
-          const matchedE = entities.find(
-            (e) =>
-              (e.legalName && e.legalName.toLowerCase().includes(row.entityName.toLowerCase())) ||
-              (e.dba && e.dba.toLowerCase().includes(row.entityName.toLowerCase()))
-          );
-          entityId = matchedE ? matchedE.id : (entities[0]?.id || 'ent-pts-llc');
-        }
-
-        const existingRecord = records.find(
-          (r) => r.providerId === providerId && r.payerId === payerId && (r.entityId === entityId || !r.entityId)
-        );
-
-        if (existingRecord) {
-          updateRecord(existingRecord.id, {
-            stage: row.stage as any,
-            submissionDate: row.submissionDate || existingRecord.submissionDate,
-            approvalDate: row.approvalDate || existingRecord.approvalDate,
-            effectiveDate: row.effectiveDate || existingRecord.effectiveDate,
-            notes: row.notes ? `${existingRecord.notes ? existingRecord.notes + ' | ' : ''}${row.notes}` : existingRecord.notes,
-          });
-          updatedCount++;
-        } else {
-          addRecord({
-            providerId,
-            payerId,
-            entityId,
-            discipline: (row.discipline as Discipline) || 'Speech',
-            stage: (row.stage as any) || 'Application Submitted',
-            submissionDate: row.submissionDate || todayStr,
-            approvalDate: row.approvalDate || undefined,
-            effectiveDate: row.effectiveDate || undefined,
-            notes: row.notes || 'Batch imported from report template',
-          });
-          createdCount++;
-        }
-      }
-
-      logAuditEvent({
-        action: 'IMPORT',
-        entityType: 'CREDENTIALING_ROSTER',
-        entityId: uploadedFile?.name || 'batch-report-template',
-        actor_email: currentUser?.email || 'admin@proficiotherapy.com',
-        details: {
-          filename: uploadedFile?.name,
-          totalRows: parsedRows.length,
-          updatedCount,
-          createdCount,
-          timestamp: new Date().toISOString(),
-        },
-      }).catch(() => {});
-
-      setImportSuccessMessage(
-        `Successfully synced ${parsedRows.length} rows to the database! (${updatedCount} updated, ${createdCount} new applications enrolled).`
-      );
-      setParsedRows([]);
-      setUploadedFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    } catch (err: any) {
-      setUploadError(`Database sync error: ${err?.message || 'Failed to update records'}`);
-    } finally {
-      setIsProcessingUpload(false);
-    }
-  };
-
-  // Legal entity breakdown helpers
-  const pstgEntity = entities.find((e) => e.id === 'ent-pstg-inc' || e.legalName.includes('Speech')) || {
-    id: 'ent-pstg-inc',
-    legalName: 'Proficio Speech Therapy Group, INC.',
-    dba: 'Proficio Speech Therapy Group',
-    ein: '821221807',
-    npiType2: '1083140560',
-  };
-  const ptsEntity = entities.find((e) => e.id === 'ent-pts-llc' || e.legalName.includes('Therapy Services')) || {
-    id: 'ent-pts-llc',
-    legalName: 'Proficio Therapy Services, LLC',
-    dba: 'Proficio Therapy Services',
-    ein: '842419510',
-    npiType2: '1811565573',
-  };
-
   return (
     <div className="space-y-6 pb-16">
       {/* ========================================================================= */}
@@ -1546,7 +1420,7 @@ export const ReportsView: React.FC = () => {
           </div>
           <div>
             <h2 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
-              Executive Credentialing Reports &amp; Template Center
+              Executive Credentialing Reports
             </h2>
             <p className="text-xs text-slate-500">
               Proficio Speech Therapy Group &bull; Proficio Therapy Services &bull; AGES Learning Solutions &bull; Official Roster Hub
@@ -1582,15 +1456,6 @@ export const ReportsView: React.FC = () => {
               <Award className="w-3.5 h-3.5 text-emerald-600" />
               <span>Monthly Review</span>
             </button>
-            <button
-              onClick={() => setActiveTab('upload')}
-              className={`px-3.5 py-1.5 rounded-lg transition-all cursor-pointer flex items-center space-x-1.5 ${
-                activeTab === 'upload' ? 'bg-[#2B4C9D] text-white shadow-xs font-bold' : 'text-slate-600 hover:text-[#2B4C9D]'
-              }`}
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Upload &amp; Templates</span>
-            </button>
           </div>
 
           {/* Quick Actions */}
@@ -1604,15 +1469,6 @@ export const ReportsView: React.FC = () => {
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isImportingFromSystem ? 'animate-spin' : ''}`} />
               <span>{isImportingFromSystem ? 'Importing...' : 'Import from System'}</span>
-            </button>
-
-            <button
-              onClick={handleExportCsv}
-              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer"
-              title="Download raw report data as CSV"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
             </button>
 
             <button
@@ -1634,8 +1490,30 @@ export const ReportsView: React.FC = () => {
             />
 
             <button
+              type="button"
+              onClick={handleFlushReports}
+              disabled={isFlushing || (!hasLoadedReportData && !importedDocxReport)}
+              className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              title="Clear current reports so new documents can be imported cleanly"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{isFlushing ? 'Flushing...' : 'Flush Reports'}</span>
+            </button>
+
+            <button
+              onClick={handleExportCsv}
+              disabled={!hasLoadedReportData && !importedDocxReport}
+              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              title="Download raw report data as CSV"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+
+            <button
               onClick={handlePrint}
-              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs"
+              disabled={!hasLoadedReportData && !importedDocxReport}
+              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print</span>
@@ -1652,24 +1530,55 @@ export const ReportsView: React.FC = () => {
               <strong>Viewing Imported DOCX Report:</strong> {importedDocxReport.fileName} ({importedDocxReport.rows.length} rows • Imported {importedDocxReport.importedAt}). Previous snapshots were cleared.
             </span>
           </div>
-          <button
-            type="button"
-            onClick={handleImportFromSystem}
-            className="px-3 py-1.5 bg-[#2B4C9D] hover:bg-[#203a7a] text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 cursor-pointer shrink-0"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Import from System (Live Supabase)</span>
-          </button>
+          <div className="flex items-center space-x-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleImportFromSystem}
+              className="px-3 py-1.5 bg-[#2B4C9D] hover:bg-[#203a7a] text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Import from System (Live Supabase)</span>
+            </button>
+          </div>
         </div>
       )}
 
       {/* ========================================================================= */}
-      {/* 2. GOOGLE SHEETS CONTINUOUS TWO-WAY SYNCHRONIZATION BAR (ADMIN/DEV ONLY)   */}
+      {/* 3. CLEAN EMPTY STATE UNTIL DOCX UPLOADED OR SYSTEM IMPORT CLICKED          */}
       {/* ========================================================================= */}
-      {/* ========================================================================= */}
-      {/* 3. ENHANCED CONTROLS TOOLBAR & REPORT VIEW (WEEKLY / MONTHLY)              */}
-      {/* ========================================================================= */}
-      {(activeTab === 'weekly' || activeTab === 'monthly') && (
+      {!hasLoadedReportData && !importedDocxReport ? (
+        <div className="bg-white p-12 rounded-2xl border border-slate-200 shadow-xs text-center space-y-5">
+          <div className="w-16 h-16 rounded-2xl bg-slate-50 border border-slate-200 text-[#2B4C9D] flex items-center justify-center mx-auto">
+            <FileSpreadsheet className="w-8 h-8" />
+          </div>
+          <div className="max-w-lg mx-auto space-y-2">
+            <h3 className="text-lg font-bold text-slate-900">No Report Data Loaded</h3>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              The Reports workspace starts clean with no pre-loaded data. Upload a credentialing status document (<strong>.docx</strong>) to view updated calculations and roster data, or pull live operational records directly from the system.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => docxFileInputRef.current?.click()}
+              disabled={isParsingDocx}
+              className="px-4 py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold flex items-center space-x-2 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
+            >
+              <FileText className="w-4 h-4" />
+              <span>{isParsingDocx ? 'Parsing DOCX...' : 'Import DOCX Report'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleImportFromSystem}
+              disabled={isImportingFromSystem}
+              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center space-x-2 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${isImportingFromSystem ? 'animate-spin' : ''}`} />
+              <span>{isImportingFromSystem ? 'Importing...' : 'Import from System'}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
         <div className="space-y-6">
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4 print:hidden">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
@@ -1682,7 +1591,7 @@ export const ReportsView: React.FC = () => {
                 Reporting Controls &amp; Dynamic Date Engine
               </h3>
               <p className="text-[11px] text-slate-500">
-                Configure period cadence, choose date evaluation field, and filter operational KPIs
+                Configure period cadence, choose date evaluation field (MM-DD-YYYY), and filter records
               </p>
             </div>
           </div>
@@ -1700,6 +1609,7 @@ export const ReportsView: React.FC = () => {
                 if (e.target.value === 'live') {
                   addToast('Switched to Live Realtime Data.', 'info');
                 } else {
+                  setHasLoadedReportData(true);
                   const snap = savedSnapshots.find((s) => s.id === e.target.value);
                   if (snap) {
                     addToast(`Viewing historical snapshot: ${snap.reportingPeriod}`, 'info');
@@ -1786,24 +1696,22 @@ export const ReportsView: React.FC = () => {
             </select>
           </div>
 
-          {/* 3. Start Date */}
+          {/* 3. Start Date (MM-DD-YYYY) */}
           <div>
-            <label className="block font-bold text-slate-700 mb-1">Start Date:</label>
-            <input
-              type="date"
+            <label className="block font-bold text-slate-700 mb-1">Start Date (MM-DD-YYYY):</label>
+            <DateInputMMDDYYYY
               value={configuredStartDate}
-              onChange={(e) => setConfiguredStartDate(e.target.value)}
+              onChange={setConfiguredStartDate}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
             />
           </div>
 
-          {/* 4. End Date */}
+          {/* 4. End Date (MM-DD-YYYY) */}
           <div>
-            <label className="block font-bold text-slate-700 mb-1">End Date:</label>
-            <input
-              type="date"
+            <label className="block font-bold text-slate-700 mb-1">End Date (MM-DD-YYYY):</label>
+            <DateInputMMDDYYYY
               value={configuredEndDate}
-              onChange={(e) => setConfiguredEndDate(e.target.value)}
+              onChange={setConfiguredEndDate}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
             />
           </div>
@@ -2006,7 +1914,7 @@ export const ReportsView: React.FC = () => {
             {/* Preserved Reference Metadata Box */}
             <div className="text-left md:text-right text-xs text-slate-700 bg-slate-50 md:bg-transparent p-3 md:p-0 rounded-xl border md:border-none border-slate-200 space-y-1">
               <div>
-                <strong>Report Date:</strong> {activeSnapshot ? activeSnapshot.reportDate : todayStr}
+                <strong>Report Date:</strong> {activeSnapshot ? formatDateMMDDYYYY(activeSnapshot.reportDate, todayStr) : todayStr}
               </div>
               <div>
                 <strong>Reporting Cycle:</strong> {appliedPeriod}
@@ -2019,173 +1927,61 @@ export const ReportsView: React.FC = () => {
                   <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
                     <History className="w-3 h-3" />
                     <span>
-                      Historical Snapshot v{activeSnapshot.version} {activeSnapshot.isCorrection ? '(Audited Revision)' : ''} &bull; Saved {new Date(activeSnapshot.createdAt).toLocaleDateString()}
+                      Historical Snapshot v{activeSnapshot.version} {activeSnapshot.isCorrection ? '(Audited Revision)' : ''} &bull; Saved {formatDateMMDDYYYY(activeSnapshot.createdAt)}
                     </span>
                   </span>
                 ) : (
                   <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    <span>Live Operational Roster Data</span>
+                    <span>{importedDocxReport ? `Imported DOCX (${importedDocxReport.fileName})` : 'Live Operational Roster Data'}</span>
                   </span>
                 )}
               </div>
             </div>
           </div>
 
-          {/* ======================================================================= */}
-          {/* SECTION 1: THE SIX PRESERVED KPI METRICS CARDS                          */}
-          {/* ======================================================================= */}
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-xs font-black uppercase text-slate-500 tracking-wider">
-                1. Executive Operational KPI Metrics ({appliedPeriod})
-              </h2>
-              <span className="text-[11px] text-slate-400 font-medium font-mono">
-                {computedKpis.totalRecords} Total Enrollment Files Evaluated
-              </span>
+          {/* Dynamic Report Calculations Summary Strip (updates on DOCX upload / system import / filters) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-center">
+            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <div className="text-[10px] uppercase font-bold text-slate-500">Total Files</div>
+              <div className="text-lg font-black text-slate-900 mt-0.5">{computedKpis.totalRecords}</div>
             </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-              {/* KPI 1: Active Intakes */}
-              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-center">
-                <div className="text-[11px] uppercase font-bold text-slate-500 mb-1">1. Active Intakes</div>
-                <div className="text-2xl font-black text-slate-900">{computedKpis.activeIntakes}</div>
-                <div className="text-[10px] text-slate-400 mt-1">Intake / Docs Pending</div>
-              </div>
-
-              {/* KPI 2: App Prep */}
-              <div className="bg-indigo-50/70 p-4 rounded-xl border border-indigo-200 text-center">
-                <div className="text-[11px] uppercase font-bold text-indigo-700 mb-1">2. App Prep</div>
-                <div className="text-2xl font-black text-[#2B4C9D]">{computedKpis.appPrep}</div>
-                <div className="text-[10px] text-indigo-600 mt-1">Application Preparation</div>
-              </div>
-
-              {/* KPI 3: Submitted to Payers */}
-              <div className="bg-blue-50 p-4 rounded-xl border border-blue-200 text-center">
-                <div className="text-[11px] uppercase font-bold text-blue-700 mb-1">3. Submitted to Payers</div>
-                <div className="text-2xl font-black text-blue-900">{computedKpis.submittedToPayers}</div>
-                <div className="text-[10px] text-blue-600 mt-1">Payer Review / Active</div>
-              </div>
-
-              {/* KPI 4: Follow-ups Due */}
-              <div className="bg-amber-50 p-4 rounded-xl border border-amber-200 text-center">
-                <div className="text-[11px] uppercase font-bold text-amber-700 mb-1">4. Follow-ups Due</div>
-                <div className="text-2xl font-black text-amber-900">{computedKpis.followUpsDue}</div>
-                <div className="text-[10px] text-amber-600 mt-1">Cadence Reminders</div>
-              </div>
-
-              {/* KPI 5: Approved / Active */}
-              <div className="bg-emerald-50 p-4 rounded-xl border border-emerald-200 text-center">
-                <div className="text-[11px] uppercase font-bold text-emerald-700 mb-1">5. Approved / Active</div>
-                <div className="text-2xl font-black text-emerald-900">{computedKpis.approvedActive}</div>
-                <div className="text-[10px] text-emerald-600 mt-1">Ready for Billing</div>
-              </div>
-
-              {/* KPI 6: Overdue / Delayed */}
-              <div className="bg-rose-50 p-4 rounded-xl border border-rose-200 text-center">
-                <div className="text-[11px] uppercase font-bold text-rose-700 mb-1">6. Overdue / Delayed</div>
-                <div className="text-2xl font-black text-rose-900">{computedKpis.overdueDelayed}</div>
-                <div className="text-[10px] text-rose-600 mt-1">Exceeding Payer SLA</div>
+            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <div className="text-[10px] uppercase font-bold text-slate-500">Active Intakes</div>
+              <div className="text-lg font-black text-slate-900 mt-0.5">{computedKpis.activeIntakes}</div>
+            </div>
+            <div className="bg-indigo-50/70 p-3 rounded-xl border border-indigo-200">
+              <div className="text-[10px] uppercase font-bold text-indigo-700">App Prep</div>
+              <div className="text-lg font-black text-[#2B4C9D] mt-0.5">{computedKpis.appPrep}</div>
+            </div>
+            <div className="bg-blue-50 p-3 rounded-xl border border-blue-200">
+              <div className="text-[10px] uppercase font-bold text-blue-700">Submitted</div>
+              <div className="text-lg font-black text-blue-900 mt-0.5">{computedKpis.submittedToPayers}</div>
+            </div>
+            <div className="bg-amber-50 p-3 rounded-xl border border-amber-200">
+              <div className="text-[10px] uppercase font-bold text-amber-700">Follow-ups Due</div>
+              <div className="text-lg font-black text-amber-900 mt-0.5">{computedKpis.followUpsDue}</div>
+            </div>
+            <div className="bg-emerald-50 p-3 rounded-xl border border-emerald-200">
+              <div className="text-[10px] uppercase font-bold text-emerald-700">Approved / Active</div>
+              <div className="text-lg font-black text-emerald-900 mt-0.5">{computedKpis.approvedActive}</div>
+            </div>
+            <div className="bg-rose-50 p-3 rounded-xl border border-rose-200">
+              <div className="text-[10px] uppercase font-bold text-rose-700">Overdue / Avg Days</div>
+              <div className="text-lg font-black text-rose-900 mt-0.5">
+                {computedKpis.overdueDelayed} <span className="text-xs font-semibold text-slate-500">/ {computedKpis.averageCycleDays}d</span>
               </div>
             </div>
           </div>
 
           {/* ======================================================================= */}
-          {/* SECTION 2: LEGAL ENTITY BREAKDOWN CARDS (PTS LLC & PSTG INC)            */}
-          {/* ======================================================================= */}
-          <div>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-              <h2 className="text-xs font-black uppercase text-slate-500 tracking-wider">
-                2. Operating Legal Entity Breakdown (PTS LLC &amp; PSTG INC)
-              </h2>
-              <span className="text-[11px] text-slate-400 font-medium">
-                Compliant legal separation &amp; enrollment rosters
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Entity 1: Proficio Speech Therapy Group, INC. */}
-              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <div className="flex items-center space-x-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center text-[#2B4C9D]">
-                      <Building2 className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 leading-tight">
-                        {pstgEntity.legalName}
-                      </h3>
-                      <p className="text-[11px] text-slate-400 font-medium">{pstgEntity.dba || 'Speech Group'}</p>
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-mono bg-blue-50 text-blue-700 px-2 py-0.5 rounded-md font-bold shrink-0">
-                    NPI: {pstgEntity.npiType2 || '1083140560'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                  <div className="p-2 bg-slate-50 rounded-xl border border-slate-100">
-                    <div className="text-slate-400 text-[10px] uppercase font-bold">Tax ID (EIN)</div>
-                    <div className="font-mono font-bold text-slate-800 mt-0.5">{pstgEntity.ein || '821221807'}</div>
-                  </div>
-                  <div className="p-2 bg-slate-50 rounded-xl border border-slate-100">
-                    <div className="text-slate-400 text-[10px] uppercase font-bold">Scope</div>
-                    <div className="font-bold text-[#2B4C9D] mt-0.5">Speech / SLP</div>
-                  </div>
-                  <div className="p-2 bg-slate-50 rounded-xl border border-slate-100">
-                    <div className="text-slate-400 text-[10px] uppercase font-bold">Files</div>
-                    <div className="font-bold text-slate-800 mt-0.5">
-                      {displayedTableRows.filter((r) => r.legalEntity.toLowerCase().includes('speech') || r.discipline === 'Speech').length} Active
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Entity 2: Proficio Therapy Services, LLC */}
-              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <div className="flex items-center space-x-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-700">
-                      <Building2 className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 leading-tight">
-                        {ptsEntity.legalName}
-                      </h3>
-                      <p className="text-[11px] text-slate-400 font-medium">{ptsEntity.dba || 'Therapy Services'}</p>
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-mono bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-md font-bold shrink-0">
-                    NPI: {ptsEntity.npiType2 || '1811565573'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                  <div className="p-2 bg-slate-50 rounded-xl border border-slate-100">
-                    <div className="text-slate-400 text-[10px] uppercase font-bold">Tax ID (EIN)</div>
-                    <div className="font-mono font-bold text-slate-800 mt-0.5">{ptsEntity.ein || '842419510'}</div>
-                  </div>
-                  <div className="p-2 bg-slate-50 rounded-xl border border-slate-100">
-                    <div className="text-slate-400 text-[10px] uppercase font-bold">Scope</div>
-                    <div className="font-bold text-emerald-700 mt-0.5">OT / ABA / Multi</div>
-                  </div>
-                  <div className="p-2 bg-slate-50 rounded-xl border border-slate-100">
-                    <div className="text-slate-400 text-[10px] uppercase font-bold">Files</div>
-                    <div className="font-bold text-slate-800 mt-0.5">
-                      {displayedTableRows.filter((r) => !r.legalEntity.toLowerCase().includes('speech') && r.discipline !== 'Speech').length} Active
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* ======================================================================= */}
-          {/* SECTION 3: PRESERVED ENROLLMENT TABLE (ALL 11 COLUMNS)                  */}
+          {/* ENROLLMENT TABLE (ALL 11 COLUMNS)                                       */}
           {/* ======================================================================= */}
           <div>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
               <div>
                 <h2 className="text-xs font-black uppercase text-slate-500 tracking-wider">
-                  3. Credentialing Enrollment Pipeline &amp; Audit Roster
+                  Credentialing Enrollment Pipeline &amp; Audit Roster
                 </h2>
                 <p className="text-[11px] text-slate-400">
                   Showing {displayedTableRows.length} enrollment record(s) matching selected criteria
@@ -2305,163 +2101,6 @@ export const ReportsView: React.FC = () => {
       </div>
     </div>
   )}
-
-      {/* ========================================================================= */}
-      {/* ========================================================================= */}
-      {/* 5. UPLOAD & BATCH IMPORT TAB (PRESERVED)                                   */}
-      {/* ========================================================================= */}
-      {activeTab === 'upload' && (
-        <div className="space-y-6">
-          <div className="bg-white p-6 sm:p-8 rounded-2xl border border-slate-200 shadow-sm space-y-6">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">
-                Official Roster Templates &amp; Batch Roster Ingestion
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Download pre-configured Excel and CSV spreadsheets or upload populated rosters to synchronize your credentialing database.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-                <div className="flex items-center space-x-2 text-slate-900 font-bold text-sm">
-                  <FileText className="w-4 h-4 text-[#2B4C9D]" />
-                  <span>Weekly Executive Template</span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  Formatted weekly roster template with company branding, NPI validation, and stage column formulas.
-                </p>
-                <div className="flex items-center space-x-2 pt-1">
-                  <button
-                    onClick={downloadWeeklyTemplateXls}
-                    className="flex-1 py-2 px-3 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center justify-center space-x-1 cursor-pointer shadow-xs"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download Excel (.xls)</span>
-                  </button>
-                  <button
-                    onClick={downloadWeeklyTemplateCsv}
-                    className="py-2 px-3 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center justify-center space-x-1 cursor-pointer shadow-xs"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>CSV</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-                <div className="flex items-center space-x-2 text-slate-900 font-bold text-sm">
-                  <Award className="w-4 h-4 text-emerald-600" />
-                  <span>Monthly Review Template</span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  Comprehensive monthly review template supporting entity separation and turnaround analysis.
-                </p>
-                <div className="flex items-center space-x-2 pt-1">
-                  <button
-                    onClick={downloadMonthlyTemplateXls}
-                    className="flex-1 py-2 px-3 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center justify-center space-x-1 cursor-pointer shadow-xs"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download Excel (.xls)</span>
-                  </button>
-                  <button
-                    onClick={downloadMonthlyTemplateCsv}
-                    className="py-2 px-3 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center justify-center space-x-1 cursor-pointer shadow-xs"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>CSV</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Drag & Drop File Ingestion Zone */}
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={handleDrop}
-              className="border-2 border-dashed border-slate-300 hover:border-[#2B4C9D] bg-slate-50/60 rounded-2xl p-8 text-center space-y-3 transition-colors cursor-pointer"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".csv,.txt"
-                className="hidden"
-                onChange={handleFileUpload}
-              />
-              <div className="w-12 h-12 rounded-2xl bg-blue-50 text-[#2B4C9D] flex items-center justify-center mx-auto">
-                <Upload className="w-6 h-6" />
-              </div>
-              <div>
-                <p className="text-sm font-bold text-slate-900">
-                  {uploadedFile ? uploadedFile.name : 'Click to upload or drag & drop CSV roster file'}
-                </p>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Supports comma-delimited rosters with provider names, NPIs, stages, and dates
-                </p>
-              </div>
-            </div>
-
-            {uploadError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-semibold flex items-center space-x-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{uploadError}</span>
-              </div>
-            )}
-
-            {importSuccessMessage && (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-semibold flex items-center space-x-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{importSuccessMessage}</span>
-              </div>
-            )}
-
-            {parsedRows.length > 0 && (
-              <div className="space-y-4 pt-2">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                    Parsed Roster Records ({parsedRows.length} rows detected)
-                  </h3>
-                  <button
-                    onClick={handleCommitImport}
-                    disabled={isProcessingUpload}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs disabled:opacity-50"
-                  >
-                    <Check className="w-4 h-4" />
-                    <span>{isProcessingUpload ? 'Importing to Database...' : 'Commit to Database'}</span>
-                  </button>
-                </div>
-
-                <div className="max-h-64 overflow-y-auto border border-slate-200 rounded-xl">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-slate-700 font-bold sticky top-0">
-                      <tr>
-                        <th className="py-2 px-3">Provider Name</th>
-                        <th className="py-2 px-3">Discipline</th>
-                        <th className="py-2 px-3">Payer</th>
-                        <th className="py-2 px-3">Entity</th>
-                        <th className="py-2 px-3">Stage</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {parsedRows.slice(0, 50).map((row, idx) => (
-                        <tr key={idx} className="hover:bg-slate-50">
-                          <td className="py-1.5 px-3 font-semibold text-slate-900">{row.providerName}</td>
-                          <td className="py-1.5 px-3 text-slate-600">{row.discipline}</td>
-                          <td className="py-1.5 px-3 text-slate-700">{row.payerName}</td>
-                          <td className="py-1.5 px-3 text-slate-600">{row.entityName}</td>
-                          <td className="py-1.5 px-3 font-bold text-blue-700">{row.stage}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* ========================================================================= */}
       {/* MANDATORY USER CONFIRMATION MODAL FOR DESTRUCTIVE / MUTATING GOOGLE SHEETS OPS */}
@@ -3200,7 +2839,7 @@ export const ReportsView: React.FC = () => {
 
             <div className="p-3 bg-amber-50/60 rounded-xl border border-amber-200 space-y-1 text-xs text-amber-900">
               <div><strong>Target Snapshot:</strong> {activeSnapshot.reportingPeriod} (Current v{activeSnapshot.version})</div>
-              <div><strong>Original Creation:</strong> {new Date(activeSnapshot.createdAt).toLocaleString()} by {activeSnapshot.createdBy}</div>
+              <div><strong>Original Creation:</strong> {formatDateTimeMMDDYYYY(activeSnapshot.createdAt)} by {activeSnapshot.createdBy}</div>
               <p className="text-[11px] text-amber-800 pt-1">
                 The original snapshot version will be preserved in the audit log. The revision will be saved as Version {activeSnapshot.version + 1}.
               </p>
@@ -3406,11 +3045,9 @@ export const ReportsView: React.FC = () => {
                           </select>
                         </td>
                         <td className="py-1.5 px-2">
-                          <input
-                            type="date"
+                          <DateInputMMDDYYYY
                             value={r.effectiveDate || ''}
-                            onChange={(e) => {
-                              const val = e.target.value;
+                            onChange={(val) => {
                               setEditableDocxRecords((prev) => {
                                 const next = [...prev];
                                 next[idx] = { ...next[idx], effectiveDate: val };
@@ -3421,11 +3058,9 @@ export const ReportsView: React.FC = () => {
                           />
                         </td>
                         <td className="py-1.5 px-2">
-                          <input
-                            type="date"
+                          <DateInputMMDDYYYY
                             value={r.recredentialingDate || ''}
-                            onChange={(e) => {
-                              const val = e.target.value;
+                            onChange={(val) => {
                               setEditableDocxRecords((prev) => {
                                 const next = [...prev];
                                 next[idx] = { ...next[idx], recredentialingDate: val };

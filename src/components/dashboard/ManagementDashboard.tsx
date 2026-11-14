@@ -35,7 +35,8 @@ import {
   Check,
 } from 'lucide-react';
 import { Discipline, CredentialingStage, Provider } from '../../types';
-import { isAdminAccount, isDeveloper, canUserEdit, canViewEntity, canViewProvider } from '../../utils/rbac';
+import { isAdminAccount, isDeveloper, canUserEdit, canViewEntity, canViewProvider, isCredentialingStaffAccount } from '../../utils/rbac';
+import { formatDateMMDDYYYY, parseDateLocal, toComparableDateKey } from '../../utils/dateFormat';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   ResponsiveContainer,
@@ -417,7 +418,8 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
         p.payerEnrollments.forEach((enr: any, idx: number) => {
           const targetExp = enr.expirationDate || enr.recredentialingDueDate || enr.recredentialingDate;
           if (targetExp) {
-            const diff = Math.ceil((new Date(targetExp).getTime() - now) / 86400000);
+            const parsedExp = parseDateLocal(targetExp);
+            const diff = Math.ceil(((parsedExp ? parsedExp.getTime() : new Date(targetExp).getTime()) - now) / 86400000);
             list.push({
               id: `enr-${p.id}-${enr.payerId || enr.id || idx}`,
               providerId: p.id,
@@ -430,7 +432,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
               itemType: `${enr.payerName || 'Insurance Panel'} — Panel Enrollment (${enr.status || enr.approvalStatus || 'In-Network'})`,
               category: 'Payer Enrollment',
               payerName: enr.payerName,
-              expirationDate: targetExp,
+              expirationDate: formatDateMMDDYYYY(targetExp, targetExp),
               daysRemaining: diff,
             });
           }
@@ -439,7 +441,8 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
 
       // 2. State Licenses
       if (p.licenseExpiration) {
-        const diff = Math.ceil((new Date(p.licenseExpiration).getTime() - now) / 86400000);
+        const parsedExp = parseDateLocal(p.licenseExpiration);
+        const diff = Math.ceil(((parsedExp ? parsedExp.getTime() : new Date(p.licenseExpiration).getTime()) - now) / 86400000);
         list.push({
           id: `lic-${p.id}`,
           providerId: p.id,
@@ -451,14 +454,15 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
           discipline: primaryDisc,
           itemType: `${p.licenseState || 'State'} License #${p.licenseNumber || 'Active'}`,
           category: 'License',
-          expirationDate: p.licenseExpiration,
+          expirationDate: formatDateMMDDYYYY(p.licenseExpiration, p.licenseExpiration),
           daysRemaining: diff,
         });
       }
 
       // 3. BCBA Board Certification
       if (p.bcbaExpiryDate) {
-        const diff = Math.ceil((new Date(p.bcbaExpiryDate).getTime() - now) / 86400000);
+        const parsedExp = parseDateLocal(p.bcbaExpiryDate);
+        const diff = Math.ceil(((parsedExp ? parsedExp.getTime() : new Date(p.bcbaExpiryDate).getTime()) - now) / 86400000);
         list.push({
           id: `bcba-${p.id}`,
           providerId: p.id,
@@ -470,14 +474,15 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
           discipline: 'ABA',
           itemType: `BCBA Board Certification #${p.bcbaCertificationNumber || 'Cert'}`,
           category: 'Board Certification',
-          expirationDate: p.bcbaExpiryDate,
+          expirationDate: formatDateMMDDYYYY(p.bcbaExpiryDate, p.bcbaExpiryDate),
           daysRemaining: diff,
         });
       }
 
       // 4. RBT Board Certification
       if (p.rbtExpiryDate) {
-        const diff = Math.ceil((new Date(p.rbtExpiryDate).getTime() - now) / 86400000);
+        const parsedExp = parseDateLocal(p.rbtExpiryDate);
+        const diff = Math.ceil(((parsedExp ? parsedExp.getTime() : new Date(p.rbtExpiryDate).getTime()) - now) / 86400000);
         list.push({
           id: `rbt-${p.id}`,
           providerId: p.id,
@@ -489,14 +494,15 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
           discipline: 'ABA',
           itemType: `RBT Certification #${p.rbtCertificationNumber || 'RBT'}`,
           category: 'Board Certification',
-          expirationDate: p.rbtExpiryDate,
+          expirationDate: formatDateMMDDYYYY(p.rbtExpiryDate, p.rbtExpiryDate),
           daysRemaining: diff,
         });
       }
 
       // 5. CAQH ProView Re-attestation
       if (p.nextAttestationDate) {
-        const diff = Math.ceil((new Date(p.nextAttestationDate).getTime() - now) / 86400000);
+        const parsedExp = parseDateLocal(p.nextAttestationDate);
+        const diff = Math.ceil(((parsedExp ? parsedExp.getTime() : new Date(p.nextAttestationDate).getTime()) - now) / 86400000);
         list.push({
           id: `caqh-${p.id}`,
           providerId: p.id,
@@ -508,7 +514,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
           discipline: primaryDisc,
           itemType: `CAQH ProView Re-attestation (CAQH #${p.caqhId || 'CAQH'})`,
           category: 'CAQH',
-          expirationDate: p.nextAttestationDate,
+          expirationDate: formatDateMMDDYYYY(p.nextAttestationDate, p.nextAttestationDate),
           daysRemaining: diff,
         });
       }
@@ -516,7 +522,8 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
       // 6. Mandatory Credential Documents
       (p.documents || []).forEach((doc) => {
         if (doc.expirationDate) {
-          const diff = Math.ceil((new Date(doc.expirationDate).getTime() - now) / 86400000);
+          const parsedExp = parseDateLocal(doc.expirationDate);
+          const diff = Math.ceil(((parsedExp ? parsedExp.getTime() : new Date(doc.expirationDate).getTime()) - now) / 86400000);
           list.push({
             id: `doc-${doc.id}`,
             providerId: p.id,
@@ -528,7 +535,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
             discipline: primaryDisc,
             itemType: doc.type || doc.name || doc.fileName || 'Mandatory Credential Document',
             category: 'Document',
-            expirationDate: doc.expirationDate,
+            expirationDate: formatDateMMDDYYYY(doc.expirationDate, doc.expirationDate),
             daysRemaining: diff,
           });
         }
@@ -548,7 +555,8 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
         // Prevent duplicate entry if already tracked under provider.payerEnrollments
         const alreadyTracked = list.some(item => item.providerId === prov.id && item.payerName?.toLowerCase() === payer?.name?.toLowerCase());
         if (!alreadyTracked) {
-          const diff = Math.ceil((new Date(targetDate).getTime() - now) / 86400000);
+          const parsedExp = parseDateLocal(targetDate);
+          const diff = Math.ceil(((parsedExp ? parsedExp.getTime() : new Date(targetDate).getTime()) - now) / 86400000);
           list.push({
             id: `rec-${r.id}`,
             providerId: r.providerId,
@@ -561,7 +569,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
             itemType: `${payer?.name || 'Insurance'} Panel Re-credentialing Cycle`,
             category: 'Payer Enrollment',
             payerName: payer?.name,
-            expirationDate: targetDate,
+            expirationDate: formatDateMMDDYYYY(targetDate, targetDate),
             daysRemaining: diff,
           });
         }
@@ -723,7 +731,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
   ).slice(0, 6);
 
   const recentRecords = [...activeRecords]
-    .sort((a, b) => new Date(b.updatedAt || b.intakeDate).getTime() - new Date(a.updatedAt || a.intakeDate).getTime())
+    .sort((a, b) => toComparableDateKey(b.updatedAt || b.intakeDate).localeCompare(toComparableDateKey(a.updatedAt || a.intakeDate)))
     .slice(0, 8);
 
   // Pipeline stages count
@@ -949,10 +957,10 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
   // -------------------------------------------------------------
   // 5.11.4 BY SPECIALIST COMPUTATIONS
   // -------------------------------------------------------------
-  // Extract unique specialists from activeRecords + accounts/users
+  // Extract unique credentialing specialists from activeRecords + authorized credentialing accounts
   const specialistNames = Array.from(new Set([
     ...activeRecords.map(r => r.assignedSpecialistName).filter(Boolean),
-    ...users.filter(u => u.role === 'Specialist' || u.role === 'Admin' || u.role === 'Manager').map(u => u.name),
+    ...accounts.filter(isCredentialingStaffAccount).map(a => a.name).filter(Boolean),
   ]));
 
   const specialistStats = specialistNames.map((name, idx) => {
@@ -1007,7 +1015,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
       credentialedProviders,
       pendingProviders,
       payerCoverageCount: coveredPayers,
-      isRecentAddition: !loc.effectiveDate || new Date(loc.effectiveDate).getFullYear() >= 2025,
+      isRecentAddition: !loc.effectiveDate || (parseDateLocal(loc.effectiveDate)?.getFullYear() ?? 2026) >= 2025,
       records: locRecords,
     };
   });

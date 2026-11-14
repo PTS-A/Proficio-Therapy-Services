@@ -1,4 +1,5 @@
 import { CredentialingRecord, LegalEntity, Location, Payer, Provider, ValidationIssue } from '../types';
+import { dateToComparableKey, formatDateMMDDYYYY, parseDateLocal, toComparableDateKey } from './dateFormat';
 
 /**
  * Section 5.10 & FR-016 Entity / DBA Pre-Submission Validation Engine
@@ -20,7 +21,7 @@ export function validateCredentialingRecord(
   location?: Location
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
-  const today = new Date().toISOString().split('T')[0];
+  const todayKey = dateToComparableKey(new Date());
 
   // 1. Entity & DBA Validation
   if (entity) {
@@ -38,12 +39,13 @@ export function validateCredentialingRecord(
       ? entity.generalLiabilityPolicy.expirationDate 
       : entity.generalLiabilityExpiry;
 
-    if (glExpiry && glExpiry < today) {
+    const glExpiryKey = toComparableDateKey(glExpiry);
+    if (glExpiry && glExpiryKey && glExpiryKey < todayKey) {
       issues.push({
         id: 'val-gl-expired',
         field: 'General Liability Insurance',
         severity: 'Error',
-        description: `General Liability insurance expired on ${glExpiry} for entity '${entity.legalName}'.`,
+        description: `General Liability insurance expired on ${formatDateMMDDYYYY(glExpiry)} for entity '${entity.legalName}'.`,
         ruleReference: 'Entity/DBA Validation - Expired GL Insurance',
       });
     }
@@ -52,12 +54,13 @@ export function validateCredentialingRecord(
       ? entity.workersCompPolicy.expirationDate 
       : entity.workersCompExpiry;
 
-    if (wcExpiry && wcExpiry < today) {
+    const wcExpiryKey = toComparableDateKey(wcExpiry);
+    if (wcExpiry && wcExpiryKey && wcExpiryKey < todayKey) {
       issues.push({
         id: 'val-wc-expired',
         field: 'Workers Compensation Insurance',
         severity: 'Error',
-        description: `Workers' Comp policy expired on ${wcExpiry} for entity '${entity.legalName}'.`,
+        description: `Workers' Comp policy expired on ${formatDateMMDDYYYY(wcExpiry)} for entity '${entity.legalName}'.`,
         ruleReference: 'Entity/DBA Validation - Expired WC Insurance',
       });
     }
@@ -83,7 +86,7 @@ export function validateCredentialingRecord(
         description: `Missing active lease/sublease documentation for location '${location.name}'. Payers may issue RFI.`,
         ruleReference: 'Location Documentation - Lease Required',
       });
-    } else if (location.leaseAgreementStatus === 'Expired' || (location.leaseExpiryDate && location.leaseExpiryDate < today)) {
+    } else if (location.leaseAgreementStatus === 'Expired' || (location.leaseExpiryDate && toComparableDateKey(location.leaseExpiryDate) < todayKey)) {
       issues.push({
         id: 'val-lease-expired',
         field: 'Lease Agreement',
@@ -96,26 +99,29 @@ export function validateCredentialingRecord(
 
   // 3. Provider License & Credentials Validation (SLA-007)
   if (provider) {
-    if (provider.licenseExpiration && provider.licenseExpiration < today) {
+    const licExpKey = toComparableDateKey(provider.licenseExpiration);
+    if (provider.licenseExpiration && licExpKey && licExpKey < todayKey) {
       issues.push({
         id: 'val-license-expired',
         field: 'State Professional License',
         severity: 'Error',
-        description: `Provider's license (${provider.licenseNumber}) expired on ${provider.licenseExpiration}. Strictly forbidden to submit expired credentials.`,
+        description: `Provider's license (${provider.licenseNumber}) expired on ${formatDateMMDDYYYY(provider.licenseExpiration)}. Strictly forbidden to submit expired credentials.`,
         ruleReference: 'Credential Compliance - Active License Required',
       });
     } else if (provider.licenseExpiration) {
-      const expDate = new Date(provider.licenseExpiration);
-      const now = new Date();
-      const diffDays = Math.floor((expDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-      if (diffDays <= 45 && diffDays > 0) {
-        issues.push({
-          id: 'val-license-expiring-soon',
-          field: 'State Professional License',
-          severity: 'Warning',
-          description: `License expires in ${diffDays} days (${provider.licenseExpiration}). Payer credentialing may be delayed if not renewed.`,
-          ruleReference: 'Credentials Expiration Alert',
-        });
+      const expDate = parseDateLocal(provider.licenseExpiration);
+      if (expDate) {
+        const now = new Date();
+        const diffDays = Math.floor((expDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+        if (diffDays <= 45 && diffDays > 0) {
+          issues.push({
+            id: 'val-license-expiring-soon',
+            field: 'State Professional License',
+            severity: 'Warning',
+            description: `License expires in ${diffDays} days (${formatDateMMDDYYYY(provider.licenseExpiration)}). Payer credentialing may be delayed if not renewed.`,
+            ruleReference: 'Credentials Expiration Alert',
+          });
+        }
       }
     }
 

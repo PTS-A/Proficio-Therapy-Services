@@ -1,33 +1,39 @@
 // Business Days and SLA Engine according to FR-031, SLA-001, SLA-002, SLA-003
+import {
+  dateToComparableKey,
+  dateToMMDDYYYY,
+  parseDateLocal,
+  toComparableDateKey,
+} from './dateFormat';
 
 export const US_HOLIDAYS_2026 = [
-  '2026-01-01', // New Year's Day
-  '2026-01-19', // MLK Day
-  '2026-02-16', // Washington's Birthday / Presidents Day
-  '2026-05-25', // Memorial Day
-  '2026-06-19', // Juneteenth
-  '2026-07-04', // Independence Day
-  '2026-09-07', // Labor Day
-  '2026-10-12', // Columbus Day
-  '2026-11-11', // Veterans Day
-  '2026-11-26', // Thanksgiving Day
-  '2026-12-25', // Christmas Day
+  '01-01-2026', // New Year's Day
+  '01-19-2026', // MLK Day
+  '02-16-2026', // Washington's Birthday / Presidents Day
+  '05-25-2026', // Memorial Day
+  '06-19-2026', // Juneteenth
+  '07-04-2026', // Independence Day
+  '09-07-2026', // Labor Day
+  '10-12-2026', // Columbus Day
+  '11-11-2026', // Veterans Day
+  '11-26-2026', // Thanksgiving Day
+  '12-25-2026', // Christmas Day
 ];
 
 export function isBusinessDay(date: Date, holidays: string[] = US_HOLIDAYS_2026): boolean {
   const dayOfWeek = date.getDay();
   if (dayOfWeek === 0 || dayOfWeek === 6) return false; // Sunday or Saturday
 
-  const dateStr = date.toISOString().split('T')[0];
-  if (holidays.includes(dateStr)) return false;
+  const dateKey = dateToComparableKey(date);
+  if (holidays.some((h) => toComparableDateKey(h) === dateKey)) return false;
 
   return true;
 }
 
 export function addBusinessDays(startDateStr: string, days: number, holidays: string[] = US_HOLIDAYS_2026): string {
-  const date = new Date(startDateStr);
+  const date = parseDateLocal(startDateStr) || new Date();
   let added = 0;
-  
+
   while (added < days) {
     date.setDate(date.getDate() + 1);
     if (isBusinessDay(date, holidays)) {
@@ -35,14 +41,14 @@ export function addBusinessDays(startDateStr: string, days: number, holidays: st
     }
   }
 
-  return date.toISOString().split('T')[0];
+  return dateToMMDDYYYY(date);
 }
 
 export function calculateBusinessDays(startDateStr: string, endDateStr: string, holidays: string[] = US_HOLIDAYS_2026): number {
-  const start = new Date(startDateStr);
-  const end = new Date(endDateStr);
-  
-  if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
+  const start = parseDateLocal(startDateStr);
+  const end = parseDateLocal(endDateStr);
+
+  if (!start || !end || isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
   if (start > end) return 0;
 
   let businessDays = 0;
@@ -59,9 +65,9 @@ export function calculateBusinessDays(startDateStr: string, endDateStr: string, 
 }
 
 export function calculateDaysBetween(startDateStr: string, endDateStr: string): number {
-  const start = new Date(startDateStr);
-  const end = new Date(endDateStr);
-  if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
+  const start = parseDateLocal(startDateStr);
+  const end = parseDateLocal(endDateStr);
+  if (!start || !end || isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
   const diffTime = end.getTime() - start.getTime();
   return Math.max(0, Math.floor(diffTime / (1000 * 60 * 60 * 24)));
 }
@@ -76,13 +82,17 @@ export function getAgingBucket(days: number): '0-30' | '31-60' | '61-90' | '91-1
 
 export function isFollowUpOverdue(nextFollowUpDate?: string): boolean {
   if (!nextFollowUpDate) return false;
-  const today = new Date().toISOString().split('T')[0];
-  return nextFollowUpDate < today;
+  const targetKey = toComparableDateKey(nextFollowUpDate);
+  if (!targetKey) return false;
+  const todayKey = dateToComparableKey(new Date());
+  return targetKey < todayKey;
 }
 
 export function daysOverdue(nextFollowUpDate?: string): number {
   if (!nextFollowUpDate) return 0;
-  const today = new Date().toISOString().split('T')[0];
-  if (nextFollowUpDate >= today) return 0;
-  return calculateDaysBetween(nextFollowUpDate, today);
+  const targetKey = toComparableDateKey(nextFollowUpDate);
+  if (!targetKey) return 0;
+  const todayKey = dateToComparableKey(new Date());
+  if (targetKey >= todayKey) return 0;
+  return calculateDaysBetween(targetKey, todayKey);
 }

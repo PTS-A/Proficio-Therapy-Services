@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useCredentialing } from '../../context/CredentialingContext';
 import { StaffChangeRequest } from '../../types';
+import { formatDateMMDDYYYY } from '../../utils/dateFormat';
 
 interface StaffApprovalsViewProps {
   onBackToOverview?: () => void;
@@ -219,7 +220,7 @@ export const StaffApprovalsView: React.FC<StaffApprovalsViewProps> = ({ onBackTo
                   <div className="text-right text-xs text-slate-400">
                     <span className="flex items-center space-x-1 sm:justify-end">
                       <Clock className="w-3.5 h-3.5" />
-                      <span>Requested: {new Date(req.requestedAt).toLocaleDateString()}</span>
+                      <span>Requested: {formatDateMMDDYYYY(req.requestedAt, '—')}</span>
                     </span>
                     {req.reviewedBy && (
                       <p className="text-[11px] text-slate-500 mt-0.5">

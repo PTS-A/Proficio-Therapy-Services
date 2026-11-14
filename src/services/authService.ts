@@ -10,6 +10,7 @@
 
 import { supabase, ensureSupabaseClient } from '../lib/supabase';
 import { AppAccount } from '../types';
+import { getTodayMMDDYYYY } from '../utils/dateFormat';
 
 // Safe env helper to avoid esbuild cjs warnings
 function getSafeAuthEnv(key: string): string | undefined {
@@ -238,7 +239,7 @@ async function verifyEmployeeClientFallback(
       existingUser?.avatar_url ||
       'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
     createdAt: existingUser?.created_at || new Date().toISOString(),
-    lastLogin: new Date().toISOString().split('T')[0],
+    lastLogin: getTodayMMDDYYYY(),
     assignedDisciplines: existingUser?.assigned_disciplines || ['ABA', 'Speech', 'OT'],
     assignedEntities: existingUser?.assigned_entities || ['ent-1'],
     assignedLocations: existingUser?.assigned_locations || ['loc-1'],

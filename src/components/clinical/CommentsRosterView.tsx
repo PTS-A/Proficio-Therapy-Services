@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useCredentialing } from '../../context/CredentialingContext';
 import { Provider, ProviderCommentLog } from '../../types';
+import { getNowDateTimeMMDDYYYY } from '../../utils/dateFormat';
 
 interface FlattenedComment extends ProviderCommentLog {
   providerId: string;
@@ -151,7 +152,7 @@ export const CommentsRosterView: React.FC = () => {
     try {
       const newComment: ProviderCommentLog = {
         id: `pcl-${Date.now()}`,
-        timestamp: new Date().toLocaleString(),
+        timestamp: getNowDateTimeMMDDYYYY(),
         authorId: currentAccount?.id || 'admin',
         authorName: currentAccount?.name || 'Credentialing Specialist',
         authorRole: currentAccount?.roleTitle || currentAccount?.systemRole || 'Credentialing Specialist',

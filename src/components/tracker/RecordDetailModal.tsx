@@ -29,6 +29,8 @@ import {
 } from 'lucide-react';
 import { addBusinessDays } from '../../utils/slaCalculator';
 import { AdminApproveModal } from '../modals/AdminApproveModal';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { getTodayMMDDYYYY } from '../../utils/dateFormat';
 
 interface RecordDetailModalProps {
   recordId: string;
@@ -72,13 +74,13 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
   const [transitionError, setTransitionError] = useState<string | null>(null);
 
   // New Follow-up State
-  const [followUpDate, setFollowUpDate] = useState(new Date().toISOString().split('T')[0]);
+  const [followUpDate, setFollowUpDate] = useState(getTodayMMDDYYYY());
   const [followUpMethod, setFollowUpMethod] = useState<'Portal' | 'Phone' | 'Email' | 'Mail' | 'Availity'>('Portal');
   const [contactPerson, setContactPerson] = useState('');
   const [referenceNumber, setReferenceNumber] = useState('');
   const [payerResponse, setPayerResponse] = useState('');
   const [nextAction, setNextAction] = useState('');
-  const [nextFollowUpDate, setNextFollowUpDate] = useState(addBusinessDays(new Date().toISOString().split('T')[0], 7));
+  const [nextFollowUpDate, setNextFollowUpDate] = useState(addBusinessDays(getTodayMMDDYYYY(), 7));
   const [isEscalated, setIsEscalated] = useState(false);
 
   // New Document Upload State
@@ -158,7 +160,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
       expirationDate: docExpiry || undefined,
       verificationStatus: 'Verified',
       verifiedBy: currentUser.name,
-      verifiedDate: new Date().toISOString().split('T')[0],
+      verifiedDate: getTodayMMDDYYYY(),
       providerId: provider?.id,
       payerId: payer?.id,
       entityId: entity?.id,
@@ -700,10 +702,9 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label className="font-semibold text-slate-700">Follow-up Date</label>
-                      <input
-                        type="date"
+                      <DateInputMMDDYYYY
                         value={followUpDate}
-                        onChange={(e) => setFollowUpDate(e.target.value)}
+                        onChange={(val) => setFollowUpDate(val)}
                         className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                       />
                     </div>
@@ -751,10 +752,9 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                     <div>
                       <label className="font-semibold text-slate-700">Next Follow-up Date (SLA Target)</label>
                       <div className="flex items-center space-x-2 mt-1">
-                        <input
-                          type="date"
+                        <DateInputMMDDYYYY
                           value={nextFollowUpDate}
-                          onChange={(e) => setNextFollowUpDate(e.target.value)}
+                          onChange={(val) => setNextFollowUpDate(val)}
                           className="flex-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                           required
                         />
@@ -912,10 +912,9 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
 
                   <div>
                     <label className="font-bold text-slate-700">Link Effective Date</label>
-                    <input
-                      type="date"
+                    <DateInputMMDDYYYY
                       value={linkEffectiveDate}
-                      onChange={(e) => setLinkEffectiveDate(e.target.value)}
+                      onChange={(val) => setLinkEffectiveDate(val)}
                       className="w-full mt-1.5 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                     />
                   </div>
@@ -1021,10 +1020,9 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                   <div>
                     <label className="font-semibold text-slate-700">Expiration Date (if applicable)</label>
                     <div className="flex items-center space-x-2 mt-1">
-                      <input
-                        type="date"
+                      <DateInputMMDDYYYY
                         value={docExpiry}
-                        onChange={(e) => setDocExpiry(e.target.value)}
+                        onChange={(val) => setDocExpiry(val)}
                         className="flex-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                       />
                       <button

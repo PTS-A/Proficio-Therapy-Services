@@ -19,6 +19,8 @@ import {
   UploadCloud,
   Loader2
 } from 'lucide-react';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { formatDateMMDDYYYY, getTodayMMDDYYYY, parseDateLocal } from '../../utils/dateFormat';
 
 interface ClinicalStaffDocumentsProps {
   provider: Provider;
@@ -147,7 +149,7 @@ export const ClinicalStaffDocuments: React.FC<ClinicalStaffDocumentsProps> = ({ 
       expirationDate: docExpDate || undefined,
       verificationStatus: docStatus,
       verifiedBy: authorName,
-      verifiedDate: new Date().toISOString().split('T')[0],
+      verifiedDate: getTodayMMDDYYYY(),
       notes: docNotes.trim() || undefined,
       fileName: docName.toLowerCase().replace(/\s+/g, '_') + '.pdf',
     });
@@ -181,14 +183,19 @@ export const ClinicalStaffDocuments: React.FC<ClinicalStaffDocumentsProps> = ({ 
       return <span className="text-[11px] text-slate-400">No Expiration</span>;
     }
     const today = new Date();
-    const exp = new Date(expDate);
+    today.setHours(0, 0, 0, 0);
+    const exp = parseDateLocal(expDate);
+    const formatted = formatDateMMDDYYYY(expDate);
+    if (!exp) {
+      return <span className="text-[11px] text-slate-600 font-mono">{formatted}</span>;
+    }
     const diffDays = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
     if (diffDays < 0) {
       return (
         <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
           <AlertTriangle className="w-3 h-3" />
-          <span>Expired ({expDate})</span>
+          <span>Expired ({formatted})</span>
         </span>
       );
     }
@@ -196,14 +203,14 @@ export const ClinicalStaffDocuments: React.FC<ClinicalStaffDocumentsProps> = ({ 
       return (
         <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
           <Clock className="w-3 h-3" />
-          <span>Expires in {diffDays}d ({expDate})</span>
+          <span>Expires in {diffDays}d ({formatted})</span>
         </span>
       );
     }
     return (
       <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
         <Check className="w-3 h-3" />
-        <span>Valid ({expDate})</span>
+        <span>Valid ({formatted})</span>
       </span>
     );
   };
@@ -345,12 +352,11 @@ export const ClinicalStaffDocuments: React.FC<ClinicalStaffDocumentsProps> = ({ 
               {/* Expiration Date */}
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Expiration Date (Optional)
+                  Expiration Date (MM-DD-YYYY, Optional)
                 </label>
-                <input
-                  type="date"
+                <DateInputMMDDYYYY
                   value={docExpDate}
-                  onChange={(e) => setDocExpDate(e.target.value)}
+                  onChange={setDocExpDate}
                   className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:ring-1 focus:ring-sky-500 focus:bg-white"
                 />
               </div>

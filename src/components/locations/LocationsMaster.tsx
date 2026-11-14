@@ -30,6 +30,8 @@ import {
   CheckSquare,
   Square
 } from 'lucide-react';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { formatDateMMDDYYYY, getTodayMMDDYYYY } from '../../utils/dateFormat';
 
 interface LocationsMasterProps {
   onSelectRecord?: (record: any) => void;
@@ -90,7 +92,7 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
     payerApplicability: ['All'] as string[],
     leaseAgreementStatus: 'Active' as Location['leaseAgreementStatus'],
     leaseExpiryDate: '',
-    effectiveDate: new Date().toISOString().split('T')[0],
+    effectiveDate: getTodayMMDDYYYY(),
     paveStatus: 'Approved' as Location['paveStatus'],
     insuranceCoverageValid: true,
     locationApprovalStatus: 'Approved' as Location['locationApprovalStatus'],
@@ -195,8 +197,8 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
       serviceTypes: isInHomePreset ? ['In-Home', 'Telehealth'] : ['In-Clinic', 'In-Home'],
       payerApplicability: ['All'],
       leaseAgreementStatus: isInHomePreset ? 'Not Applicable' : 'Active',
-      leaseExpiryDate: isInHomePreset ? '' : '2028-12-31',
-      effectiveDate: new Date().toISOString().split('T')[0],
+      leaseExpiryDate: isInHomePreset ? '' : '12-31-2028',
+      effectiveDate: getTodayMMDDYYYY(),
       paveStatus: 'Approved',
       insuranceCoverageValid: true,
       locationApprovalStatus: 'Approved',
@@ -227,8 +229,8 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
       serviceTypes: loc.serviceTypes || ['In-Clinic'],
       payerApplicability: loc.payerApplicability || ['All'],
       leaseAgreementStatus: loc.leaseAgreementStatus || (loc.locationType === 'In-Home / Mobile' ? 'Not Applicable' : 'Active'),
-      leaseExpiryDate: loc.leaseExpiryDate || loc.leaseExpirationDate || '',
-      effectiveDate: loc.effectiveDate || new Date().toISOString().split('T')[0],
+      leaseExpiryDate: (loc.leaseExpiryDate || loc.leaseExpirationDate) ? formatDateMMDDYYYY(loc.leaseExpiryDate || loc.leaseExpirationDate, '') : '',
+      effectiveDate: loc.effectiveDate ? formatDateMMDDYYYY(loc.effectiveDate, getTodayMMDDYYYY()) : getTodayMMDDYYYY(),
       paveStatus: loc.paveStatus || loc.paveLocationStatus || 'Approved',
       insuranceCoverageValid: loc.insuranceCoverageValid !== undefined ? loc.insuranceCoverageValid : true,
       locationApprovalStatus: loc.locationApprovalStatus || 'Approved',
@@ -1244,22 +1246,20 @@ export const LocationsMaster: React.FC<LocationsMasterProps> = ({
 
                 {formData.leaseAgreementStatus !== 'Not Applicable' && (
                   <div className="space-y-1">
-                    <label className="font-bold text-slate-800">Lease Expiration Date</label>
-                    <input
-                      type="date"
+                    <label className="font-bold text-slate-800">Lease Expiration Date (MM-DD-YYYY)</label>
+                    <DateInputMMDDYYYY
                       value={formData.leaseExpiryDate}
-                      onChange={(e) => setFormData({ ...formData, leaseExpiryDate: e.target.value })}
+                      onChange={(val) => setFormData({ ...formData, leaseExpiryDate: val })}
                       className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-[#2B4C9D] focus:bg-white text-xs font-mono"
                     />
                   </div>
                 )}
 
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-800">Location Effective Date</label>
-                  <input
-                    type="date"
+                  <label className="font-bold text-slate-800">Location Effective Date (MM-DD-YYYY)</label>
+                  <DateInputMMDDYYYY
                     value={formData.effectiveDate}
-                    onChange={(e) => setFormData({ ...formData, effectiveDate: e.target.value })}
+                    onChange={(val) => setFormData({ ...formData, effectiveDate: val })}
                     className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-[#2B4C9D] focus:bg-white text-xs font-mono"
                   />
                 </div>

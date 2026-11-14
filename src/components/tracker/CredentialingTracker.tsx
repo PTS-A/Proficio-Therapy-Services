@@ -27,6 +27,8 @@ import {
 } from 'lucide-react';
 import { AdminApproveModal } from '../modals/AdminApproveModal';
 import { MultiSelectDropdown, MultiSelectOption } from '../common/MultiSelectDropdown';
+import { isCredentialingStaffAccount } from '../../utils/rbac';
+import { formatDateMMDDYYYY, getTodayMMDDYYYY } from '../../utils/dateFormat';
 
 interface CredentialingTrackerProps {
   onSelectRecord: (recordId: string) => void;
@@ -256,28 +258,38 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
 
   const staffOptions: MultiSelectOption[] = useMemo(() => {
     const map = new Map<string, string>();
+    const nonCredIds = new Set<string>();
+    const nonCredNames = new Set<string>();
+
     (accounts || []).forEach((acc) => {
-      if (acc.id && acc.name) {
+      if (!acc.id || !acc.name) return;
+      if (isCredentialingStaffAccount(acc)) {
         map.set(acc.id, acc.name);
+      } else {
+        nonCredIds.add(acc.id);
+        nonCredNames.add(acc.name.trim().toLowerCase());
       }
     });
-    (users || []).forEach((u) => {
-      if (u.id && u.name && !Array.from(map.values()).some((n) => n.toLowerCase() === u.name.toLowerCase())) {
-        map.set(u.id, u.name);
-      }
-    });
+
     records.forEach((r) => {
-      if (r.assignedSpecialistId && r.assignedSpecialistName && !map.has(r.assignedSpecialistId)) {
+      if (
+        r.assignedSpecialistId &&
+        r.assignedSpecialistName &&
+        !map.has(r.assignedSpecialistId) &&
+        !nonCredIds.has(r.assignedSpecialistId) &&
+        !nonCredNames.has(r.assignedSpecialistName.trim().toLowerCase())
+      ) {
         map.set(r.assignedSpecialistId, r.assignedSpecialistName);
       }
     });
+
     return Array.from(map.entries())
       .map(([id, name]) => ({
         value: id,
         label: name,
       }))
       .sort((a, b) => a.label.localeCompare(b.label));
-  }, [accounts, users, records]);
+  }, [accounts, records]);
 
   const submissionModeOptions: MultiSelectOption[] = [
     { value: 'Online Portal', label: 'Online Portal' },
@@ -336,11 +348,11 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
         `"${location?.name || ''}"`,
         `"${r.applicationType}"`,
         `"${r.stage}"`,
-        `"${r.intakeDate}"`,
-        `"${r.submissionDate || ''}"`,
-        `"${r.nextFollowUpDate || ''}"`,
-        `"${r.approvalDate || ''}"`,
-        `"${r.effectiveDate || ''}"`,
+        `"${formatDateMMDDYYYY(r.intakeDate, '')}"`,
+        `"${formatDateMMDDYYYY(r.submissionDate, '')}"`,
+        `"${formatDateMMDDYYYY(r.nextFollowUpDate, '')}"`,
+        `"${formatDateMMDDYYYY(r.approvalDate, '')}"`,
+        `"${formatDateMMDDYYYY(r.effectiveDate, '')}"`,
         `"${r.linkingStatus}"`,
         `"${r.assignedSpecialistName}"`,
       ].join(',');
@@ -350,7 +362,7 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Credentialing_Tracker_Export_${new Date().toISOString().split('T')[0]}.csv`);
+    link.setAttribute('download', `Credentialing_Tracker_Export_${getTodayMMDDYYYY()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -772,7 +784,7 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
                           {rec.nextFollowUpDate ? (
                             <div className="flex items-center space-x-1">
                               <span className={`font-semibold ${rec.isOverdue ? 'text-rose-600 font-bold' : 'text-slate-700'}`}>
-                                {rec.nextFollowUpDate}
+                                {formatDateMMDDYYYY(rec.nextFollowUpDate, '—')}
                               </span>
                               {rec.isOverdue && (
                                 <span className="h-2 w-2 rounded-full bg-rose-500 animate-ping"></span>

@@ -12,6 +12,7 @@
  */
 
 import { CredentialingRecord, Provider, Payer, LegalEntity } from '../types';
+import { formatDateMMDDYYYY, getNowDateTimeMMDDYYYY, parseDateLocal } from '../utils/dateFormat';
 
 export interface MultiTabSyncPayload {
   reportType: 'weekly' | 'monthly';
@@ -68,8 +69,8 @@ export function getFollowUpMonthLabel(dateStr?: string | null): string {
     return 'None';
   }
   try {
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return 'None';
+    const d = parseDateLocal(dateStr);
+    if (!d || isNaN(d.getTime())) return 'None';
     return d.toLocaleString('en-US', { month: 'short', year: 'numeric' });
   } catch {
     return 'None';
@@ -103,13 +104,13 @@ function recordTo19Row(
     entName,
     payName,
     r.stage || 'Intake',
-    r.submissionDate || '—',
-    r.approvalDate || '—',
-    r.effectiveDate || '—',
-    r.expirationDate || '—',
+    r.submissionDate ? formatDateMMDDYYYY(r.submissionDate, '—') : '—',
+    r.approvalDate ? formatDateMMDDYYYY(r.approvalDate, '—') : '—',
+    r.effectiveDate ? formatDateMMDDYYYY(r.effectiveDate, '—') : '—',
+    r.expirationDate ? formatDateMMDDYYYY(r.expirationDate, '—') : '—',
     r.daysInCurrentStage || 0,
-    r.nextFollowUpDate || '—',
-    r.intakeDate || '—',
+    r.nextFollowUpDate ? formatDateMMDDYYYY(r.nextFollowUpDate, '—') : '—',
+    r.intakeDate ? formatDateMMDDYYYY(r.intakeDate, '—') : '—',
     r.stage || 'Intake',
     r.entityId || ent?.id || '',
     r.payerId || pay?.id || '',
@@ -130,7 +131,7 @@ export function buildMultiTabSheetsPayload(
   targetSpreadsheetId?: string
 ): MultiTabSyncPayload {
   const now = new Date();
-  const timestamp = now.toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const timestamp = getNowDateTimeMMDDYYYY();
   const weekNum = Math.ceil(now.getDate() / 7);
   const currentYear = now.getFullYear();
   const periodLabel = reportType === 'weekly'

@@ -27,6 +27,7 @@ import {
 import { useCredentialing } from '../../context/CredentialingContext';
 import { isSuperAdmin } from '../../utils/rbac';
 import { SecurityIncident, AppAccount } from '../../types';
+import { getTodayMMDDYYYY } from '../../utils/dateFormat';
 
 type SecurityCenterSubTab = 'kill-switch' | 'telemetry' | 'breach-center';
 
@@ -63,7 +64,7 @@ export const SecurityCenterView: React.FC = () => {
   const [newIncident, setNewIncident] = useState<Partial<SecurityIncident>>({
     title: '',
     caseNumber: `INC-${new Date().getFullYear()}-${String(securityIncidents.length + 1).padStart(3, '0')}`,
-    dateDiscovered: new Date().toISOString().split('T')[0],
+    dateDiscovered: getTodayMMDDYYYY(),
     severity: 'Medium',
     status: 'Investigating',
     incidentType: 'Unauthorized Access / Snooping',
@@ -208,7 +209,7 @@ export const SecurityCenterView: React.FC = () => {
     createSecurityIncident({
       title: newIncident.title!,
       caseNumber: newIncident.caseNumber || `INC-${Date.now()}`,
-      dateDiscovered: newIncident.dateDiscovered || new Date().toISOString().split('T')[0],
+      dateDiscovered: newIncident.dateDiscovered || getTodayMMDDYYYY(),
       severity: newIncident.severity || 'Medium',
       status: newIncident.status || 'Investigating',
       incidentType: newIncident.incidentType || 'Other Security Incident',

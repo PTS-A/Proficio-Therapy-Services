@@ -161,6 +161,36 @@ export const canViewProvider = (account: AppAccount | null | undefined, provider
   return false;
 };
 
+export const isCredentialingStaffAccount = (account: AppAccount | null | undefined): boolean => {
+  if (!account) return false;
+  if (
+    account.systemRole === 'Credentialing Specialist' ||
+    account.systemRole === 'Credentialing Lead / Manager'
+  ) {
+    return true;
+  }
+  const roleStr = (account.systemRole || '').toLowerCase();
+  const titleStr = (account.roleTitle || '').toLowerCase();
+  const deptStr = (account.department || '').toLowerCase();
+  // Explicitly exclude non-credentialing roles even if department mentions credentialing hub
+  if (
+    account.systemRole === 'Provider' ||
+    account.systemRole === 'HR/Operations' ||
+    account.systemRole === 'Clinical Team' ||
+    account.systemRole === 'Billing and Claims' ||
+    account.systemRole === 'Leadership / Management' ||
+    account.systemRole === 'System Administrator' ||
+    account.systemRole === 'Developer'
+  ) {
+    return false;
+  }
+  return (
+    roleStr.includes('credentialing') ||
+    titleStr.includes('credentialing') ||
+    deptStr.includes('credentialing')
+  );
+};
+
 /**
  * Returns the exact list of allowed navigation tabs for a given system role.
  * Ensures strict constraints so accounts cannot view or navigate to unassigned sections.

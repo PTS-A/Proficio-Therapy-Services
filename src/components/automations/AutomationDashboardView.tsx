@@ -32,6 +32,7 @@ import {
   sendTestReminder,
   AutomationSystemStatus,
 } from '../../services/automationService';
+import { formatDateTimeMMDDYYYY, formatDateMMDDYYYY } from '../../utils/dateFormat';
 
 export const AutomationDashboardView: React.FC = () => {
   const { currentAccount, records, clinicalStaff } = useCredentialing();
@@ -335,7 +336,7 @@ export const AutomationDashboardView: React.FC = () => {
           <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
             <div className="text-[11px] font-semibold uppercase text-slate-400">Last Execution</div>
             <div className="text-sm font-semibold text-slate-800 mt-1 truncate">
-              {status?.lastExecution ? new Date(status.lastExecution).toLocaleString() : 'Ready to run'}
+              {status?.lastExecution ? formatDateTimeMMDDYYYY(status.lastExecution, 'Ready to run') : 'Ready to run'}
             </div>
           </div>
         </div>
@@ -352,7 +353,7 @@ export const AutomationDashboardView: React.FC = () => {
               </h3>
             </div>
             <span className="text-xs text-blue-700 font-medium">
-              {new Date(lastReport.timestamp).toLocaleTimeString()}
+              {formatDateTimeMMDDYYYY(lastReport.timestamp, '—')}
             </span>
           </div>
 
@@ -623,7 +624,7 @@ export const AutomationDashboardView: React.FC = () => {
                         {item.providerName}
                       </td>
                       <td className="py-3 px-4 text-slate-600">
-                        {item.expirationDate}
+                        {formatDateMMDDYYYY(item.expirationDate, '—')}
                       </td>
                       <td className="py-3 px-4">
                         <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
@@ -662,7 +663,7 @@ export const AutomationDashboardView: React.FC = () => {
                         </span>
                       </td>
                       <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
-                        {new Date(item.executedAt).toLocaleString()}
+                        {formatDateTimeMMDDYYYY(item.executedAt, '—')}
                       </td>
                       <td className="py-3 px-4 text-right">
                         <button

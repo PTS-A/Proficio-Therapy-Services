@@ -33,9 +33,11 @@ import {
   Unlock
 } from 'lucide-react';
 import { safeStorage } from '../../utils/safeStorage';
-import { canUserEdit, canViewEntity, canViewProvider } from '../../utils/rbac';
+import { canUserEdit, canViewEntity, canViewProvider, isCredentialingStaffAccount } from '../../utils/rbac';
 import { saveDocument, deleteDocument } from '../../lib/databaseBridge';
 import { MultiSelectDropdown, MultiSelectOption } from '../common/MultiSelectDropdown';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { formatDateMMDDYYYY, formatDateTimeMMDDYYYY, getTodayMMDDYYYY, getNowDateTimeMMDDYYYY } from '../../utils/dateFormat';
 import { AnimatedSuccessModal } from '../common/AnimatedSuccessModal';
 import { CatalightLockModal } from './CatalightLockModal';
 import { 
@@ -282,28 +284,38 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
   const staffOptions: MultiSelectOption[] = useMemo(() => {
     const map = new Map<string, string>();
+    const nonCredIds = new Set<string>();
+    const nonCredNames = new Set<string>();
+
     (accounts || []).forEach((acc) => {
-      if (acc.id && acc.name) {
+      if (!acc.id || !acc.name) return;
+      if (isCredentialingStaffAccount(acc)) {
         map.set(acc.id, acc.name);
+      } else {
+        nonCredIds.add(acc.id);
+        nonCredNames.add(acc.name.trim().toLowerCase());
       }
     });
-    (users || []).forEach((u) => {
-      if (u.id && u.name && !Array.from(map.values()).some((n) => n.toLowerCase() === u.name.toLowerCase())) {
-        map.set(u.id, u.name);
-      }
-    });
+
     records.forEach((r) => {
-      if (r.assignedSpecialistId && r.assignedSpecialistName && !map.has(r.assignedSpecialistId)) {
+      if (
+        r.assignedSpecialistId &&
+        r.assignedSpecialistName &&
+        !map.has(r.assignedSpecialistId) &&
+        !nonCredIds.has(r.assignedSpecialistId) &&
+        !nonCredNames.has(r.assignedSpecialistName.trim().toLowerCase())
+      ) {
         map.set(r.assignedSpecialistId, r.assignedSpecialistName);
       }
     });
+
     return Array.from(map.entries())
       .map(([id, name]) => ({
         value: id,
         label: name,
       }))
       .sort((a, b) => a.label.localeCompare(b.label));
-  }, [accounts, users, records]);
+  }, [accounts, records]);
 
   const statusOptions: MultiSelectOption[] = [
     { value: 'Yes', label: 'Yes (Approved / In-Network)' },
@@ -640,7 +652,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
       provider,
       payer,
       recipientEmail: provider.email || currentAccount?.email || currentUser?.email || '',
-      reminderDate: new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0],
+      reminderDate: formatDateMMDDYYYY(new Date(Date.now() + 7 * 86400000)),
       reminderTime: '09:00',
       subject: `Credentialing Follow-up Required: ${provider.firstName} ${provider.lastName} × ${payer.name}`,
       body: `Hello,\n\nPlease follow up on the credentialing status for clinician ${provider.firstName} ${provider.lastName} (NPI: ${provider.npi}) with payer ${payer.name}.\n\nCurrent Status: ${getCellStatus(provider.id, payer.id)}\nPortal: ${payer.portalUrl || payer.submissionMethod || 'Online Portal'}\n\nThank you,\nCredentialing Team`,
@@ -1575,7 +1587,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                       <div key={i} className="p-2 bg-slate-50 rounded-lg border border-slate-100">
                         <p className="text-slate-800 font-medium">{h.note}</p>
                         <p className="text-[10px] text-slate-400 mt-0.5">
-                          {h.updatedBy} &bull; {new Date(h.updatedAt).toLocaleDateString()}
+                          {h.updatedBy} &bull; {formatDateMMDDYYYY(h.updatedAt, '—')}
                         </p>
                       </div>
                     ))}
@@ -1643,7 +1655,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                     <div className="flex items-center justify-between text-[10px] text-slate-500">
                       <span className="font-bold text-slate-800">{comm.authorName} ({comm.authorRole})</span>
                       <div className="flex items-center space-x-2">
-                        <span>{new Date(comm.timestamp).toLocaleString()}</span>
+                        <span>{formatDateTimeMMDDYYYY(comm.timestamp, '—')}</span>
                         {(canUserEdit(currentAccount) || isAdmin) && editingCommentId !== comm.id && (
                           <div className="flex items-center space-x-1">
                             <button
@@ -1774,11 +1786,10 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
                     Date of Reminding:
                   </label>
-                  <input
-                    type="date"
+                  <DateInputMMDDYYYY
                     required
                     value={reminderModal.reminderDate}
-                    onChange={(e) => setReminderModal((prev) => (prev ? { ...prev, reminderDate: e.target.value } : null))}
+                    onChange={(val) => setReminderModal((prev) => (prev ? { ...prev, reminderDate: val } : null))}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500 text-slate-800"
                   />
                 </div>
@@ -1870,10 +1881,9 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Recredentialing Due Date:
               </label>
-              <input
-                type="date"
+              <DateInputMMDDYYYY
                 value={recredInputDate}
-                onChange={(e) => setRecredInputDate(e.target.value)}
+                onChange={(val) => setRecredInputDate(val)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-800"
               />
             </div>
@@ -1941,7 +1951,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                       Recipient: <strong className="text-slate-800">{log.recipientEmail}</strong> &bull; Scheduled For: {log.reminderDate || 'Immediate'} at {log.reminderTime || '09:00'}
                     </div>
                     <div className="text-slate-400 text-[10px]">
-                      Dispatched by {log.sentBy} on {new Date(log.sentAt).toLocaleString()}
+                      Dispatched by {log.sentBy} on {formatDateTimeMMDDYYYY(log.sentAt, '—')}
                     </div>
                   </div>
                 ))

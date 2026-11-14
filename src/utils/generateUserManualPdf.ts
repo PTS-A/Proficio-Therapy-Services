@@ -196,7 +196,7 @@ export function generateUserManualPdf(userEmail: string = 'admin@proficiotherapy
 
   const metaItems = [
     ['System Version:', 'v3.2.4 Enterprise Production Release'],
-    ['Release Date:', new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })],
+    ['Release Date:', `${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}-${new Date().getFullYear()}`],
     ['Target User / Admin:', userEmail],
     ['Operating Entities:', 'AGES Learning Solutions LLC (Type 2 NPI) & Proficio Speech Group INC'],
     ['Clinical Footprint:', 'California & Multi-State Regional Hubs (San Jose, Hayward, Telehealth)'],

@@ -28,6 +28,7 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { CredentialingRecord, Provider, Payer, LegalEntity } from '../types';
+import { formatDateMMDDYYYY, getNowDateTimeMMDDYYYY } from '../utils/dateFormat';
 import { safeFetchJson } from '../utils/safeFetch';
 
 // Initialize Firebase App singleton safely
@@ -445,7 +446,7 @@ export const getBrandedTopBarValues = (
   subsheetTitle: string,
   lastUpdatedStr?: string
 ): (string | number)[][] => {
-  const dateStr = lastUpdatedStr || new Date().toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const dateStr = lastUpdatedStr || getNowDateTimeMMDDYYYY();
   return [
     [
       COMPANY_LOGO_SHEET_FORMULA,
@@ -523,7 +524,7 @@ export const generateClipboardFormattedTsv = (
   entities: LegalEntity[]
 ): string => {
   const lines: string[] = [];
-  const timestamp = new Date().toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const timestamp = getNowDateTimeMMDDYYYY();
 
   // Row 1: Logo formula & Header
   lines.push([
@@ -644,7 +645,7 @@ export const generateWeeklySheetTsv = (
   periodLabel?: string
 ): string => {
   const lines: string[] = [];
-  const timestamp = new Date().toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const timestamp = getNowDateTimeMMDDYYYY();
   const period = periodLabel || `Week ${Math.ceil(new Date().getDate() / 7)} • Current Year ${new Date().getFullYear()}`;
 
   const activeIntakes = records.filter(r => (r.stage || '').toLowerCase().includes('intake') || (r.stage || '').toLowerCase().includes('document')).length;
@@ -757,17 +758,17 @@ export const generateWeeklySheetTsv = (
       entName,
       payName,
       r.stage || 'Intake',
-      r.submissionDate || '—',
-      r.approvalDate || '—',
-      r.effectiveDate || '—',
-      r.expirationDate || '—',
+      r.submissionDate ? formatDateMMDDYYYY(r.submissionDate, '—') : '—',
+      r.approvalDate ? formatDateMMDDYYYY(r.approvalDate, '—') : '—',
+      r.effectiveDate ? formatDateMMDDYYYY(r.effectiveDate, '—') : '—',
+      r.expirationDate ? formatDateMMDDYYYY(r.expirationDate, '—') : '—',
       r.daysInCurrentStage || 0,
-      r.nextFollowUpDate || '—',
-      r.intakeDate || '—',
+      r.nextFollowUpDate ? formatDateMMDDYYYY(r.nextFollowUpDate, '—') : '—',
+      r.intakeDate ? formatDateMMDDYYYY(r.intakeDate, '—') : '—',
       r.stage || 'Active',
       r.entityId || '',
       r.payerId || '',
-      new Date().toISOString(),
+      getNowDateTimeMMDDYYYY(),
     ].join('\t'));
   });
 
@@ -786,7 +787,7 @@ export const generateMonthlySheetTsv = (
   periodLabel?: string
 ): string => {
   const lines: string[] = [];
-  const timestamp = new Date().toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const timestamp = getNowDateTimeMMDDYYYY();
   const period = periodLabel || 'October 2026';
 
   const activeIntakes = records.filter(r => (r.stage || '').toLowerCase().includes('intake') || (r.stage || '').toLowerCase().includes('document')).length;

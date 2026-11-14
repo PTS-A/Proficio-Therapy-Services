@@ -26,6 +26,8 @@ import {
 import { useCredentialing } from '../../context/CredentialingContext';
 import { Provider, Discipline, LegalEntity } from '../../types';
 import { logAuditEvent } from '../../lib/supabase';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { formatDateMMDDYYYY, getTodayMMDDYYYY } from '../../utils/dateFormat';
 
 interface AnalysisState {
   documentType: string;
@@ -168,7 +170,7 @@ export const SmartDocumentIntakeHub: React.FC = () => {
           clinicianName: a.extractedData?.clinicianName || '',
           npi: a.extractedData?.npi || '',
           licenseNumber: a.extractedData?.licenseNumber || '',
-          expirationDate: a.extractedData?.expirationDate || '',
+          expirationDate: formatDateMMDDYYYY(a.extractedData?.expirationDate || '', ''),
           discipline: (a.extractedData?.discipline as Discipline) || 'Speech',
           payerName: a.extractedData?.payerName || 'Kaiser Permanente',
           issuingBoard: a.extractedData?.issuingBoard || '',
@@ -258,7 +260,7 @@ export const SmartDocumentIntakeHub: React.FC = () => {
             employmentStatus: 'Active',
             npi: editFields.npi || '1083140560',
             licenseNumber: editFields.licenseNumber || 'Active',
-            licenseExpiration: editFields.expirationDate || '2028-10-31',
+            licenseExpiration: formatDateMMDDYYYY(editFields.expirationDate, '') || '10-31-2028',
             primaryEntityId: selectedEntityId,
             groupAffiliation: 'Proficio Therapy Services',
             serviceTypes: ['In-Clinic'],
@@ -276,8 +278,8 @@ export const SmartDocumentIntakeHub: React.FC = () => {
           entityId: selectedEntityId,
           discipline: editFields.discipline,
           stage: 'Approved',
-          approvalDate: new Date().toISOString().split('T')[0],
-          effectiveDate: action.proposedChanges.effectiveDate || new Date().toISOString().split('T')[0],
+          approvalDate: getTodayMMDDYYYY(),
+          effectiveDate: formatDateMMDDYYYY(action.proposedChanges.effectiveDate, '') || getTodayMMDDYYYY(),
           notes: `Updated from AI Document Intake (${activeFile?.name || 'verified letter'})`,
         });
         addToast(`Payer enrollment marked Approved for ${targetPayer?.name || 'Network'}.`, 'success');
@@ -295,7 +297,7 @@ export const SmartDocumentIntakeHub: React.FC = () => {
           employmentStatus: 'Active',
           npi: editFields.npi || '1729482015',
           licenseNumber: editFields.licenseNumber || 'OT-82910',
-          licenseExpiration: editFields.expirationDate || '2028-06-30',
+          licenseExpiration: formatDateMMDDYYYY(editFields.expirationDate, '') || '06-30-2028',
           primaryEntityId: selectedEntityId,
           groupAffiliation: 'AGES Learning Solutions',
           serviceTypes: ['In-Clinic'],
@@ -589,11 +591,10 @@ export const SmartDocumentIntakeHub: React.FC = () => {
                       <label className="text-[11px] font-semibold text-slate-600 block mb-1">
                         Expiration Date
                       </label>
-                      <input
-                        type="text"
+                      <DateInputMMDDYYYY
                         value={editFields.expirationDate}
-                        onChange={(e) => setEditFields({ ...editFields, expirationDate: e.target.value })}
-                        placeholder="YYYY-MM-DD"
+                        onChange={(val) => setEditFields({ ...editFields, expirationDate: val })}
+                        placeholder="MM-DD-YYYY"
                         className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-semibold text-slate-800 focus:bg-white"
                       />
                     </div>

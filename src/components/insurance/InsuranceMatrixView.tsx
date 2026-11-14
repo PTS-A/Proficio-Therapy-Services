@@ -24,6 +24,8 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { safeStorage } from '../../utils/safeStorage';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { formatDateMMDDYYYY, formatDateTimeMMDDYYYY, isValidMMDDYYYY } from '../../utils/dateFormat';
 
 export type MatrixStatus = 'Yes' | 'No' | 'Pending';
 
@@ -300,7 +302,7 @@ export const InsuranceMatrixView: React.FC = () => {
   // Open Recredentialing Date Modal
   const handleOpenRecredModal = (staff: Provider) => {
     setRecredModalStaff(staff);
-    setRecredInputDate(staff.recredentialingDate || '');
+    setRecredInputDate(formatDateMMDDYYYY(staff.recredentialingDate || '', ''));
     setRecredDateError(null);
   };
 
@@ -308,16 +310,17 @@ export const InsuranceMatrixView: React.FC = () => {
     e.preventDefault();
     if (!recredModalStaff) return;
 
-    if (recredInputDate && !/^\d{4}-\d{2}-\d{2}$/.test(recredInputDate)) {
-      setRecredDateError('Please enter a valid date in YYYY-MM-DD format.');
+    const normalizedDate = formatDateMMDDYYYY(recredInputDate, '');
+    if (recredInputDate && !isValidMMDDYYYY(normalizedDate)) {
+      setRecredDateError('Please enter a valid date in MM-DD-YYYY format.');
       return;
     }
 
     updateProvider(recredModalStaff.id, {
-      recredentialingDate: recredInputDate || undefined,
+      recredentialingDate: normalizedDate || undefined,
     });
 
-    showToast(`Updated Recredentialing Date for ${recredModalStaff.firstName} ${recredModalStaff.lastName} to ${recredInputDate || 'None'}.`, 'success');
+    showToast(`Updated Recredentialing Date for ${recredModalStaff.firstName} ${recredModalStaff.lastName} to ${normalizedDate || 'None'}.`, 'success');
     setRecredModalStaff(null);
   };
 
@@ -509,7 +512,7 @@ export const InsuranceMatrixView: React.FC = () => {
                   {reminderLogs.map((log) => (
                     <tr key={log.id} className="hover:bg-slate-50">
                       <td className="py-2 px-3 text-slate-600 whitespace-nowrap">
-                        {new Date(log.sentAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
+                        {formatDateTimeMMDDYYYY(log.sentAt, '—')}
                       </td>
                       <td className="py-2 px-3 font-semibold text-slate-800">{log.providerName}</td>
                       <td className="py-2 px-3 text-slate-700">{log.payerName}</td>
@@ -747,7 +750,7 @@ export const InsuranceMatrixView: React.FC = () => {
                     <div key={c.id} className="p-2.5 bg-slate-50 rounded-xl border border-slate-100 text-xs space-y-1">
                       <div className="flex items-center justify-between text-[10px] text-slate-500">
                         <span className="font-bold text-slate-700">{c.authorName} ({c.authorRole})</span>
-                        <span>{new Date(c.timestamp).toLocaleString()}</span>
+                        <span>{formatDateTimeMMDDYYYY(c.timestamp, '—')}</span>
                       </div>
                       <p className="text-slate-700">{c.comment}</p>
                     </div>
@@ -805,13 +808,12 @@ export const InsuranceMatrixView: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  Recredentialing Date (YYYY-MM-DD) *
+                  Recredentialing Date (MM-DD-YYYY) *
                 </label>
-                <input
-                  type="date"
+                <DateInputMMDDYYYY
                   value={recredInputDate}
-                  onChange={(e) => {
-                    setRecredInputDate(e.target.value);
+                  onChange={(val) => {
+                    setRecredInputDate(val);
                     setRecredDateError(null);
                   }}
                   className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#2B4C9D] font-medium"

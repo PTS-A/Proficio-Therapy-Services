@@ -31,6 +31,7 @@ import {
 import { useCredentialing } from '../../context/CredentialingContext';
 import { isAdminAccount, isDeveloper } from '../../utils/rbac';
 import { safeFetchJson, safeParseResponse } from '../../utils/safeFetch';
+import { getNowDateTimeMMDDYYYY } from '../../utils/dateFormat';
 
 interface AesasStatus {
   service: string;
@@ -279,13 +280,13 @@ export const AesasAlertsView: React.FC = () => {
       '{payer_name}': 'Kaiser Permanente Northern California',
       '{temporary_password}': 'Proficio#2026!Sec',
       '{portal_url}': 'https://credentialing.ageslearningsolutions.com/login',
-      '{expiration_date}': '2026-12-31',
+      '{expiration_date}': '12-31-2026',
       '{recred_cycle_stage}': '30-Day Advance Advisory',
-      '{reminder_datetime}': '2026-10-15 08:00 AM PST',
+      '{reminder_datetime}': '10-15-2026 08:00 AM PST',
       '{days_pending}': '42',
       '{responsible_person}': 'Marcus Chen (Credentialing Lead)',
       '{npi_number}': '1982736450',
-      '{current_timestamp}': new Date().toLocaleString(),
+      '{current_timestamp}': getNowDateTimeMMDDYYYY(),
       '{admin_name}': currentAccount?.name || 'System Administrator',
       '{admin_email}': currentAccount?.email || 'admin@proficiotherapy.com',
     };

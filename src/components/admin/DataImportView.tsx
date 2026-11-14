@@ -3,6 +3,7 @@ import { useCredentialing } from '../../context/CredentialingContext';
 import * as XLSX from 'xlsx';
 import { extractCleanDate } from '../../services/docxReportParser';
 import { safeStorage } from '../../utils/safeStorage';
+import { getTodayMMDDYYYY, getNowDateTimeMMDDYYYY, formatDateTimeMMDDYYYY } from '../../utils/dateFormat';
 import { 
   AlertCircle, 
   ArrowLeft,
@@ -380,8 +381,8 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
             documents: [],
             active: true,
             notes: row['Notes'] || 'Ingested via spreadsheet bulk import',
-            createdAt: new Date().toISOString().split('T')[0],
-            updatedAt: new Date().toISOString().split('T')[0],
+            createdAt: getTodayMMDDYYYY(),
+            updatedAt: getTodayMMDDYYYY(),
           };
         });
 
@@ -453,12 +454,12 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
             stage,
             assignedSpecialistId: 'usr-cred-spec',
             assignedSpecialistName: row['Assigned Specialist'] || row['Specialist'] || 'Centralized Credentialing Specialist',
-            intakeDate: parsedIntakeDate || new Date().toISOString().split('T')[0],
+            intakeDate: parsedIntakeDate || getTodayMMDDYYYY(),
             submissionDate: parsedSubDate,
             effectiveDate: parsedEffDate,
             recredentialDueDate: parsedRecredDueDate,
-            targetTurnaroundDate: row['Target Turnaround Date'] || undefined,
-            nextFollowUpDate: row['Next Follow-Up Date'] || undefined,
+            targetTurnaroundDate: extractCleanDate(String(row['Target Turnaround Date'] || '')) || undefined,
+            nextFollowUpDate: extractCleanDate(String(row['Next Follow-Up Date'] || '')) || undefined,
             isOverdue: false,
             daysInCurrentStage: 12,
             totalCycleDays: 35,
@@ -472,15 +473,15 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
             auditTrail: [
               {
                 id: `aud-${Date.now()}-${idx}`,
-                timestamp: new Date().toLocaleString(),
+                timestamp: getNowDateTimeMMDDYYYY(),
                 userId: 'admin',
                 userName: 'Administrator',
                 action: 'Bulk Ingested from Excel',
                 notes: `Imported from spreadsheet batch. Entity: ${matchedEntity?.legalName}`,
               },
             ],
-            createdAt: new Date().toISOString().split('T')[0],
-            updatedAt: new Date().toISOString().split('T')[0],
+            createdAt: getTodayMMDDYYYY(),
+            updatedAt: getTodayMMDDYYYY(),
           };
         });
 
@@ -531,8 +532,8 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
           avgTurnaroundDays: Number(row['SLA Days']) ? Math.round(Number(row['SLA Days']) * 0.75) : 45,
           credentialingMethod: row['Credentialing Method'] || 'CAQH Direct',
           notes: row['Notes'] || 'Imported via spreadsheet batch',
-          createdAt: new Date().toISOString().split('T')[0],
-          updatedAt: new Date().toISOString().split('T')[0],
+          createdAt: getTodayMMDDYYYY(),
+          updatedAt: getTodayMMDDYYYY(),
         }));
 
         importBulkData([], [], importedPayers);
@@ -730,17 +731,17 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
       { field: 'Contact Address', type: 'String', req: 'Optional', description: 'Mailing or service domicile address', example: '1240 S Bascom Ave, San Jose, CA 95128' },
       { field: 'License Number', type: 'String', req: 'Required', description: 'State professional license registration code', example: 'CA-SLP-9482' },
       { field: 'License State', type: 'String (2)', req: 'Required', description: 'Two-letter US state code', example: 'CA' },
-      { field: 'License Expiration', type: 'Date (YYYY-MM-DD)', req: 'Required', description: 'Current license expiration date', example: '2027-12-31' },
+      { field: 'License Expiration', type: 'Date (MM-DD-YYYY)', req: 'Required', description: 'Current license expiration date', example: '12-31-2027' },
       { field: 'Primary Legal Entity', type: 'String', req: 'Required', description: 'Primary billing legal entity (or DBA)', example: 'Ages Learning Solutions Inc' },
       { field: 'Entity Affiliations', type: 'String (comma-sep)', req: 'Optional', description: 'Multiple group practice legal entities clinician is affiliated with', example: 'Ages Learning Solutions Inc, Proficio Therapy LLC' },
       { field: 'DBA', type: 'String', req: 'Optional', description: 'Operating clinic Doing Business As trade name', example: 'Ages Bay Area Clinic' },
       { field: 'Employment Status', type: 'Enum', req: 'Required', description: 'Full-Time, Part-Time, Contractor, PRN', example: 'Full-Time' },
       { field: 'Contract Classification', type: 'String', req: 'Optional', description: 'W-2 Full-Time, W-2 Part-Time, 1099 Contractor', example: 'W-2 Full-Time' },
-      { field: 'Hire Date', type: 'Date (YYYY-MM-DD)', req: 'Required', description: 'Clinical staff onboarding date', example: '2024-01-15' },
+      { field: 'Hire Date', type: 'Date (MM-DD-YYYY)', req: 'Required', description: 'Clinical staff onboarding date', example: '01-15-2024' },
       { field: 'Group Affiliation Name', type: 'String', req: 'Optional', description: 'Group clinical practice banner', example: 'Ages Pediatric Therapy Group' },
       { field: 'Service Locations', type: 'String (comma-sep)', req: 'Required', description: 'Multiple physical clinics and in-home territories assigned to staff', example: 'San Jose Main Clinic, Silicon Valley Mobile In-Home' },
       { field: 'Service Delivery Types', type: 'String (comma-sep)', req: 'Optional', description: 'In-Clinic, In-Home, In-School, Telehealth', example: 'In-Clinic, In-Home, Telehealth' },
-      { field: 'Location Effective Date', type: 'Date (YYYY-MM-DD)', req: 'Optional', description: 'Effective date for location assignments', example: '2024-01-15' },
+      { field: 'Location Effective Date', type: 'Date (MM-DD-YYYY)', req: 'Optional', description: 'Effective date for location assignments', example: '01-15-2024' },
       { field: 'Insurance Enrollments', type: 'String (semicolon-sep)', req: 'Optional', description: 'Multiple insurance plans enrolled with status in parentheses', example: 'Aetna (In Progress); Blue Shield (In-Network); Optum (In Progress)' },
       { field: 'Notes', type: 'String', req: 'Optional', description: 'Clinical intake, onboarding, or credentialing remarks', example: 'Pediatric feeding specialist' },
     ],
@@ -755,10 +756,10 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
       { field: 'Service Locations', type: 'String (comma-sep)', req: 'Optional', description: 'Assigned practice clinics/territories', example: 'San Jose Main Clinic' },
       { field: 'Stage', type: 'Enum', req: 'Required', description: 'Application Submitted, Document Gathering, Internal Review, Payer Processing, Approved & Linking, Linking Completed', example: 'Application Submitted' },
       { field: 'Assigned Specialist', type: 'String', req: 'Optional', description: 'Credentialing coordinator name', example: 'Centralized Credentialing Coordinator' },
-      { field: 'Intake Date', type: 'Date (YYYY-MM-DD)', req: 'Optional', description: 'Application initiation date', example: '2026-01-10' },
-      { field: 'Submission Date', type: 'Date (YYYY-MM-DD)', req: 'Optional', description: 'Formal payer package transmission date', example: '2026-02-10' },
-      { field: 'Target Turnaround Date', type: 'Date (YYYY-MM-DD)', req: 'Optional', description: 'Calculated SLA completion target', example: '2026-04-20' },
-      { field: 'Next Follow-Up Date', type: 'Date (YYYY-MM-DD)', req: 'Optional', description: 'Next scheduled payer outreach', example: '2026-03-05' },
+      { field: 'Intake Date', type: 'Date (MM-DD-YYYY)', req: 'Optional', description: 'Application initiation date', example: '01-10-2026' },
+      { field: 'Submission Date', type: 'Date (MM-DD-YYYY)', req: 'Optional', description: 'Formal payer package transmission date', example: '02-10-2026' },
+      { field: 'Target Turnaround Date', type: 'Date (MM-DD-YYYY)', req: 'Optional', description: 'Calculated SLA completion target', example: '04-20-2026' },
+      { field: 'Next Follow-Up Date', type: 'Date (MM-DD-YYYY)', req: 'Optional', description: 'Next scheduled payer outreach', example: '03-05-2026' },
       { field: 'Linking Status', type: 'Enum', req: 'Optional', description: 'Not Applicable, In Progress, Pending Roster Confirmation, Linked / Active', example: 'Pending Roster Confirmation' },
       { field: 'Contract Status', type: 'Enum', req: 'Optional', description: 'Contract Executed, In Negotiation, Not Started', example: 'Contract Executed' },
       { field: 'PAVE Tracking Number', type: 'String', req: 'Optional', description: 'DHCS Medi-Cal application number', example: 'PAVE-2026-9482' },
@@ -1356,7 +1357,7 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
                         <td className="py-2.5 px-3 font-semibold text-slate-800">{item.fileName}</td>
                         <td className="py-2.5 px-3 text-slate-700">{item.uploadUser}</td>
                         <td className="py-2.5 px-3 text-slate-500 whitespace-nowrap">
-                          {new Date(item.uploadTimestamp).toLocaleString()}
+                          {formatDateTimeMMDDYYYY(item.uploadTimestamp, '—')}
                         </td>
                         <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700">{item.effectiveDate}</td>
                         <td className="py-2.5 px-3 text-slate-700">{item.entity}</td>

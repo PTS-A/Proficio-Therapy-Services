@@ -34,6 +34,8 @@ import {
   Layers,
   ArrowRight
 } from 'lucide-react';
+import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { getTodayMMDDYYYY, formatDateMMDDYYYY } from '../../utils/dateFormat';
 
 interface NewApplicationModalProps {
   isOpen: boolean;
@@ -242,7 +244,7 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
       commentText: newCommentText.trim(),
       authorName: currentAccount?.name || currentUser.name || 'Centralized Credentialing Specialist',
       authorRole: currentAccount?.systemRole || currentUser.role || 'Credentialing Specialist',
-      dateCreated: now.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
+      dateCreated: formatDateMMDDYYYY(now),
       timeCreated: now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
       timestamp: now.toISOString(),
     };
@@ -308,7 +310,7 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
       updateProviderLinking(
         createdResult.record.id,
         'Linked',
-        new Date().toISOString().split('T')[0],
+        getTodayMMDDYYYY(),
         linkNotes
       );
       const ent = entities.find((en) => en.id === selectedLinkEntity);
@@ -854,10 +856,9 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
                       </div>
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">Expiration Date</label>
-                        <input
-                          type="date"
+                        <DateInputMMDDYYYY
                           value={newDocExp}
-                          onChange={(e) => setNewDocExp(e.target.value)}
+                          onChange={(val) => setNewDocExp(val)}
                           className="w-full px-2 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs"
                         />
                       </div>

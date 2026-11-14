@@ -67,23 +67,23 @@ export function mapTextToStandardStage(text: string): CredentialingStage {
   return 'Application Submitted';
 }
 
-// Clean date parser that never falls back to today
+// Clean date parser that never falls back to today and outputs MM-DD-YYYY
 export function extractCleanDate(text: string): string | undefined {
   if (!text) return undefined;
-  
-  // Format: YYYY-MM-DD
-  const isoMatch = text.match(/\b(20\d{2})[-/](0[1-9]|1[0-2])[-/](0[1-9]|[12]\d|3[01])\b/);
-  if (isoMatch) {
-    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
-  }
 
-  // Format: MM/DD/YYYY
-  const usMatch = text.match(/\b(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\/(20\d{2})\b/);
+  // Format: MM-DD-YYYY or MM/DD/YYYY
+  const usMatch = text.match(/\b(0?[1-9]|1[0-2])[-\/](0?[1-9]|[12]\d|3[01])[-\/](20\d{2})\b/);
   if (usMatch) {
     const month = usMatch[1].padStart(2, '0');
     const day = usMatch[2].padStart(2, '0');
     const year = usMatch[3];
-    return `${year}-${month}-${day}`;
+    return `${month}-${day}-${year}`;
+  }
+
+  // Format: YYYY-MM-DD or YYYY/MM/DD
+  const isoMatch = text.match(/\b(20\d{2})[-\/](0[1-9]|1[0-2])[-\/](0[1-9]|[12]\d|3[01])\b/);
+  if (isoMatch) {
+    return `${isoMatch[2]}-${isoMatch[3]}-${isoMatch[1]}`;
   }
 
   // Format: Month DD, YYYY
@@ -96,7 +96,7 @@ export function extractCleanDate(text: string): string | undefined {
     const mStr = months[wordMatch[1].slice(0, 3).toLowerCase()];
     const dStr = wordMatch[2].padStart(2, '0');
     const yStr = wordMatch[3];
-    if (mStr) return `${yStr}-${mStr}-${dStr}`;
+    if (mStr) return `${mStr}-${dStr}-${yStr}`;
   }
 
   return undefined;

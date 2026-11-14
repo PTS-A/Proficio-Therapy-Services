@@ -6,6 +6,7 @@
 
 import { PROFICIO_MARK_BASE64 } from './logoBase64';
 import { CredentialingRecord, Provider, Payer, LegalEntity, Location } from '../types';
+import { formatDateMMDDYYYY, getNowDateTimeMMDDYYYY, getTodayMMDDYYYY } from './dateFormat';
 
 export interface ReportGenerationData {
   records: CredentialingRecord[];
@@ -60,7 +61,7 @@ export function triggerFileDownload(content: string, filename: string, mimeType:
  * Download Weekly Status Report Template as Excel/HTML Workbook with Company Logo
  */
 export function downloadWeeklyTemplateXls() {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getTodayMMDDYYYY();
   const htmlContent = `<!DOCTYPE html>
 <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
 <head>
@@ -123,9 +124,9 @@ export function downloadWeeklyTemplateXls() {
         <th>Legal Entity</th>
         <th>Payer Name</th>
         <th>Application Stage</th>
-        <th>Submission Date (YYYY-MM-DD)</th>
-        <th>Approval Date (YYYY-MM-DD)</th>
-        <th>Effective Date (YYYY-MM-DD)</th>
+        <th>Submission Date (MM-DD-YYYY)</th>
+        <th>Approval Date (MM-DD-YYYY)</th>
+        <th>Effective Date (MM-DD-YYYY)</th>
         <th>Days in Stage</th>
         <th>Follow-Up Date</th>
         <th>Status Notes</th>
@@ -139,11 +140,11 @@ export function downloadWeeklyTemplateXls() {
         <td>Proficio Speech Therapy Group, INC.</td>
         <td>Blue Shield CA</td>
         <td>Application Submitted</td>
-        <td>2026-09-10</td>
+        <td>09-10-2026</td>
         <td></td>
         <td></td>
         <td>15</td>
-        <td>2026-09-28</td>
+        <td>09-28-2026</td>
         <td>Application confirmed under group NPI 1083140560. Follow-up queued.</td>
       </tr>
       <tr class="sample">
@@ -153,9 +154,9 @@ export function downloadWeeklyTemplateXls() {
         <td>Proficio Therapy Services, LLC</td>
         <td>Aetna Commercial</td>
         <td>Approved</td>
-        <td>2026-08-01</td>
-        <td>2026-09-18</td>
-        <td>2026-09-20</td>
+        <td>08-01-2026</td>
+        <td>09-18-2026</td>
+        <td>09-20-2026</td>
         <td>7</td>
         <td></td>
         <td>Credentialing approved. Group linking active for billing.</td>
@@ -199,11 +200,11 @@ export function downloadWeeklyTemplateCsv() {
     'Proficio Speech Therapy Group, INC.',
     'Blue Shield CA',
     'Application Submitted',
-    '2026-09-10',
+    '09-10-2026',
     '',
     '',
     '15',
-    '2026-09-28',
+    '09-28-2026',
     'Application submitted under group NPI 1083140560'
   ];
   const sample2 = [
@@ -213,9 +214,9 @@ export function downloadWeeklyTemplateCsv() {
     'Proficio Therapy Services, LLC',
     'Aetna Commercial',
     'Approved',
-    '2026-08-01',
-    '2026-09-18',
-    '2026-09-20',
+    '08-01-2026',
+    '09-18-2026',
+    '09-20-2026',
     '7',
     '',
     'Approved and linked to facility group'
@@ -230,14 +231,14 @@ export function downloadWeeklyTemplateCsv() {
     sample2.map(v => `"${v}"`).join(',')
   ];
 
-  triggerFileDownload(csvRows.join('\n'), `Weekly_Credentialing_Update_Template_${new Date().toISOString().split('T')[0]}.csv`);
+  triggerFileDownload(csvRows.join('\n'), `Weekly_Credentialing_Update_Template_${getTodayMMDDYYYY()}.csv`);
 }
 
 /**
  * Download Monthly Review Template as Excel/HTML Workbook with Company Logo
  */
 export function downloadMonthlyTemplateXls() {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getTodayMMDDYYYY();
   const htmlContent = `<!DOCTYPE html>
 <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
 <head>
@@ -286,10 +287,10 @@ export function downloadMonthlyTemplateXls() {
         <th>Legal Entity</th>
         <th>Payer Name</th>
         <th>Application Stage</th>
-        <th>Intake Date (YYYY-MM-DD)</th>
-        <th>Submission Date (YYYY-MM-DD)</th>
-        <th>Approval Date (YYYY-MM-DD)</th>
-        <th>Effective Date (YYYY-MM-DD)</th>
+        <th>Intake Date (MM-DD-YYYY)</th>
+        <th>Submission Date (MM-DD-YYYY)</th>
+        <th>Approval Date (MM-DD-YYYY)</th>
+        <th>Effective Date (MM-DD-YYYY)</th>
         <th>Total Cycle Days</th>
         <th>CAQH Status</th>
         <th>Action Items / Delays</th>
@@ -303,10 +304,10 @@ export function downloadMonthlyTemplateXls() {
         <td>Proficio Speech Therapy Group, INC.</td>
         <td>Kaiser Permanente Northern CA</td>
         <td>Effective</td>
-        <td>2026-06-01</td>
-        <td>2026-06-15</td>
-        <td>2026-08-20</td>
-        <td>2026-09-01</td>
+        <td>06-01-2026</td>
+        <td>06-15-2026</td>
+        <td>08-20-2026</td>
+        <td>09-01-2026</td>
         <td>78</td>
         <td>Attested</td>
         <td>Finalized billing enrollment under Tax ID 821221807.</td>
@@ -348,10 +349,10 @@ export function downloadMonthlyTemplateCsv() {
     'Proficio Speech Therapy Group, INC.',
     'Kaiser Permanente Northern CA',
     'Effective',
-    '2026-06-01',
-    '2026-06-15',
-    '2026-08-20',
-    '2026-09-01',
+    '06-01-2026',
+    '06-15-2026',
+    '08-20-2026',
+    '09-01-2026',
     '78',
     'Attested',
     'Finalized billing enrollment under Tax ID 821221807'
@@ -364,7 +365,7 @@ export function downloadMonthlyTemplateCsv() {
     sample.map(v => `"${v}"`).join(',')
   ];
 
-  triggerFileDownload(csvRows.join('\n'), `Monthly_Credentialing_Roster_Template_${new Date().toISOString().split('T')[0]}.csv`);
+  triggerFileDownload(csvRows.join('\n'), `Monthly_Credentialing_Roster_Template_${getTodayMMDDYYYY()}.csv`);
 }
 
 // ============================================================================
@@ -376,7 +377,7 @@ export function downloadMonthlyTemplateCsv() {
  */
 export function downloadWeeklyExecutiveReportHtml(data: ReportGenerationData) {
   const { records, providers, payers, entities } = data;
-  const today = new Date().toISOString().split('T')[0];
+  const today = getTodayMMDDYYYY();
 
   const newIntakes = records.filter(r => ['Intake', 'Documents Pending'].includes(r.stage)).length;
   const inPreparation = records.filter(r => r.stage === 'Application Preparation').length;
@@ -403,11 +404,11 @@ export function downloadWeeklyExecutiveReportHtml(data: ReportGenerationData) {
         <td>${entName}</td>
         <td>${pay?.name || '—'}</td>
         <td><span class="${badgeClass}">${r.stage}</span></td>
-        <td>${r.submissionDate || '—'}</td>
-        <td>${r.approvalDate || '—'}</td>
-        <td>${r.effectiveDate || '—'}</td>
+        <td>${r.submissionDate ? formatDateMMDDYYYY(r.submissionDate, '—') : '—'}</td>
+        <td>${r.approvalDate ? formatDateMMDDYYYY(r.approvalDate, '—') : '—'}</td>
+        <td>${r.effectiveDate ? formatDateMMDDYYYY(r.effectiveDate, '—') : '—'}</td>
         <td style="text-align: right;">${r.daysInCurrentStage || 0}d</td>
-        <td>${r.nextFollowUpDate || '—'}</td>
+        <td>${r.nextFollowUpDate ? formatDateMMDDYYYY(r.nextFollowUpDate, '—') : '—'}</td>
       </tr>
     `;
   }).join('');
@@ -511,7 +512,7 @@ export function downloadWeeklyExecutiveReportHtml(data: ReportGenerationData) {
 
   <div class="footer">
     <div>Confidential • HIPAA Protected ePHI Credentialing Dossier • Proficio Therapy Services, LLC &amp; Proficio Speech Therapy Group, INC.</div>
-    <div>System Generated on ${new Date().toLocaleString()}</div>
+    <div>System Generated on ${getNowDateTimeMMDDYYYY()}</div>
   </div>
 </body>
 </html>`;
@@ -524,7 +525,7 @@ export function downloadWeeklyExecutiveReportHtml(data: ReportGenerationData) {
  */
 export function downloadMonthlyExecutiveReportHtml(data: ReportGenerationData) {
   const { records, providers, payers, entities, periodLabel = 'September 2026', disciplineFilter = 'Consolidated' } = data;
-  const today = new Date().toISOString().split('T')[0];
+  const today = getTodayMMDDYYYY();
 
   const filteredRecords = disciplineFilter === 'Consolidated' 
     ? records 
@@ -550,9 +551,9 @@ export function downloadMonthlyExecutiveReportHtml(data: ReportGenerationData) {
         <td>${entName}</td>
         <td>${pay?.name || '—'}</td>
         <td><span class="badge">${r.stage}</span></td>
-        <td>${r.submissionDate || '—'}</td>
-        <td>${r.approvalDate || '—'}</td>
-        <td>${r.effectiveDate || '—'}</td>
+        <td>${r.submissionDate ? formatDateMMDDYYYY(r.submissionDate, '—') : '—'}</td>
+        <td>${r.approvalDate ? formatDateMMDDYYYY(r.approvalDate, '—') : '—'}</td>
+        <td>${r.effectiveDate ? formatDateMMDDYYYY(r.effectiveDate, '—') : '—'}</td>
         <td style="text-align: right;">${r.daysInCurrentStage || 0}d</td>
       </tr>
     `;
@@ -642,7 +643,7 @@ export function downloadMonthlyExecutiveReportHtml(data: ReportGenerationData) {
 
   <div class="footer">
     <div>Confidential Executive Briefing • Proficio Therapy Services &amp; Proficio Speech Therapy Group</div>
-    <div>System Generated on ${new Date().toLocaleString()}</div>
+    <div>System Generated on ${getNowDateTimeMMDDYYYY()}</div>
   </div>
 </body>
 </html>`;
@@ -725,9 +726,9 @@ export function parseUploadedReport(
     const entityName = entIdx >= 0 && rowValues[entIdx] ? rowValues[entIdx] : 'Proficio Speech Therapy Group, INC.';
     const payerName = payerIdx >= 0 && rowValues[payerIdx] ? rowValues[payerIdx] : 'Standard Payer';
     const stage = stageIdx >= 0 && rowValues[stageIdx] ? rowValues[stageIdx] : 'Application Submitted';
-    const submissionDate = subIdx >= 0 ? rowValues[subIdx] : '';
-    const approvalDate = appIdx >= 0 ? rowValues[appIdx] : '';
-    const effectiveDate = effIdx >= 0 ? rowValues[effIdx] : '';
+    const submissionDate = subIdx >= 0 && rowValues[subIdx] ? formatDateMMDDYYYY(rowValues[subIdx], '') : '';
+    const approvalDate = appIdx >= 0 && rowValues[appIdx] ? formatDateMMDDYYYY(rowValues[appIdx], '') : '';
+    const effectiveDate = effIdx >= 0 && rowValues[effIdx] ? formatDateMMDDYYYY(rowValues[effIdx], '') : '';
     const notes = notesIdx >= 0 ? rowValues[notesIdx] : '';
 
     // Provider matching
@@ -809,7 +810,7 @@ export function downloadEntityRosterXls(
   providers: Provider[],
   payers: Payer[]
 ) {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getTodayMMDDYYYY();
   const safeName = (entity.dba || entity.legalName || 'Entity').replace(/[^a-zA-Z0-9]/g, '_');
 
   const rowsHtml = entityRecords.map(r => {
@@ -823,9 +824,9 @@ export function downloadEntityRosterXls(
         <td style="border: 1px solid #cbd5e1; padding: 6px 8px;">${r.discipline}</td>
         <td style="border: 1px solid #cbd5e1; padding: 6px 8px; font-weight: 500;">${pay?.name || 'Payer'}</td>
         <td style="border: 1px solid #cbd5e1; padding: 6px 8px; font-weight: bold; color: ${['Approved', 'Linked', 'Effective'].includes(r.stage) ? '#166534' : r.isOverdue ? '#991b1b' : '#1e40af'};">${r.stage}</td>
-        <td style="border: 1px solid #cbd5e1; padding: 6px 8px; font-family: monospace;">${r.submissionDate || '—'}</td>
-        <td style="border: 1px solid #cbd5e1; padding: 6px 8px; font-family: monospace;">${r.approvalDate || '—'}</td>
-        <td style="border: 1px solid #cbd5e1; padding: 6px 8px; font-family: monospace;">${r.effectiveDate || '—'}</td>
+        <td style="border: 1px solid #cbd5e1; padding: 6px 8px; font-family: monospace;">${r.submissionDate ? formatDateMMDDYYYY(r.submissionDate, '—') : '—'}</td>
+        <td style="border: 1px solid #cbd5e1; padding: 6px 8px; font-family: monospace;">${r.approvalDate ? formatDateMMDDYYYY(r.approvalDate, '—') : '—'}</td>
+        <td style="border: 1px solid #cbd5e1; padding: 6px 8px; font-family: monospace;">${r.effectiveDate ? formatDateMMDDYYYY(r.effectiveDate, '—') : '—'}</td>
         <td style="border: 1px solid #cbd5e1; padding: 6px 8px; text-align: right; font-weight: bold;">${r.daysInCurrentStage || 0}d</td>
       </tr>
     `;
@@ -915,7 +916,7 @@ export function downloadEntityRosterCsv(
   providers: Provider[],
   payers: Payer[]
 ) {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getTodayMMDDYYYY();
   const safeName = (entity.dba || entity.legalName || 'Entity').replace(/[^a-zA-Z0-9]/g, '_');
 
   const headers = ['Record ID', 'Clinician Name', 'Individual NPI', 'Discipline', 'Operating Entity', 'Payer Network', 'Stage', 'Submitted', 'Approved', 'Effective', 'Days In Stage', 'Overdue'];
@@ -931,9 +932,9 @@ export function downloadEntityRosterCsv(
       `"${entity.dba || entity.legalName}"`,
       `"${pay?.name || ''}"`,
       `"${r.stage}"`,
-      r.submissionDate || '',
-      r.approvalDate || '',
-      r.effectiveDate || '',
+      r.submissionDate ? formatDateMMDDYYYY(r.submissionDate, '') : '',
+      r.approvalDate ? formatDateMMDDYYYY(r.approvalDate, '') : '',
+      r.effectiveDate ? formatDateMMDDYYYY(r.effectiveDate, '') : '',
       r.daysInCurrentStage || 0,
       r.isOverdue ? 'YES' : 'NO'
     ].join(',');

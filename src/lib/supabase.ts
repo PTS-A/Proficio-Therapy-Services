@@ -6,6 +6,7 @@
 
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { safeStorage } from '../utils/safeStorage';
+import { formatDateMMDDYYYY, toComparableDateKey } from '../utils/dateFormat';
 
 // Safe env getter that works in both Vite (ESM) and Node/server (CJS) without triggering esbuild import.meta warnings
 function getSafeEnv(key: string): string | undefined {
@@ -483,15 +484,21 @@ function toPostgresRow(collectionName: string, item: any): any {
     'license_expiration', 'start_date', 'caqh_reattestation_date', 'intake_date', 
     'submission_date', 'approval_date', 'effective_date', 'expiration_date', 
     'recredential_due_date', 'w9_date', 'last_attestation_date', 'next_attestation_date',
-    'location_effective_date', 'recredentialing_date'
+    'location_effective_date', 'recredentialing_date', 'last_login', 'upload_date',
+    'date', 'next_follow_up_date'
   ]);
 
   // Map each property to snake_case if valid in the target schema
   for (const [key, val] of Object.entries(item)) {
     const snake = camelToSnake(key);
     let finalVal = val;
-    if (dateColumns.has(snake) && (val === '' || val === null || val === undefined)) {
-      finalVal = null;
+    if (dateColumns.has(snake)) {
+      if (val === '' || val === null || val === undefined) {
+        finalVal = null;
+      } else {
+        const isoKey = toComparableDateKey(val);
+        finalVal = isoKey || null;
+      }
     }
     if (validCols.has(snake)) {
       mapped[snake] = finalVal;
@@ -536,6 +543,9 @@ function toPostgresRow(collectionName: string, item: any): any {
     if (item.assignedDisciplines) mapped.assigned_disciplines = item.assignedDisciplines;
     if (item.assignedEntities) mapped.assigned_entities = item.assignedEntities;
     if (item.status) mapped.status = item.status;
+    if (item.passwordHash) {
+      mapped.password_hash = item.passwordHash;
+    }
     if (item.mustChangePasswordOnFirstLogin !== undefined) {
       mapped.must_change_password = item.mustChangePasswordOnFirstLogin;
     }
@@ -673,8 +683,14 @@ function fromPostgresRow(collectionName: string, row: any): any {
 
   // User schema normalization and role derivation directly from Supabase
   if (tableName === 'users') {
+    const storedHash = row.password_hash || result.passwordHash || result.password_hash;
     delete result.password_hash;
-    delete result.passwordHash;
+    delete result.password;
+    if (storedHash) {
+      result.passwordHash = String(storedHash);
+    } else {
+      delete result.passwordHash;
+    }
     result.name = row.full_name || row.name || result.name;
     result.systemRole = row.system_role || row.role || row.role_title || result.systemRole || 'Team Member';
     result.roleTitle = row.role_title || result.systemRole;
@@ -754,6 +770,36 @@ function fromPostgresRow(collectionName: string, row: any): any {
         result.portals = [];
       }
     }
+  }
+
+  // Normalize all system date fields to MM-DD-YYYY for consistent display across UI
+  const DATE_FIELDS = [
+    'licenseExpiration', 'startDate', 'caqhReattestationDate', 'intakeDate',
+    'documentsRequestedDate', 'documentsReceivedDate', 'documentsCompleteDate',
+    'submissionDate', 'targetTurnaroundDate', 'approvalDate', 'effectiveDate',
+    'expirationDate', 'recredentialingDueDate', 'recredentialDueDate',
+    'nextFollowUpDate', 'lastFollowUpDate', 'uploadDate', 'completedDate',
+    'verifiedDate', 'lastLogin', 'bcbaEffectiveDate', 'bcbaExpiryDate',
+    'rbtEffectiveDate', 'rbtExpiryDate', 'w9Date', 'lastAttestationDate',
+    'nextAttestationDate', 'locationEffectiveDate', 'recredentialingDate',
+    'dateDiscovered', 'dateOccurred', 'ocrReportedDate', 'individualNoticeSentDate',
+    'date', 'createdAt', 'updatedAt', 'effective_date'
+  ];
+  for (const field of DATE_FIELDS) {
+    if (result[field] && typeof result[field] === 'string') {
+      const formatted = formatDateMMDDYYYY(result[field], '');
+      if (formatted) {
+        result[field] = formatted;
+      }
+    }
+  }
+  if (Array.isArray(result.payerEnrollments)) {
+    result.payerEnrollments = result.payerEnrollments.map((pe: any) => ({
+      ...pe,
+      effectiveDate: pe.effectiveDate ? formatDateMMDDYYYY(pe.effectiveDate, pe.effectiveDate) : pe.effectiveDate,
+      recredentialingDate: pe.recredentialingDate ? formatDateMMDDYYYY(pe.recredentialingDate, pe.recredentialingDate) : pe.recredentialingDate,
+      submissionDate: pe.submissionDate ? formatDateMMDDYYYY(pe.submissionDate, pe.submissionDate) : pe.submissionDate,
+    }));
   }
 
   return result;

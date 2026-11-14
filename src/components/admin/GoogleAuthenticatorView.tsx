@@ -21,6 +21,7 @@ import {
   Sliders,
   ShieldX
 } from 'lucide-react';
+import { formatDateTimeMMDDYYYY } from '../../utils/dateFormat';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -763,13 +764,7 @@ export const GoogleAuthenticatorView: React.FC<GoogleAuthenticatorViewProps> = (
                   return (
                     <tr key={log.id || index} className="hover:bg-slate-50/70 transition-colors">
                       <td className="px-4 py-3 whitespace-nowrap text-slate-500 font-mono text-[11px]">
-                        {new Date(log.created_at || Date.now()).toLocaleDateString('en-US', {
-                          month: 'short',
-                          day: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          second: '2-digit'
-                        })}
+                        {formatDateTimeMMDDYYYY(log.created_at || new Date(), '—')}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <div className="flex items-center space-x-2">

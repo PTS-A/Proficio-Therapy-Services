@@ -272,10 +272,11 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
     const isSuper = Boolean(canAccessAdmin || selectedRole === 'System Administrator' || selectedRole === 'Developer');
 
     if (editingAccountId) {
+      const trimmedPwd = password.trim();
       updateAccount(editingAccountId, {
         name: name.trim(),
         email: email.trim().toLowerCase(),
-        password: password.trim() || 'proficio',
+        ...(trimmedPwd ? { password: trimmedPwd } : {}),
         accessLevel: targetAccessLevel,
         isSuperAdmin: isSuper,
         systemRole: selectedRole,

@@ -2386,6 +2386,45 @@ async function startServer() {
     }
   });
 
+  // Get shared active Weekly & Monthly reports state (visible to all users with Reports tab)
+  app.get(['/api/reports/active-state', '/api/reports/active-state/'], async (_req, res) => {
+    try {
+      const { getSharedReportsState } = await import('./server/reportEngine');
+      const state = await getSharedReportsState();
+      res.json({ success: true, state });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // Save/replace active report dataset for Weekly or Monthly independently
+  app.put(['/api/reports/active-state', '/api/reports/active-state/'], async (req, res) => {
+    try {
+      const { reportType, dataset } = req.body || {};
+      if (reportType !== 'weekly' && reportType !== 'monthly') {
+        return res.status(400).json({ success: false, error: 'reportType must be weekly or monthly' });
+      }
+      const { saveSharedReportDataset } = await import('./server/reportEngine');
+      const state = await saveSharedReportDataset(reportType, dataset || null);
+      res.json({ success: true, state });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // Flush active report dataset for Weekly, Monthly, or all
+  app.delete(['/api/reports/active-state', '/api/reports/active-state/'], async (req, res) => {
+    try {
+      const rt = (req.query.reportType as string) || 'all';
+      const target = rt === 'weekly' || rt === 'monthly' ? rt : 'all';
+      const { flushSharedReportsState } = await import('./server/reportEngine');
+      const state = await flushSharedReportsState(target);
+      res.json({ success: true, state });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
   // Direct Master Workbook Initialization Endpoint (0 popups, 0 credits)
   app.post(['/api/reports/initialize-workbook', '/api/reports/initialize-workbook/'], async (req, res) => {
     try {

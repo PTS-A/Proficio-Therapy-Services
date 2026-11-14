@@ -95,6 +95,32 @@ export const canAccessDbmsManager = (account: AppAccount | null | undefined): bo
 };
 
 /**
+ * Verifies if an account can import new report docs (DOCX upload or Import from System) under the Reports tab.
+ * Respects explicit canUploadReports configured under the Reports tab during account creation.
+ */
+export const canUserUploadReports = (account: AppAccount | null | undefined): boolean => {
+  if (!account) return false;
+  if (isSuperAdmin(account) || isDeveloper(account)) return true;
+  if (typeof account.canUploadReports === 'boolean') {
+    return account.canUploadReports;
+  }
+  return account.accessLevel === 'ADMINISTRATOR' || account.systemRole === 'Credentialing Lead / Manager';
+};
+
+/**
+ * Verifies if an account can flush/clear published Weekly or Monthly reports under the Reports tab.
+ * Respects explicit canFlushReports configured under the Reports tab during account creation.
+ */
+export const canUserFlushReports = (account: AppAccount | null | undefined): boolean => {
+  if (!account) return false;
+  if (isSuperAdmin(account) || isDeveloper(account)) return true;
+  if (typeof account.canFlushReports === 'boolean') {
+    return account.canFlushReports;
+  }
+  return account.accessLevel === 'ADMINISTRATOR' || account.systemRole === 'Credentialing Lead / Manager';
+};
+
+/**
  * Password Security Governance (HIPAA §164.308(a)(5)(ii)(D) & ISO/IEC 27001:2022 A.8.5):
  * User passwords must never be stored in reversible format or viewable by any user (including Super Admins).
  * Zero-knowledge credential hashing is enforced system-wide.

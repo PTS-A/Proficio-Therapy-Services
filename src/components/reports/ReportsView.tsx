@@ -42,13 +42,19 @@ import {
   Terminal,
   BookOpen,
   LogOut,
-  Trash2
+  Trash2,
+  MessageSquare,
+  ShieldAlert
 } from 'lucide-react';
 import { Discipline, CredentialingRecord } from '../../types';
 import { ProficioLogo } from '../common/ProficioLogo';
 import { MultiSelectDropdown } from '../common/MultiSelectDropdown';
 import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
-import { parseDocxReportFile, DocxParseResult, ExtractedDocxRecord } from '../../services/docxReportParser';
+import {
+  parseDocxReportFile,
+  DocxParseResult,
+  ExtractedDocxRecord
+} from '../../services/docxReportParser';
 import { triggerFileDownload } from '../../utils/reportExportUtils';
 import {
   dateToMMDDYYYY,
@@ -59,7 +65,13 @@ import {
   toComparableDateKey
 } from '../../utils/dateFormat';
 import { logAuditEvent } from '../../lib/supabase';
-import { isAdminAccount, isDeveloper } from '../../utils/rbac';
+import {
+  isAdminAccount,
+  isDeveloper,
+  canUserUploadReports,
+  canUserFlushReports,
+  canViewEntity
+} from '../../utils/rbac';
 import {
   initGoogleAuth,
   signInWithGoogle,
@@ -84,11 +96,55 @@ import {
   testWebhookConnection,
   directPushAllSubsheetsViaGoogleApi,
   ReportSnapshot,
-  GoogleSheetsConfig
+  GoogleSheetsConfig,
+  ActiveReportRow,
+  ActiveReportDataset,
+  SharedReportsState,
+  fetchSharedReportsState,
+  saveSharedReportDataset,
+  flushSharedReportDataset
 } from '../../services/googleSheetsService';
 import { GOOGLE_APPS_SCRIPT_SOURCE } from '../../services/googleAppsScriptTemplate';
 import { buildMultiTabSheetsPayload, getFollowUpMonthLabel } from '../../services/googleSheetsSyncPayload';
 import { User } from 'firebase/auth';
+
+interface SavedReportTabFilters {
+  selectedDisciplines: string[];
+  selectedEntities: string[];
+  selectedClinics: string[];
+  selectedPayers: string[];
+  selectedStages: string[];
+  appliedPeriod: string;
+  appliedDateField: string;
+  appliedStartDate: string;
+  appliedEndDate: string;
+  tableSearchQuery: string;
+  filterStage: string;
+}
+
+const getTabFilterStorageKey = (tab: 'weekly' | 'monthly') => `pts_reports_filters_${tab}_v1`;
+
+const readSavedTabFilters = (tab: 'weekly' | 'monthly'): Partial<SavedReportTabFilters> | null => {
+  try {
+    const raw = localStorage.getItem(getTabFilterStorageKey(tab));
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+};
+
+const writeSavedTabFilters = (tab: 'weekly' | 'monthly', filters: SavedReportTabFilters) => {
+  try {
+    localStorage.setItem(getTabFilterStorageKey(tab), JSON.stringify(filters));
+  } catch {}
+};
+
+const clearSavedTabFilters = (tab: 'weekly' | 'monthly') => {
+  try {
+    localStorage.removeItem(getTabFilterStorageKey(tab));
+  } catch {}
+};
 
 export const ReportsView: React.FC = () => {
   const { 
@@ -105,6 +161,9 @@ export const ReportsView: React.FC = () => {
     addToast,
     refreshFromCloud,
   } = useCredentialing();
+
+  const canUploadReports = canUserUploadReports(currentAccount);
+  const canFlushReports = canUserFlushReports(currentAccount);
 
   const isAuthorized = Boolean(
     isAdminAccount(currentAccount) || 
@@ -126,9 +185,11 @@ export const ReportsView: React.FC = () => {
   // Only Administrator or Developer accounts can connect or synchronize the Google Sheets workbook
   const canManageSheetsWorkbook = isAuthorized && !isClinicalStaff;
 
-  // Main Tabs & Clean On-Demand Loading State
+  // Main Tabs & Shared Persistent Weekly / Monthly Datasets
   const [activeTab, setActiveTab] = useState<'weekly' | 'monthly'>('weekly');
-  const [hasLoadedReportData, setHasLoadedReportData] = useState<boolean>(false);
+  const [sharedReportsState, setSharedReportsState] = useState<SharedReportsState>({ weekly: null, monthly: null });
+  const [isLoadingSharedState, setIsLoadingSharedState] = useState<boolean>(true);
+  const [isRefreshingSharedState, setIsRefreshingSharedState] = useState<boolean>(false);
   const [isFlushing, setIsFlushing] = useState<boolean>(false);
   const [selectedMonthlyDiscipline, setSelectedMonthlyDiscipline] = useState<'Consolidated' | 'Speech' | 'ABA' | 'OT'>('Consolidated');
   
@@ -243,18 +304,19 @@ export const ReportsView: React.FC = () => {
   };
 
   const defaultWeekly = getWeeklyDates(currentWeekNum, currentYear);
+  const initialWeeklyFilters = readSavedTabFilters('weekly');
 
   // Configuration (controls input before Apply)
-  const [configuredPeriod, setConfiguredPeriod] = useState<string>(defaultWeekly.label);
-  const [configuredDateField, setConfiguredDateField] = useState<string>('all');
-  const [configuredStartDate, setConfiguredStartDate] = useState<string>(defaultWeekly.startStr);
-  const [configuredEndDate, setConfiguredEndDate] = useState<string>(defaultWeekly.endStr);
+  const [configuredPeriod, setConfiguredPeriod] = useState<string>(initialWeeklyFilters?.appliedPeriod || defaultWeekly.label);
+  const [configuredDateField, setConfiguredDateField] = useState<string>(initialWeeklyFilters?.appliedDateField || 'all');
+  const [configuredStartDate, setConfiguredStartDate] = useState<string>(initialWeeklyFilters?.appliedStartDate || defaultWeekly.startStr);
+  const [configuredEndDate, setConfiguredEndDate] = useState<string>(initialWeeklyFilters?.appliedEndDate || defaultWeekly.endStr);
 
   // Applied filter state (applied when user clicks "Apply")
-  const [appliedPeriod, setAppliedPeriod] = useState<string>(defaultWeekly.label);
-  const [appliedDateField, setAppliedDateField] = useState<string>('all');
-  const [appliedStartDate, setAppliedStartDate] = useState<string>(defaultWeekly.startStr);
-  const [appliedEndDate, setAppliedEndDate] = useState<string>(defaultWeekly.endStr);
+  const [appliedPeriod, setAppliedPeriod] = useState<string>(initialWeeklyFilters?.appliedPeriod || defaultWeekly.label);
+  const [appliedDateField, setAppliedDateField] = useState<string>(initialWeeklyFilters?.appliedDateField || 'all');
+  const [appliedStartDate, setAppliedStartDate] = useState<string>(initialWeeklyFilters?.appliedStartDate || defaultWeekly.startStr);
+  const [appliedEndDate, setAppliedEndDate] = useState<string>(initialWeeklyFilters?.appliedEndDate || defaultWeekly.endStr);
 
   const hasUnappliedFilters = 
     configuredPeriod !== appliedPeriod ||
@@ -273,12 +335,12 @@ export const ReportsView: React.FC = () => {
   const [showCorrectionModal, setShowCorrectionModal] = useState(false);
   const [correctionReason, setCorrectionReason] = useState('');
 
-  // Global Multi-Select Filters
-  const [selectedDisciplines, setSelectedDisciplines] = useState<string[]>([]);
-  const [selectedEntities, setSelectedEntities] = useState<string[]>([]);
-  const [selectedClinics, setSelectedClinics] = useState<string[]>([]);
-  const [selectedPayers, setSelectedPayers] = useState<string[]>([]);
-  const [selectedStages, setSelectedStages] = useState<string[]>([]);
+  // Global Multi-Select Filters (persisted per tab until flush or new docs)
+  const [selectedDisciplines, setSelectedDisciplines] = useState<string[]>(initialWeeklyFilters?.selectedDisciplines || []);
+  const [selectedEntities, setSelectedEntities] = useState<string[]>(initialWeeklyFilters?.selectedEntities || []);
+  const [selectedClinics, setSelectedClinics] = useState<string[]>(initialWeeklyFilters?.selectedClinics || []);
+  const [selectedPayers, setSelectedPayers] = useState<string[]>(initialWeeklyFilters?.selectedPayers || []);
+  const [selectedStages, setSelectedStages] = useState<string[]>(initialWeeklyFilters?.selectedStages || []);
 
   // DOCX Report Parser State
   const [isParsingDocx, setIsParsingDocx] = useState(false);
@@ -286,31 +348,63 @@ export const ReportsView: React.FC = () => {
   const [docxParseResult, setDocxParseResult] = useState<DocxParseResult | null>(null);
   const [editableDocxRecords, setEditableDocxRecords] = useState<ExtractedDocxRecord[]>([]);
   const [showDocxConfirmModal, setShowDocxConfirmModal] = useState(false);
-  const [importedDocxReport, setImportedDocxReport] = useState<{
-    fileName: string;
-    importedAt: string;
-    rows: Array<{
-      recordId: string;
-      clinicianName: string;
-      npi: string;
-      discipline: string;
-      legalEntity: string;
-      payerName: string;
-      stage: string;
-      submitted: string;
-      approved: string;
-      effective: string;
-      days: number;
-      nextFollowUp: string;
-    }>;
-  } | null>(null);
   const docxFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Table filters & search
-  const [tableSearchQuery, setTableSearchQuery] = useState('');
-  const [filterStage, setFilterStage] = useState<string>('ALL');
+  // Table filters & search (persisted per tab until flush or new docs)
+  const [tableSearchQuery, setTableSearchQuery] = useState(initialWeeklyFilters?.tableSearchQuery || '');
+  const [filterStage, setFilterStage] = useState<string>(initialWeeklyFilters?.filterStage || 'ALL');
 
   const todayStr = getTodayMMDDYYYY();
+
+  // Active shared dataset for the currently selected tab (Weekly Status vs Monthly Review)
+  const activeDataset: ActiveReportDataset | null = useMemo(() => {
+    return activeTab === 'weekly' ? sharedReportsState.weekly : sharedReportsState.monthly;
+  }, [activeTab, sharedReportsState]);
+
+  // Persist active tab filters automatically so navigation/reload keeps filters until Flush or new docs added
+  useEffect(() => {
+    writeSavedTabFilters(activeTab, {
+      selectedDisciplines,
+      selectedEntities,
+      selectedClinics,
+      selectedPayers,
+      selectedStages,
+      appliedPeriod,
+      appliedDateField,
+      appliedStartDate,
+      appliedEndDate,
+      tableSearchQuery,
+      filterStage,
+    });
+  }, [
+    activeTab,
+    selectedDisciplines,
+    selectedEntities,
+    selectedClinics,
+    selectedPayers,
+    selectedStages,
+    appliedPeriod,
+    appliedDateField,
+    appliedStartDate,
+    appliedEndDate,
+    tableSearchQuery,
+    filterStage,
+  ]);
+
+  // Helper to refresh shared reports state from server/Supabase
+  const syncSharedReportsFromServer = async (showToastMsg = false) => {
+    setIsRefreshingSharedState(true);
+    try {
+      const state = await fetchSharedReportsState();
+      setSharedReportsState(state);
+      if (showToastMsg) {
+        addToast('Refreshed shared Weekly & Monthly reports.', 'info');
+      }
+    } finally {
+      setIsLoadingSharedState(false);
+      setIsRefreshingSharedState(false);
+    }
+  };
 
   // --------------------------------------------------------------------------
   // INITIALIZATION & AUTH LISTENERS
@@ -339,17 +433,60 @@ export const ReportsView: React.FC = () => {
       }
     });
 
-    // 3. Fetch saved snapshots from database
+    // 3. Fetch saved snapshots & shared persistent Weekly/Monthly report state
     fetchReportSnapshots().then((snaps) => {
       setSavedSnapshots(snaps);
     });
+    syncSharedReportsFromServer(false);
+
+    const handleWindowFocus = () => {
+      fetchSharedReportsState().then((st) => setSharedReportsState(st)).catch(() => {});
+    };
+    window.addEventListener('focus', handleWindowFocus);
 
     return () => {
+      window.removeEventListener('focus', handleWindowFocus);
       if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
 
-  // Update dates when switching tabs or period presets
+  // Switch between completely separate Weekly Status & Monthly Review datasets & filters
+  const handleSwitchReportTab = (nextTab: 'weekly' | 'monthly') => {
+    if (nextTab === activeTab) return;
+    setActiveTab(nextTab);
+    setSelectedSnapshotId('live');
+
+    const saved = readSavedTabFilters(nextTab);
+    const defaultDates =
+      nextTab === 'weekly'
+        ? getWeeklyDates(currentWeekNum, currentYear)
+        : getMonthlyDates(new Date().toLocaleString('en-US', { month: 'long' }), currentYear);
+
+    const nextPeriod = saved?.appliedPeriod || defaultDates.label;
+    const nextDateField = saved?.appliedDateField || 'all';
+    const nextStart = saved?.appliedStartDate || defaultDates.startStr;
+    const nextEnd = saved?.appliedEndDate || defaultDates.endStr;
+
+    setConfiguredPeriod(nextPeriod);
+    setConfiguredDateField(nextDateField);
+    setConfiguredStartDate(nextStart);
+    setConfiguredEndDate(nextEnd);
+
+    setAppliedPeriod(nextPeriod);
+    setAppliedDateField(nextDateField);
+    setAppliedStartDate(nextStart);
+    setAppliedEndDate(nextEnd);
+
+    setSelectedDisciplines(saved?.selectedDisciplines || []);
+    setSelectedEntities(saved?.selectedEntities || []);
+    setSelectedClinics(saved?.selectedClinics || []);
+    setSelectedPayers(saved?.selectedPayers || []);
+    setSelectedStages(saved?.selectedStages || []);
+    setTableSearchQuery(saved?.tableSearchQuery || '');
+    setFilterStage(saved?.filterStage || 'ALL');
+  };
+
+  // Update dates when switching period presets
   const handlePeriodPresetChange = (newPeriod: string) => {
     setConfiguredPeriod(newPeriod);
     if (activeTab === 'weekly') {
@@ -379,7 +516,7 @@ export const ReportsView: React.FC = () => {
   const handleResetFilters = () => {
     const dates = activeTab === 'weekly' 
       ? getWeeklyDates(currentWeekNum, currentYear) 
-      : getMonthlyDates('October 2026', currentYear);
+      : getMonthlyDates(new Date().toLocaleString('en-US', { month: 'long' }), currentYear);
     
     setConfiguredPeriod(dates.label);
     setConfiguredDateField('all');
@@ -400,10 +537,30 @@ export const ReportsView: React.FC = () => {
     setSelectedClinics([]);
     setSelectedPayers([]);
     setSelectedStages([]);
-    addToast('All multi-select filters cleared.', 'info');
+    setTableSearchQuery('');
+    setFilterStage('ALL');
+    clearSavedTabFilters(activeTab);
+    addToast('All Entity, Insurance, and stage filters cleared.', 'info');
+  };
+
+  const resetActiveTabFiltersForNewDoc = (tab: 'weekly' | 'monthly') => {
+    clearSavedTabFilters(tab);
+    setSelectedDisciplines([]);
+    setSelectedEntities([]);
+    setSelectedClinics([]);
+    setSelectedPayers([]);
+    setSelectedStages([]);
+    setTableSearchQuery('');
+    setFilterStage('ALL');
+    setConfiguredDateField('all');
+    setAppliedDateField('all');
   };
 
   const handleDocxFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canUploadReports) {
+      addToast('You do not have permission to upload or import report documents.', 'error');
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
     setIsParsingDocx(true);
@@ -412,7 +569,7 @@ export const ReportsView: React.FC = () => {
       setDocxParseResult(result);
       setEditableDocxRecords(result.records);
       setShowDocxConfirmModal(true);
-      addToast(`Extracted ${result.records.length} records from DOCX report (${result.stats.effectiveDatesFound} effective dates found).`, 'info');
+      addToast(`Extracted ${result.records.length} records from ${activeTab === 'weekly' ? 'Weekly' : 'Monthly'} DOCX report (${result.stats.effectiveDatesFound} effective dates found).`, 'info');
     } catch (err: any) {
       addToast(err?.message || 'Failed to parse DOCX file.', 'error');
     } finally {
@@ -422,13 +579,80 @@ export const ReportsView: React.FC = () => {
   };
 
   const handleImportFromSystem = async () => {
+    if (!canUploadReports) {
+      addToast('You do not have permission to import new reports from the system.', 'error');
+      return;
+    }
     setIsImportingFromSystem(true);
     try {
       await refreshFromCloud();
-      setImportedDocxReport(null);
+
+      const systemRows: ActiveReportRow[] = records.map((r) => {
+        const prov = providers.find((p) => p.id === r.providerId);
+        const pay = payers.find((p) => p.id === r.payerId);
+        const ent = entities.find((e) => e.id === r.entityId);
+        const loc = locations.find((l) => l.id === r.locationId);
+        const clinicianName = prov ? ((prov as any).fullName || `${prov.firstName} ${prov.lastName}`.trim()) : 'Unknown Clinician';
+        const legalEntity = ent?.dba || ent?.legalName || ent?.name || 'Unassigned Entity';
+
+        const notesParts: string[] = [];
+        if (r.internalNotes?.trim()) notesParts.push(r.internalNotes.trim());
+        const latestCommentLog = prov?.commentLogs?.[0];
+        if (latestCommentLog?.comment?.trim() && !notesParts.some((n) => n.includes(latestCommentLog.comment.trim()))) {
+          notesParts.push(latestCommentLog.comment.trim());
+        }
+
+        return {
+          recordId: r.id,
+          clinicianName,
+          npi: prov?.npi || '—',
+          discipline: r.discipline || prov?.disciplines?.[0] || 'ABA',
+          entityId: r.entityId,
+          legalEntity,
+          payerId: r.payerId,
+          payerName: pay?.name || 'Unspecified Insurance',
+          stage: r.stage,
+          submitted: r.submissionDate ? formatDateMMDDYYYY(r.submissionDate, '—') : '—',
+          approved: r.approvalDate ? formatDateMMDDYYYY(r.approvalDate, '—') : '—',
+          effective: r.effectiveDate ? formatDateMMDDYYYY(r.effectiveDate, '—') : '—',
+          days: r.daysInCurrentStage || 0,
+          nextFollowUp: r.nextFollowUpDate ? formatDateMMDDYYYY(r.nextFollowUpDate, '—') : '—',
+          recredentialingDate: r.recredentialingDueDate ? formatDateMMDDYYYY(r.recredentialingDueDate, '') : '',
+          notes: notesParts.join(' | '),
+          locationName: loc?.name || '',
+        };
+      });
+
+      const dataset: ActiveReportDataset = {
+        reportType: activeTab,
+        source: 'system',
+        fileName: `Live Supabase System Import (${activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'})`,
+        importedAt: getNowDateTimeMMDDYYYY(),
+        importedBy: currentAccount?.name || currentAccount?.email || 'Authorized User',
+        reportingPeriod: appliedPeriod,
+        rows: systemRows,
+      };
+
+      const updatedState = await saveSharedReportDataset(activeTab, dataset);
+      setSharedReportsState(updatedState);
       setSelectedSnapshotId('live');
-      setHasLoadedReportData(true);
-      addToast('Imported live operational data directly from Supabase.', 'success');
+      resetActiveTabFiltersForNewDoc(activeTab);
+
+      await logAuditEvent({
+        actor_email: currentAccount?.email || 'system',
+        action: 'IMPORT',
+        table_name: 'reports',
+        record_id: activeTab,
+        new_values: {
+          summary: `Published ${activeTab} system import (${systemRows.length} rows) for all report viewers`,
+          rowCount: systemRows.length,
+        },
+      }).catch(() => {});
+
+      addToast(
+        `Published ${systemRows.length} system rows to ${activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'}. Visible to all users with Reports access until flushed or replaced.`,
+        'success'
+      );
     } catch (err: any) {
       addToast(err?.message || 'Failed to import live data from Supabase.', 'error');
     } finally {
@@ -437,18 +661,33 @@ export const ReportsView: React.FC = () => {
   };
 
   const handleFlushReports = async () => {
+    if (!canFlushReports) {
+      addToast('You do not have permission to flush reports.', 'error');
+      return;
+    }
     setIsFlushing(true);
     try {
-      await clearReportSnapshots();
-      setSavedSnapshots([]);
+      const updatedState = await flushSharedReportDataset(activeTab);
+      setSharedReportsState(updatedState);
       setSelectedSnapshotId('live');
-      setImportedDocxReport(null);
       setDocxParseResult(null);
       setEditableDocxRecords([]);
-      setHasLoadedReportData(false);
-      setTableSearchQuery('');
-      setFilterStage('ALL');
-      addToast('Reports flushed cleanly. Ready for new DOCX upload or system import.', 'info');
+      resetActiveTabFiltersForNewDoc(activeTab);
+
+      await logAuditEvent({
+        actor_email: currentAccount?.email || 'system',
+        action: 'DELETE',
+        table_name: 'reports',
+        record_id: activeTab,
+        new_values: {
+          summary: `Flushed shared ${activeTab} report view`,
+        },
+      }).catch(() => {});
+
+      addToast(
+        `${activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} report flushed cleanly. Ready for new document upload or system import.`,
+        'info'
+      );
     } catch (err: any) {
       addToast(err?.message || 'Failed to flush reports.', 'error');
     } finally {
@@ -457,28 +696,22 @@ export const ReportsView: React.FC = () => {
   };
 
   const handleConfirmDocxImport = async () => {
+    if (!canUploadReports) {
+      addToast('You do not have permission to upload or confirm report documents.', 'error');
+      return;
+    }
     if (editableDocxRecords.length === 0) return;
     try {
       let updatedCount = 0;
-      const replacedRows: Array<{
-        recordId: string;
-        clinicianName: string;
-        npi: string;
-        discipline: string;
-        legalEntity: string;
-        payerName: string;
-        stage: string;
-        submitted: string;
-        approved: string;
-        effective: string;
-        days: number;
-        nextFollowUp: string;
-      }> = [];
+      const replacedRows: ActiveReportRow[] = [];
 
       for (let i = 0; i < editableDocxRecords.length; i++) {
         const extracted = editableDocxRecords[i];
         const provMatch = providers.find((p) => {
           const pName = (p as any).fullName || `${p.firstName} ${p.lastName}`;
+          if (extracted.npi && p.npi && p.npi.replace(/\D/g, '') === extracted.npi.replace(/\D/g, '')) {
+            return true;
+          }
           return (
             pName &&
             extracted.clinicianName &&
@@ -487,32 +720,58 @@ export const ReportsView: React.FC = () => {
           );
         });
 
-        // Match existing record by clinician name and/or payer
+        const matchedEntityByName = extracted.entityName
+          ? entities.find((e) => {
+              const eNames = [e.dba, e.legalName, e.name].filter(Boolean).map((n) => n.toLowerCase());
+              const target = extracted.entityName!.toLowerCase();
+              return eNames.some((n) => n.includes(target) || target.includes(n));
+            })
+          : undefined;
+
+        const matchedPayerByName = extracted.payerName
+          ? payers.find(
+              (p) =>
+                p.name.toLowerCase().includes(extracted.payerName.toLowerCase()) ||
+                extracted.payerName.toLowerCase().includes(p.name.toLowerCase())
+            )
+          : undefined;
+
+        // Match existing record by clinician name/NPI, payer, and entity if present
         const match = records.find((r) => {
           const prov = providers.find((p) => p.id === r.providerId);
           const pay = payers.find((p) => p.id === r.payerId);
           const pName = prov ? ((prov as any).fullName || `${prov.firstName} ${prov.lastName}`) : '';
-          const isProvMatch = pName && extracted.clinicianName && (
-            pName.toLowerCase().includes(extracted.clinicianName.toLowerCase()) ||
-            extracted.clinicianName.toLowerCase().includes(pName.toLowerCase())
+          const isNpiMatch = extracted.npi && prov?.npi && prov.npi.replace(/\D/g, '') === extracted.npi.replace(/\D/g, '');
+          const isProvMatch = isNpiMatch || (
+            pName && extracted.clinicianName && (
+              pName.toLowerCase().includes(extracted.clinicianName.toLowerCase()) ||
+              extracted.clinicianName.toLowerCase().includes(pName.toLowerCase())
+            )
           );
           const isPayMatch = pay?.name && extracted.payerName && (
             pay.name.toLowerCase().includes(extracted.payerName.toLowerCase()) ||
             extracted.payerName.toLowerCase().includes(pay.name.toLowerCase())
           );
-          return isProvMatch && (isPayMatch || !extracted.payerName);
+          const isEntMatch = !matchedEntityByName || r.entityId === matchedEntityByName.id;
+          return isProvMatch && (isPayMatch || !extracted.payerName) && isEntMatch;
         });
 
+        const formattedSub = extracted.submittedDate ? formatDateMMDDYYYY(extracted.submittedDate, '') : '';
+        const formattedAppr = extracted.approvalDate ? formatDateMMDDYYYY(extracted.approvalDate, '') : '';
         const formattedEff = extracted.effectiveDate ? formatDateMMDDYYYY(extracted.effectiveDate, '') : '';
+        const formattedFollowUp = extracted.nextFollowUpDate ? formatDateMMDDYYYY(extracted.nextFollowUpDate, '') : '';
         const formattedRecred = extracted.recredentialingDate ? formatDateMMDDYYYY(extracted.recredentialingDate, '') : '';
 
         if (match) {
           const updates: Partial<CredentialingRecord> = {};
+          if (formattedSub) updates.submissionDate = formattedSub;
+          if (formattedAppr) updates.approvalDate = formattedAppr;
           if (formattedEff) updates.effectiveDate = formattedEff;
+          if (formattedFollowUp) updates.nextFollowUpDate = formattedFollowUp;
           if (formattedRecred) updates.recredentialingDueDate = formattedRecred;
           if (extracted.standardizedStage) updates.stage = extracted.standardizedStage;
           if (extracted.comments.length > 0) {
-            const commentPrefix = `[DOCX ${extracted.commentType || 'General'} - ${getTodayMMDDYYYY()}]: `;
+            const commentPrefix = `[DOCX ${activeTab.toUpperCase()} - ${getTodayMMDDYYYY()}]: `;
             updates.internalNotes = (match.internalNotes ? match.internalNotes + '\n' : '') +
               commentPrefix + extracted.comments.join('; ');
           }
@@ -521,46 +780,86 @@ export const ReportsView: React.FC = () => {
         }
 
         const matchedProv = match ? providers.find((p) => p.id === match.providerId) : provMatch;
-        const matchedEnt = match
-          ? entities.find((e) => e.id === match.entityId)
-          : matchedProv?.primaryEntityId
-          ? entities.find((e) => e.id === matchedProv.primaryEntityId)
-          : undefined;
+        const matchedEnt =
+          matchedEntityByName ||
+          (match ? entities.find((e) => e.id === match.entityId) : undefined) ||
+          (matchedProv?.primaryEntityId ? entities.find((e) => e.id === matchedProv.primaryEntityId) : undefined);
+
+        const resolvedLegalEntity =
+          matchedEnt?.dba ||
+          matchedEnt?.legalName ||
+          matchedEnt?.name ||
+          extracted.entityName ||
+          'Unassigned Entity';
+        const resolvedPayerName =
+          matchedPayerByName?.name ||
+          extracted.payerName ||
+          (match ? payers.find((p) => p.id === match.payerId)?.name : '') ||
+          'Unspecified Insurance';
 
         replacedRows.push({
-          recordId: match?.id || `docx-row-${Date.now()}-${i}`,
+          recordId: match?.id || `docx-${activeTab}-${Date.now()}-${i}`,
           clinicianName: extracted.clinicianName || 'Unknown Clinician',
-          npi: matchedProv?.npi || '—',
-          discipline: match?.discipline || matchedProv?.disciplines?.[0] || 'ABA',
-          legalEntity: matchedEnt?.dba || matchedEnt?.legalName || matchedEnt?.name || 'Imported DOCX Report',
-          payerName: extracted.payerName || '—',
+          npi: extracted.npi || matchedProv?.npi || '—',
+          discipline: extracted.discipline || match?.discipline || matchedProv?.disciplines?.[0] || 'ABA',
+          entityId: matchedEnt?.id || match?.entityId,
+          legalEntity: resolvedLegalEntity,
+          payerId: matchedPayerByName?.id || match?.payerId,
+          payerName: resolvedPayerName,
           stage: extracted.standardizedStage || match?.stage || 'Application Submitted',
-          submitted: match?.submissionDate ? formatDateMMDDYYYY(match.submissionDate, '—') : '—',
-          approved: match?.approvalDate
-            ? formatDateMMDDYYYY(match.approvalDate, '—')
-            : (extracted.standardizedStage === 'Approved' ? (formattedEff || '—') : '—'),
+          submitted: formattedSub || (match?.submissionDate ? formatDateMMDDYYYY(match.submissionDate, '—') : '—'),
+          approved:
+            formattedAppr ||
+            (match?.approvalDate
+              ? formatDateMMDDYYYY(match.approvalDate, '—')
+              : extracted.standardizedStage === 'Approved'
+              ? formattedEff || '—'
+              : '—'),
           effective: formattedEff || (match?.effectiveDate ? formatDateMMDDYYYY(match.effectiveDate, '—') : '—'),
-          days: match?.daysInCurrentStage || 0,
-          nextFollowUp: formattedRecred || (match?.nextFollowUpDate ? formatDateMMDDYYYY(match.nextFollowUpDate, '—') : '—'),
+          days: typeof extracted.daysInStage === 'number' ? extracted.daysInStage : (match?.daysInCurrentStage || 0),
+          nextFollowUp:
+            formattedFollowUp ||
+            formattedRecred ||
+            (match?.nextFollowUpDate ? formatDateMMDDYYYY(match.nextFollowUpDate, '—') : '—'),
+          recredentialingDate: formattedRecred || (match?.recredentialingDueDate ? formatDateMMDDYYYY(match.recredentialingDueDate, '') : ''),
+          notes: extracted.comments.join('; ') || match?.internalNotes || '',
+          locationName: extracted.locationName || '',
         });
       }
 
-      // Clear previous stale snapshots & replace current Reports view with imported DOCX report
-      await clearReportSnapshots();
-      setSavedSnapshots([]);
-      setSelectedSnapshotId('live');
-      setImportedDocxReport({
-        fileName: docxParseResult?.fileName || 'Imported Report.docx',
+      const dataset: ActiveReportDataset = {
+        reportType: activeTab,
+        source: 'docx',
+        fileName: docxParseResult?.fileName || `Imported_${activeTab}_Report.docx`,
         importedAt: getNowDateTimeMMDDYYYY(),
+        importedBy: currentAccount?.name || currentAccount?.email || 'Authorized User',
+        reportingPeriod: appliedPeriod,
         rows: replacedRows,
-      });
-      setHasLoadedReportData(true);
+      };
+
+      const updatedState = await saveSharedReportDataset(activeTab, dataset);
+      setSharedReportsState(updatedState);
+      setSelectedSnapshotId('live');
+      resetActiveTabFiltersForNewDoc(activeTab);
 
       setShowDocxConfirmModal(false);
       setDocxParseResult(null);
       setEditableDocxRecords([]);
+
+      await logAuditEvent({
+        actor_email: currentAccount?.email || 'system',
+        action: 'DOCUMENT_UPLOAD',
+        table_name: 'reports',
+        record_id: activeTab,
+        new_values: {
+          summary: `Published ${activeTab} DOCX report "${dataset.fileName}" (${replacedRows.length} rows, ${updatedCount} Supabase updates)`,
+          fileName: dataset.fileName,
+          rowCount: replacedRows.length,
+        },
+      }).catch(() => {});
+
       addToast(
-        `Replaced report view with ${replacedRows.length} rows from DOCX (${updatedCount} existing Supabase records updated).`,
+        `Published ${replacedRows.length} rows to ${activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} for all tagged report viewers (${updatedCount} Supabase records updated).`,
         'success'
       );
     } catch (err: any) {
@@ -569,108 +868,312 @@ export const ReportsView: React.FC = () => {
   };
 
   // --------------------------------------------------------------------------
-  // ACTIVE DATA RESOLUTION (Live filtered records vs Historical Snapshot)
+  // ACTIVE DATA RESOLUTION (Shared Weekly/Monthly Dataset vs Historical Snapshot)
   // --------------------------------------------------------------------------
   const activeSnapshot = useMemo(() => {
     if (selectedSnapshotId === 'live') return null;
     return savedSnapshots.find((s) => s.id === selectedSnapshotId) || null;
   }, [selectedSnapshotId, savedSnapshots]);
 
-  // Filter live records according to applied date field & range AND global multi-select filters
-  const liveFilteredRecords = useMemo(() => {
+  // Entities the current user account is permitted to view
+  const accessibleEntities = useMemo(() => {
+    return entities.filter((e) => canViewEntity(currentAccount, e.id));
+  }, [entities, currentAccount]);
+
+  const hasMultipleLinkedEntities = accessibleEntities.length > 1;
+
+  // Base rows for the active tab before filters (strictly scoped by entity access)
+  const baseActiveRows: ActiveReportRow[] = useMemo(() => {
+    const rawRows: ActiveReportRow[] = activeSnapshot
+      ? activeSnapshot.rows.map((r) => ({ ...r }))
+      : activeDataset?.rows || [];
+
+    const matchesEntityRecord = (row: ActiveReportRow, ent: (typeof entities)[number]) => {
+      if (row.entityId && row.entityId === ent.id) return true;
+      const rowEntName = (row.legalEntity || '').toLowerCase().trim();
+      if (!rowEntName) return false;
+      const candidates = [ent.dba, ent.legalName, ent.name, ent.id]
+        .filter(Boolean)
+        .map((s) => String(s).toLowerCase().trim());
+      return candidates.some((c) => c === rowEntName || rowEntName.includes(c) || c.includes(rowEntName));
+    };
+
+    return rawRows.filter((row) => {
+      // Single-entity accounts strictly see only their 1 linked entity
+      if (accessibleEntities.length === 1) {
+        return matchesEntityRecord(row, accessibleEntities[0]);
+      }
+
+      if (row.entityId) {
+        return canViewEntity(currentAccount, row.entityId);
+      }
+
+      // If row came from DOCX without an entityId, check allowedEntities by entity name if account is entity-restricted
+      if (
+        currentAccount &&
+        !isAdminAccount(currentAccount) &&
+        !isDeveloper(currentAccount) &&
+        Array.isArray(currentAccount.allowedEntities) &&
+        currentAccount.allowedEntities.length > 0
+      ) {
+        return accessibleEntities.some((ent) => matchesEntityRecord(row, ent));
+      }
+
+      return true;
+    });
+  }, [activeSnapshot, activeDataset, currentAccount, entities, accessibleEntities]);
+
+  // Dynamic Entity & Insurance filter options combining DB entities/payers and rows in activeDataset
+  const entityFilterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    accessibleEntities.forEach((e) => {
+      const label = e.dba || e.legalName || e.name;
+      if (label) map.set(label.toLowerCase(), label);
+    });
+    if (hasMultipleLinkedEntities) {
+      baseActiveRows.forEach((row) => {
+        if (row.legalEntity && row.legalEntity !== '—') {
+          const key = row.legalEntity.toLowerCase();
+          if (!map.has(key)) map.set(key, row.legalEntity);
+        }
+      });
+    }
+    return Array.from(map.values())
+      .sort((a, b) => a.localeCompare(b))
+      .map((name) => ({ value: name, label: name }));
+  }, [accessibleEntities, hasMultipleLinkedEntities, baseActiveRows]);
+
+  const payerFilterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    payers
+      .filter((p) => p.active !== false && p.status !== 'Legacy' && p.isApproved !== false)
+      .forEach((p) => {
+        if (p.name) map.set(p.name.toLowerCase(), p.name);
+      });
+    baseActiveRows.forEach((row) => {
+      if (row.payerName && row.payerName !== '—') {
+        const key = row.payerName.toLowerCase();
+        if (!map.has(key)) map.set(key, row.payerName);
+      }
+    });
+    return Array.from(map.values())
+      .sort((a, b) => a.localeCompare(b))
+      .map((name) => ({ value: name, label: name }));
+  }, [payers, baseActiveRows]);
+
+  const stageFilterOptions = useMemo(() => {
+    const defaults = [
+      'Intake',
+      'Documents Pending',
+      'Documents Complete',
+      'Application Preparation',
+      'CAQH Pending',
+      'PAVE Pending',
+      'Application Submitted',
+      'Payer Review',
+      'Resubmitted',
+      'Additional Documents Requested',
+      'Correction Required',
+      'Approved',
+      'Linking Pending',
+      'Linked',
+      'Effective',
+      'Recredentialing Due',
+      'Overdue',
+      'Closed / Not Contracted',
+    ];
+    const set = new Set<string>(defaults);
+    baseActiveRows.forEach((r) => {
+      if (r.stage) set.add(r.stage);
+    });
+    return Array.from(set).map((s) => ({ value: s, label: s }));
+  }, [baseActiveRows]);
+
+  // Helper to resolve a date string from ActiveReportRow by appliedDateField
+  const getRowDateForField = (row: ActiveReportRow, field: string): string => {
+    if (field === 'submissionDate') return row.submitted;
+    if (field === 'approvalDate') return row.approved;
+    if (field === 'effectiveDate') return row.effective;
+    if (field === 'nextFollowUpDate') return row.nextFollowUp;
+    if (field === 'recredentialingDueDate') return row.recredentialingDate || row.nextFollowUp;
+    return row.effective !== '—' ? row.effective : row.submitted;
+  };
+
+  // Filtered rows (applies Entity, Insurance, Discipline, Stage, Date Range, Quick Chip, and Search to BOTH DOCX and System imports)
+  const displayedTableRows: ActiveReportRow[] = useMemo(() => {
     const startKey = appliedStartDate ? toComparableDateKey(appliedStartDate) : '';
     const endKey = appliedEndDate ? toComparableDateKey(appliedEndDate) : '';
 
-    return records.filter((r) => {
-      // 1. Date filtering (chronological YYYY-MM-DD key comparison supporting MM-DD-YYYY values)
+    return baseActiveRows.filter((row) => {
+      // 1. Date filtering
       if (appliedDateField !== 'all') {
-        const dateVal = (r as any)[appliedDateField];
-        if (!dateVal) return false;
+        const dateVal = getRowDateForField(row, appliedDateField);
+        if (!dateVal || dateVal === '—') return false;
         const dateKey = toComparableDateKey(String(dateVal));
         if (!dateKey) return false;
         if (startKey && dateKey < startKey) return false;
         if (endKey && dateKey > endKey) return false;
       }
 
-      // 2. Discipline multi-select
-      if (selectedDisciplines.length > 0 && !selectedDisciplines.includes(r.discipline)) {
+      // 2. Discipline filter
+      if (selectedDisciplines.length > 0) {
+        const rowDisc = (row.discipline || '').toUpperCase();
+        if (!selectedDisciplines.some((d) => rowDisc.includes(d.toUpperCase()))) {
+          return false;
+        }
+      }
+
+      // 3. Entity filter (only applied when account has >1 linked entity)
+      if (hasMultipleLinkedEntities && selectedEntities.length > 0) {
+        const rowEntLower = (row.legalEntity || '').toLowerCase();
+        const matchesEnt = selectedEntities.some(
+          (sel) => sel.toLowerCase() === rowEntLower || sel === row.entityId
+        );
+        if (!matchesEnt) return false;
+      }
+
+      // 4. Clinic Location filter
+      if (selectedClinics.length > 0 && row.locationName) {
+        if (!selectedClinics.some((c) => row.locationName!.toLowerCase().includes(c.toLowerCase()))) {
+          return false;
+        }
+      }
+
+      // 5. Insurance Payer filter
+      if (selectedPayers.length > 0) {
+        const rowPayLower = (row.payerName || '').toLowerCase();
+        const matchesPay = selectedPayers.some(
+          (sel) => sel.toLowerCase() === rowPayLower || sel === row.payerId
+        );
+        if (!matchesPay) return false;
+      }
+
+      // 6. Stage multi-select
+      if (selectedStages.length > 0 && !selectedStages.includes(row.stage)) {
         return false;
       }
 
-      // 3. Entity multi-select
-      if (selectedEntities.length > 0 && !selectedEntities.includes(r.entityId)) {
-        return false;
+      // 7. Quick Stage chip
+      if (filterStage !== 'ALL') {
+        if (filterStage === 'SUBMITTED' && !['Application Submitted', 'Resubmitted', 'Payer Review'].includes(row.stage)) return false;
+        if (filterStage === 'APPROVED' && !['Approved', 'Linked', 'Effective', 'Payer Approved / In-Network'].includes(row.stage)) return false;
+        if (filterStage === 'INTAKE' && !['Intake', 'Documents Pending', 'Documents Complete'].includes(row.stage)) return false;
+        if (filterStage === 'OVERDUE' && row.stage !== 'Overdue') return false;
+        if (filterStage === 'FOLLOW_UP' && (!row.nextFollowUp || row.nextFollowUp === '—')) return false;
       }
 
-      // 4. Clinic Location multi-select
-      if (selectedClinics.length > 0 && !selectedClinics.includes(r.locationId)) {
-        return false;
-      }
-
-      // 5. Payer multi-select
-      if (selectedPayers.length > 0 && !selectedPayers.includes(r.payerId)) {
-        return false;
-      }
-
-      // 6. Stage / Status multi-select
-      if (selectedStages.length > 0 && !selectedStages.includes(r.stage)) {
-        return false;
+      // 8. Search query across Clinician, NPI, Insurance, Entity, Discipline, Stage, Notes/Comments
+      if (tableSearchQuery.trim()) {
+        const q = tableSearchQuery.toLowerCase();
+        return (
+          row.clinicianName.toLowerCase().includes(q) ||
+          row.npi.toLowerCase().includes(q) ||
+          row.payerName.toLowerCase().includes(q) ||
+          row.discipline.toLowerCase().includes(q) ||
+          row.legalEntity.toLowerCase().includes(q) ||
+          row.stage.toLowerCase().includes(q) ||
+          (row.notes || '').toLowerCase().includes(q)
+        );
       }
 
       return true;
     });
   }, [
-    records,
+    baseActiveRows,
     appliedDateField,
     appliedStartDate,
     appliedEndDate,
     selectedDisciplines,
     selectedEntities,
+    hasMultipleLinkedEntities,
     selectedClinics,
     selectedPayers,
-    selectedStages
+    selectedStages,
+    filterStage,
+    tableSearchQuery,
   ]);
 
+  // Group filtered rows: Per Legal Entity -> First by Insurance Payer -> Clinicians under credentialing
+  const groupedReportByEntity = useMemo(() => {
+    const entityMap = new Map<
+      string,
+      {
+        entityName: string;
+        payerMap: Map<string, ActiveReportRow[]>;
+        totalClinicians: number;
+        approvedCount: number;
+        submittedCount: number;
+        overdueCount: number;
+      }
+    >();
+
+    displayedTableRows.forEach((row) => {
+      const entityName = row.legalEntity || 'Unassigned Entity';
+      const payerName = row.payerName || 'Unspecified Insurance';
+
+      if (!entityMap.has(entityName)) {
+        entityMap.set(entityName, {
+          entityName,
+          payerMap: new Map<string, ActiveReportRow[]>(),
+          totalClinicians: 0,
+          approvedCount: 0,
+          submittedCount: 0,
+          overdueCount: 0,
+        });
+      }
+
+      const entBucket = entityMap.get(entityName)!;
+      if (!entBucket.payerMap.has(payerName)) {
+        entBucket.payerMap.set(payerName, []);
+      }
+      entBucket.payerMap.get(payerName)!.push(row);
+
+      entBucket.totalClinicians += 1;
+      if (['Approved', 'Linked', 'Effective', 'Payer Approved / In-Network'].includes(row.stage)) {
+        entBucket.approvedCount += 1;
+      } else if (['Application Submitted', 'Resubmitted', 'Payer Review'].includes(row.stage)) {
+        entBucket.submittedCount += 1;
+      } else if (row.stage === 'Overdue') {
+        entBucket.overdueCount += 1;
+      }
+    });
+
+    return Array.from(entityMap.values())
+      .sort((a, b) => a.entityName.localeCompare(b.entityName))
+      .map((ent) => ({
+        entityName: ent.entityName,
+        totalClinicians: ent.totalClinicians,
+        approvedCount: ent.approvedCount,
+        submittedCount: ent.submittedCount,
+        overdueCount: ent.overdueCount,
+        payers: Array.from(ent.payerMap.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([payerName, rows]) => ({
+            payerName,
+            rows: [...rows].sort((a, b) => a.clinicianName.localeCompare(b.clinicianName)),
+            approvedCount: rows.filter((r) => ['Approved', 'Linked', 'Effective', 'Payer Approved / In-Network'].includes(r.stage)).length,
+            submittedCount: rows.filter((r) => ['Application Submitted', 'Resubmitted', 'Payer Review'].includes(r.stage)).length,
+            overdueCount: rows.filter((r) => r.stage === 'Overdue').length,
+          })),
+      }));
+  }, [displayedTableRows]);
+
   // --------------------------------------------------------------------------
-  // SIX PRESERVED KPI CALCULATIONS (Identical to reference executive report)
+  // DYNAMIC KPI CALCULATIONS (Updates live from filtered Weekly/Monthly rows)
   // --------------------------------------------------------------------------
   const computedKpis = useMemo(() => {
-    if (importedDocxReport) {
-      const rows = importedDocxReport.rows;
-      const activeIntakes = rows.filter((r) => ['Intake', 'Documents Pending', 'Documents Complete'].includes(r.stage)).length;
-      const appPrep = rows.filter((r) => r.stage === 'Application Preparation').length;
-      const submittedToPayers = rows.filter((r) => ['Application Submitted', 'Resubmitted', 'Payer Review'].includes(r.stage)).length;
-      const followUpsDue = rows.filter((r) => r.nextFollowUp && r.nextFollowUp !== '—' && !['Approved', 'Linked', 'Effective', 'Closed / Not Contracted'].includes(r.stage)).length;
-      const approvedActive = rows.filter((r) => ['Approved', 'Linked', 'Effective', 'Payer Approved / In-Network'].includes(r.stage)).length;
-      const overdueDelayed = rows.filter((r) => r.stage === 'Overdue').length;
-      const totalDays = rows.reduce((sum, r) => sum + (r.days || 0), 0);
-      return {
-        activeIntakes,
-        appPrep,
-        submittedToPayers,
-        followUpsDue,
-        approvedActive,
-        overdueDelayed,
-        totalRecords: rows.length,
-        averageCycleDays: rows.length > 0 ? Math.round(totalDays / rows.length) : 0,
-      };
-    }
-
-    if (activeSnapshot) {
-      // Freeze exact historical snapshot numbers — never recalculate from live data!
+    if (activeSnapshot && selectedEntities.length === 0 && selectedPayers.length === 0 && selectedDisciplines.length === 0 && selectedStages.length === 0 && !tableSearchQuery.trim()) {
       return activeSnapshot.kpis;
     }
 
-    const recs = liveFilteredRecords;
-    const activeIntakes = recs.filter((r) => ['Intake', 'Documents Pending', 'Documents Complete'].includes(r.stage)).length;
-    const appPrep = recs.filter((r) => r.stage === 'Application Preparation').length;
-    const submittedToPayers = recs.filter((r) => ['Application Submitted', 'Resubmitted', 'Payer Review'].includes(r.stage)).length;
-    const followUpsDue = recs.filter((r) => r.nextFollowUpDate && !['Approved', 'Linked', 'Effective', 'Closed / Not Contracted'].includes(r.stage)).length;
-    const approvedActive = recs.filter((r) => ['Approved', 'Linked', 'Effective', 'Payer Approved / In-Network'].includes(r.stage)).length;
-    const overdueDelayed = recs.filter((r) => r.isOverdue || r.stage === 'Overdue' || (r.externalDelayDays && r.externalDelayDays > 0)).length;
-
-    const totalDays = recs.reduce((sum, r) => sum + (r.daysInCurrentStage || 0), 0);
-    const avgDays = recs.length > 0 ? Math.round(totalDays / recs.length) : (kpis.averageCredentialingCycleDays || 58);
+    const rows = displayedTableRows;
+    const activeIntakes = rows.filter((r) => ['Intake', 'Documents Pending', 'Documents Complete'].includes(r.stage)).length;
+    const appPrep = rows.filter((r) => r.stage === 'Application Preparation').length;
+    const submittedToPayers = rows.filter((r) => ['Application Submitted', 'Resubmitted', 'Payer Review'].includes(r.stage)).length;
+    const followUpsDue = rows.filter((r) => r.nextFollowUp && r.nextFollowUp !== '—' && !['Approved', 'Linked', 'Effective', 'Closed / Not Contracted'].includes(r.stage)).length;
+    const approvedActive = rows.filter((r) => ['Approved', 'Linked', 'Effective', 'Payer Approved / In-Network'].includes(r.stage)).length;
+    const overdueDelayed = rows.filter((r) => r.stage === 'Overdue').length;
+    const totalDays = rows.reduce((sum, r) => sum + (r.days || 0), 0);
 
     return {
       activeIntakes,
@@ -679,118 +1182,19 @@ export const ReportsView: React.FC = () => {
       followUpsDue,
       approvedActive,
       overdueDelayed,
-      totalRecords: recs.length,
-      averageCycleDays: avgDays,
+      totalRecords: rows.length,
+      averageCycleDays: rows.length > 0 ? Math.round(totalDays / rows.length) : 0,
     };
-  }, [importedDocxReport, activeSnapshot, liveFilteredRecords, kpis.averageCredentialingCycleDays]);
-
-  // --------------------------------------------------------------------------
-  // ENROLLMENT TABLE ROWS (All 11 Preserved Columns)
-  // --------------------------------------------------------------------------
-  const displayedTableRows = useMemo(() => {
-    if (importedDocxReport) {
-      return importedDocxReport.rows.filter((row) => {
-        if (filterStage !== 'ALL') {
-          if (filterStage === 'SUBMITTED' && !['Application Submitted', 'Resubmitted', 'Payer Review'].includes(row.stage)) return false;
-          if (filterStage === 'APPROVED' && !['Approved', 'Linked', 'Effective'].includes(row.stage)) return false;
-          if (filterStage === 'INTAKE' && !['Intake', 'Documents Pending', 'Documents Complete'].includes(row.stage)) return false;
-          if (filterStage === 'OVERDUE' && row.stage !== 'Overdue') return false;
-          if (filterStage === 'FOLLOW_UP' && (!row.nextFollowUp || row.nextFollowUp === '—')) return false;
-        }
-        if (tableSearchQuery.trim()) {
-          const q = tableSearchQuery.toLowerCase();
-          return (
-            row.clinicianName.toLowerCase().includes(q) ||
-            row.npi.includes(q) ||
-            row.payerName.toLowerCase().includes(q) ||
-            row.discipline.toLowerCase().includes(q) ||
-            row.legalEntity.toLowerCase().includes(q)
-          );
-        }
-        return true;
-      });
-    }
-
-    if (activeSnapshot) {
-      // Historical Snapshot Rows
-      return activeSnapshot.rows.filter((row) => {
-        if (filterStage !== 'ALL') {
-          if (filterStage === 'SUBMITTED' && !['Application Submitted', 'Resubmitted', 'Payer Review'].includes(row.stage)) return false;
-          if (filterStage === 'APPROVED' && !['Approved', 'Linked', 'Effective'].includes(row.stage)) return false;
-          if (filterStage === 'INTAKE' && !['Intake', 'Documents Pending', 'Documents Complete'].includes(row.stage)) return false;
-        }
-        if (tableSearchQuery.trim()) {
-          const q = tableSearchQuery.toLowerCase();
-          return (
-            row.clinicianName.toLowerCase().includes(q) ||
-            row.npi.includes(q) ||
-            row.payerName.toLowerCase().includes(q) ||
-            row.discipline.toLowerCase().includes(q) ||
-            row.legalEntity.toLowerCase().includes(q)
-          );
-        }
-        return true;
-      });
-    }
-
-    // Live Records Rows
-    return liveFilteredRecords
-      .filter((r) => {
-        if (filterStage !== 'ALL') {
-          if (filterStage === 'SUBMITTED' && !['Application Submitted', 'Resubmitted', 'Payer Review'].includes(r.stage)) return false;
-          if (filterStage === 'APPROVED' && !['Approved', 'Linked', 'Effective'].includes(r.stage)) return false;
-          if (filterStage === 'OVERDUE' && !r.isOverdue) return false;
-          if (filterStage === 'FOLLOW_UP' && !r.nextFollowUpDate) return false;
-        }
-
-        if (tableSearchQuery.trim()) {
-          const q = tableSearchQuery.toLowerCase();
-          const prov = providers.find((p) => p.id === r.providerId);
-          const pay = payers.find((p) => p.id === r.payerId);
-          const ent = entities.find((e) => e.id === r.entityId);
-          const provName = prov?.fullName || `${prov?.firstName} ${prov?.lastName}`;
-          return (
-            (provName && provName.toLowerCase().includes(q)) ||
-            (prov?.npi && prov.npi.includes(q)) ||
-            (pay?.name && pay.name.toLowerCase().includes(q)) ||
-            (r.discipline && r.discipline.toLowerCase().includes(q)) ||
-            (ent?.legalName && ent.legalName.toLowerCase().includes(q)) ||
-            (ent?.dba && ent.dba.toLowerCase().includes(q))
-          );
-        }
-
-        return true;
-      })
-      .map((r) => {
-        const prov = providers.find((p) => p.id === r.providerId);
-        const pay = payers.find((p) => p.id === r.payerId);
-        const ent = entities.find((e) => e.id === r.entityId);
-
-        const clinicianName = prov ? ((prov as any).fullName || `${prov.firstName} ${prov.lastName}`) : 'N/A';
-        const legalEntity = ent?.dba || ent?.legalName || ent?.name || 'Proficio Therapy Services, LLC';
-
-        return {
-          recordId: r.id,
-          clinicianName,
-          npi: prov?.npi || '—',
-          discipline: r.discipline || 'Speech',
-          legalEntity,
-          payerName: pay?.name || '—',
-          stage: r.stage,
-          submitted: r.submissionDate ? formatDateMMDDYYYY(r.submissionDate, '—') : '—',
-          approved: r.approvalDate ? formatDateMMDDYYYY(r.approvalDate, '—') : '—',
-          effective: r.effectiveDate ? formatDateMMDDYYYY(r.effectiveDate, '—') : '—',
-          days: r.daysInCurrentStage || 0,
-          nextFollowUp: r.nextFollowUpDate ? formatDateMMDDYYYY(r.nextFollowUpDate, '—') : '—',
-        };
-      });
-  }, [importedDocxReport, activeSnapshot, liveFilteredRecords, providers, payers, entities, filterStage, tableSearchQuery]);
+  }, [activeSnapshot, displayedTableRows, selectedEntities, selectedPayers, selectedDisciplines, selectedStages, tableSearchQuery]);
 
   // Missing date count helper
   const missingDateCount = useMemo(() => {
     if (appliedDateField === 'all') return 0;
-    return records.filter((r) => !(r as any)[appliedDateField]).length;
-  }, [records, appliedDateField]);
+    return baseActiveRows.filter((r) => {
+      const val = getRowDateForField(r, appliedDateField);
+      return !val || val === '—';
+    }).length;
+  }, [baseActiveRows, appliedDateField]);
 
   // --------------------------------------------------------------------------
   // GOOGLE SHEETS ACTIONS
@@ -1375,43 +1779,68 @@ export const ReportsView: React.FC = () => {
     }
   };
 
-  // Export CSV
+  // Export CSV (Grouped cleanly by Entity -> Insurance -> Clinician)
   const handleExportCsv = () => {
-    const headers = ['Record ID', 'Clinician Name', 'NPI', 'Discipline', 'Legal Entity', 'Payer Name', 'Stage', 'Submitted', 'Approved', 'Effective', 'Days in Stage', 'Next Follow-Up'];
-    const rows = displayedTableRows.map((r) => [
-      r.recordId,
-      `"${r.clinicianName}"`,
+    const headers = [
+      'Report Type',
+      'Legal Entity',
+      'Insurance Payer',
+      'Clinician Name',
+      'NPI',
+      'Discipline',
+      'Stage',
+      'Submitted Date',
+      'Approval Date',
+      'Effective Date',
+      'Next Follow-Up Date',
+      'Days in Stage',
+      'Notes / Comments',
+    ];
+    const sortedRows = [...displayedTableRows].sort(
+      (a, b) =>
+        a.legalEntity.localeCompare(b.legalEntity) ||
+        a.payerName.localeCompare(b.payerName) ||
+        a.clinicianName.localeCompare(b.clinicianName)
+    );
+    const rows = sortedRows.map((r) => [
+      activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review',
+      `"${(r.legalEntity || '').replace(/"/g, '""')}"`,
+      `"${(r.payerName || '').replace(/"/g, '""')}"`,
+      `"${(r.clinicianName || '').replace(/"/g, '""')}"`,
       r.npi,
       r.discipline,
-      `"${r.legalEntity}"`,
-      `"${r.payerName}"`,
-      `"${r.stage}"`,
+      `"${(r.stage || '').replace(/"/g, '""')}"`,
       r.submitted,
       r.approved,
       r.effective,
-      r.days,
       r.nextFollowUp,
+      r.days,
+      `"${(r.notes || '').replace(/"/g, '""')}"`,
     ]);
 
     const csvContent = [
-      `# PROFICIO THERAPY SERVICES - EXECUTIVE CREDENTIALING REPORT`,
-      `# Period: ${appliedPeriod} | Date: ${todayStr} | Scope: PTS LLC & PSTG INC`,
-      `# Snapshot Status: ${activeSnapshot ? `Historical Snapshot (v${activeSnapshot.version})` : 'Live Operational Roster'}`,
+      `# PROFICIO THERAPY SERVICES - ${activeTab === 'weekly' ? 'WEEKLY STATUS' : 'MONTHLY REVIEW'} CREDENTIALING REPORT`,
+      `# Period: ${appliedPeriod} | Date: ${todayStr} | Published: ${activeDataset?.importedAt || todayStr}`,
       headers.join(','),
       ...rows.map((row) => row.join(',')),
     ].join('\n');
 
-    triggerFileDownload(csvContent, `Proficio_Executive_Report_${appliedPeriod.replace(/[^a-zA-Z0-9]/g, '_')}_${todayStr}.csv`);
+    triggerFileDownload(
+      csvContent,
+      `Proficio_${activeTab === 'weekly' ? 'Weekly_Status' : 'Monthly_Review'}_Report_${todayStr}.csv`
+    );
   };
 
   const handlePrint = () => {
     window.print();
   };
 
+  const hasVisibleReportData = Boolean(activeDataset || activeSnapshot);
+
   return (
     <div className="space-y-6 pb-16">
       {/* ========================================================================= */}
-      {/* 1. TOP HEADER & MAIN TAB SWITCHER                                         */}
+      {/* 1. TOP HEADER & SEPARATE WEEKLY / MONTHLY TAB SWITCHER                    */}
       {/* ========================================================================= */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col xl:flex-row xl:items-center justify-between gap-4 print:hidden">
         <div className="flex items-center space-x-3.5">
@@ -1423,88 +1852,110 @@ export const ReportsView: React.FC = () => {
               Executive Credentialing Reports
             </h2>
             <p className="text-xs text-slate-500">
-              Proficio Speech Therapy Group &bull; Proficio Therapy Services &bull; AGES Learning Solutions &bull; Official Roster Hub
+              Separate Weekly Status &amp; Monthly Review Reports &bull; Shared Persistent Workspace
             </p>
           </div>
         </div>
 
-        {/* Tab Switcher & Quick Actions */}
+        {/* Tab Switcher & Permission-Gated Quick Actions */}
         <div className="flex flex-wrap items-center gap-2">
-          {/* Main View Tabs */}
+          {/* Separate Weekly & Monthly Tabs */}
           <div className="flex bg-slate-100 p-1 rounded-xl text-xs font-semibold">
             <button
-              onClick={() => {
-                setActiveTab('weekly');
-                handlePeriodPresetChange(`Week ${currentWeekNum} • Current Year ${currentYear}`);
-              }}
+              type="button"
+              onClick={() => handleSwitchReportTab('weekly')}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center space-x-1.5 ${
                 activeTab === 'weekly' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <CalendarDays className="w-3.5 h-3.5 text-[#2B4C9D]" />
               <span>Weekly Status</span>
+              {sharedReportsState.weekly && (
+                <span className="px-1.5 py-0.2 bg-blue-100 text-[#2B4C9D] rounded text-[10px] font-extrabold">
+                  {sharedReportsState.weekly.rows.length}
+                </span>
+              )}
             </button>
             <button
-              onClick={() => {
-                setActiveTab('monthly');
-                handlePeriodPresetChange('October 2026');
-              }}
+              type="button"
+              onClick={() => handleSwitchReportTab('monthly')}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center space-x-1.5 ${
                 activeTab === 'monthly' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Award className="w-3.5 h-3.5 text-emerald-600" />
               <span>Monthly Review</span>
+              {sharedReportsState.monthly && (
+                <span className="px-1.5 py-0.2 bg-emerald-100 text-emerald-800 rounded text-[10px] font-extrabold">
+                  {sharedReportsState.monthly.rows.length}
+                </span>
+              )}
             </button>
           </div>
 
           {/* Quick Actions */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleImportFromSystem}
-              disabled={isImportingFromSystem}
-              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
-              title="Pull latest live credentialing data from Supabase and replace current report view"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isImportingFromSystem ? 'animate-spin' : ''}`} />
-              <span>{isImportingFromSystem ? 'Importing...' : 'Import from System'}</span>
-            </button>
+            {canUploadReports && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleImportFromSystem}
+                  disabled={isImportingFromSystem}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
+                  title={`Publish live system data into ${activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} for all report viewers`}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isImportingFromSystem ? 'animate-spin' : ''}`} />
+                  <span>{isImportingFromSystem ? 'Importing...' : 'Import from System'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => docxFileInputRef.current?.click()}
+                  disabled={isParsingDocx}
+                  className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
+                  title={`Upload ${activeTab === 'weekly' ? 'Weekly' : 'Monthly'} status report (.docx) to publish to all report viewers`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{isParsingDocx ? 'Parsing DOCX...' : 'Import DOCX'}</span>
+                </button>
+                <input
+                  ref={docxFileInputRef}
+                  type="file"
+                  accept=".docx"
+                  className="hidden"
+                  onChange={handleDocxFileUpload}
+                />
+              </>
+            )}
+
+            {canFlushReports && (
+              <button
+                type="button"
+                onClick={handleFlushReports}
+                disabled={isFlushing || !activeDataset}
+                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                title={`Flush ${activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} report so new documents can be added`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isFlushing ? 'Flushing...' : `Flush ${activeTab === 'weekly' ? 'Weekly' : 'Monthly'}`}</span>
+              </button>
+            )}
 
             <button
               type="button"
-              onClick={() => docxFileInputRef.current?.click()}
-              disabled={isParsingDocx}
-              className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
-              title="Upload status report (.docx) to replace report data and update Supabase"
+              onClick={() => syncSharedReportsFromServer(true)}
+              disabled={isRefreshingSharedState}
+              className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center space-x-1 cursor-pointer transition-colors"
+              title="Check for newly published Weekly/Monthly reports"
             >
-              <FileText className="w-3.5 h-3.5" />
-              <span>{isParsingDocx ? 'Parsing DOCX...' : 'Import DOCX'}</span>
-            </button>
-            <input
-              ref={docxFileInputRef}
-              type="file"
-              accept=".docx"
-              className="hidden"
-              onChange={handleDocxFileUpload}
-            />
-
-            <button
-              type="button"
-              onClick={handleFlushReports}
-              disabled={isFlushing || (!hasLoadedReportData && !importedDocxReport)}
-              className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-              title="Clear current reports so new documents can be imported cleanly"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{isFlushing ? 'Flushing...' : 'Flush Reports'}</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingSharedState ? 'animate-spin' : ''}`} />
             </button>
 
             <button
               onClick={handleExportCsv}
-              disabled={!hasLoadedReportData && !importedDocxReport}
+              disabled={!hasVisibleReportData}
               className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              title="Download raw report data as CSV"
+              title="Download grouped report data as CSV"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export CSV</span>
@@ -1512,7 +1963,7 @@ export const ReportsView: React.FC = () => {
 
             <button
               onClick={handlePrint}
-              disabled={!hasLoadedReportData && !importedDocxReport}
+              disabled={!hasVisibleReportData}
               className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -1522,61 +1973,81 @@ export const ReportsView: React.FC = () => {
         </div>
       </div>
 
-      {importedDocxReport && (
-        <div className="bg-sky-50 border border-sky-200 px-4 py-3 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-sky-900 print:hidden">
-          <div className="flex items-center space-x-2">
-            <FileCheck className="w-4 h-4 text-sky-600 shrink-0" />
+      {/* Published Source Banner for Active Tab (Weekly or Monthly) */}
+      {activeDataset && (
+        <div
+          className={`px-4 py-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs print:hidden ${
+            activeDataset.source === 'docx'
+              ? 'bg-sky-50 border-sky-200 text-sky-900'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          }`}
+        >
+          <div className="flex items-center space-x-2.5">
+            <FileCheck className={`w-4 h-4 shrink-0 ${activeDataset.source === 'docx' ? 'text-sky-600' : 'text-emerald-600'}`} />
             <span>
-              <strong>Viewing Imported DOCX Report:</strong> {importedDocxReport.fileName} ({importedDocxReport.rows.length} rows • Imported {importedDocxReport.importedAt}). Previous snapshots were cleared.
+              <strong>
+                {activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} Published Dataset:
+              </strong>{' '}
+              {activeDataset.fileName || (activeDataset.source === 'docx' ? 'Imported DOCX' : 'System Roster')} (
+              {activeDataset.rows.length} rows &bull; Published {activeDataset.importedAt} by{' '}
+              <strong>{activeDataset.importedBy}</strong>). Persisted for all users with Reports access until flushed or replaced.
             </span>
           </div>
-          <div className="flex items-center space-x-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleImportFromSystem}
-              className="px-3 py-1.5 bg-[#2B4C9D] hover:bg-[#203a7a] text-white rounded-lg font-bold text-xs flex items-center space-x-1.5 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Import from System (Live Supabase)</span>
-            </button>
-          </div>
+          {!canUploadReports && !canFlushReports && (
+            <span className="px-2.5 py-1 rounded-lg bg-white/80 border border-slate-200 text-slate-700 font-bold text-[11px] shrink-0">
+              Read-Only Access
+            </span>
+          )}
         </div>
       )}
 
       {/* ========================================================================= */}
-      {/* 3. CLEAN EMPTY STATE UNTIL DOCX UPLOADED OR SYSTEM IMPORT CLICKED          */}
+      {/* 3. CLEAN EMPTY STATE UNTIL AUTHORIZED USER PUBLISHES WEEKLY OR MONTHLY    */}
       {/* ========================================================================= */}
-      {!hasLoadedReportData && !importedDocxReport ? (
+      {isLoadingSharedState ? (
+        <div className="bg-white p-12 rounded-2xl border border-slate-200 shadow-xs text-center space-y-3">
+          <RefreshCw className="w-7 h-7 text-[#2B4C9D] animate-spin mx-auto" />
+          <p className="text-xs font-semibold text-slate-500">
+            Loading shared {activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} report...
+          </p>
+        </div>
+      ) : !hasVisibleReportData ? (
         <div className="bg-white p-12 rounded-2xl border border-slate-200 shadow-xs text-center space-y-5">
           <div className="w-16 h-16 rounded-2xl bg-slate-50 border border-slate-200 text-[#2B4C9D] flex items-center justify-center mx-auto">
             <FileSpreadsheet className="w-8 h-8" />
           </div>
           <div className="max-w-lg mx-auto space-y-2">
-            <h3 className="text-lg font-bold text-slate-900">No Report Data Loaded</h3>
+            <h3 className="text-lg font-bold text-slate-900">
+              No {activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} Report Published Yet
+            </h3>
             <p className="text-xs text-slate-500 leading-relaxed">
-              The Reports workspace starts clean with no pre-loaded data. Upload a credentialing status document (<strong>.docx</strong>) to view updated calculations and roster data, or pull live operational records directly from the system.
+              {canUploadReports
+                ? `This ${activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} section is completely separate from the ${activeTab === 'weekly' ? 'Monthly Review' : 'Weekly Status'} tab. Upload a formatted .docx report or click Import from System to publish this report for everyone with Reports access.`
+                : `No ${activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} report has been published yet. Once an authorized user uploads a .docx report or imports from the system, it will appear here automatically.`}
             </p>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-            <button
-              type="button"
-              onClick={() => docxFileInputRef.current?.click()}
-              disabled={isParsingDocx}
-              className="px-4 py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold flex items-center space-x-2 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
-            >
-              <FileText className="w-4 h-4" />
-              <span>{isParsingDocx ? 'Parsing DOCX...' : 'Import DOCX Report'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleImportFromSystem}
-              disabled={isImportingFromSystem}
-              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center space-x-2 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
-            >
-              <RefreshCw className={`w-4 h-4 ${isImportingFromSystem ? 'animate-spin' : ''}`} />
-              <span>{isImportingFromSystem ? 'Importing...' : 'Import from System'}</span>
-            </button>
-          </div>
+          {canUploadReports && (
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => docxFileInputRef.current?.click()}
+                disabled={isParsingDocx}
+                className="px-4 py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold flex items-center space-x-2 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
+              >
+                <FileText className="w-4 h-4" />
+                <span>{isParsingDocx ? 'Parsing DOCX...' : `Import ${activeTab === 'weekly' ? 'Weekly' : 'Monthly'} DOCX`}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleImportFromSystem}
+                disabled={isImportingFromSystem}
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center space-x-2 cursor-pointer shadow-xs transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${isImportingFromSystem ? 'animate-spin' : ''}`} />
+                <span>{isImportingFromSystem ? 'Importing...' : 'Import from System'}</span>
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-6">
@@ -1588,10 +2059,10 @@ export const ReportsView: React.FC = () => {
             </div>
             <div>
               <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
-                Reporting Controls &amp; Dynamic Date Engine
+                {activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} Filters &amp; Date Engine
               </h3>
               <p className="text-[11px] text-slate-500">
-                Configure period cadence, choose date evaluation field (MM-DD-YYYY), and filter records
+                Filter by Legal Entity, Insurance Payer, Discipline, Stage, and Date (MM-DD-YYYY). Filters stay active until Flush or new docs.
               </p>
             </div>
           </div>
@@ -1607,9 +2078,8 @@ export const ReportsView: React.FC = () => {
               onChange={(e) => {
                 setSelectedSnapshotId(e.target.value);
                 if (e.target.value === 'live') {
-                  addToast('Switched to Live Realtime Data.', 'info');
+                  addToast(`Viewing active published ${activeTab} report.`, 'info');
                 } else {
-                  setHasLoadedReportData(true);
                   const snap = savedSnapshots.find((s) => s.id === e.target.value);
                   if (snap) {
                     addToast(`Viewing historical snapshot: ${snap.reportingPeriod}`, 'info');
@@ -1618,9 +2088,11 @@ export const ReportsView: React.FC = () => {
               }}
               className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20 cursor-pointer"
             >
-              <option value="live">🟢 Live Operational Roster (Realtime Data)</option>
+              <option value="live">
+                Published {activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} Dataset
+              </option>
               {savedSnapshots.length > 0 && (
-                <optgroup label="📦 Saved Historical Snapshots">
+                <optgroup label="Saved Historical Snapshots">
                   {savedSnapshots.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.reportType === 'weekly' ? 'Weekly' : 'Monthly'} • {s.reportingPeriod} {s.isCorrection ? `(v${s.version} Revised)` : `(v${s.version})`}
@@ -1635,7 +2107,7 @@ export const ReportsView: React.FC = () => {
                 onClick={() => setSelectedSnapshotId('live')}
                 className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-[#2B4C9D] text-xs font-bold rounded-xl transition-colors cursor-pointer"
               >
-                Return to Live
+                Return to Published
               </button>
             )}
           </div>
@@ -1773,7 +2245,7 @@ export const ReportsView: React.FC = () => {
               <Filter className="w-3.5 h-3.5 text-[#2B4C9D]" />
               <span>Multi-Select Dimension Filters:</span>
             </span>
-            {(selectedDisciplines.length > 0 || selectedEntities.length > 0 || selectedClinics.length > 0 || selectedPayers.length > 0 || selectedStages.length > 0) && (
+            {(selectedDisciplines.length > 0 || (hasMultipleLinkedEntities && selectedEntities.length > 0) || selectedClinics.length > 0 || selectedPayers.length > 0 || selectedStages.length > 0) && (
               <button
                 type="button"
                 onClick={handleClearAllMultiFilters}
@@ -1785,7 +2257,7 @@ export const ReportsView: React.FC = () => {
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className={`grid grid-cols-1 sm:grid-cols-2 ${hasMultipleLinkedEntities ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3`}>
             <MultiSelectDropdown
               label="Discipline"
               options={[
@@ -1801,21 +2273,20 @@ export const ReportsView: React.FC = () => {
               placeholder="All Disciplines"
             />
 
-            <MultiSelectDropdown
-              label="Legal Entity"
-              options={entities.map((e) => ({
-                value: e.id,
-                label: e.dba || e.legalName,
-              }))}
-              selectedValues={selectedEntities}
-              onChange={setSelectedEntities}
-              placeholder="All Entities"
-            />
+            {hasMultipleLinkedEntities && (
+              <MultiSelectDropdown
+                label="Legal Entity"
+                options={entityFilterOptions}
+                selectedValues={selectedEntities}
+                onChange={setSelectedEntities}
+                placeholder="All Entities"
+              />
+            )}
 
             <MultiSelectDropdown
               label="Clinic Location"
               options={locations.map((l) => ({
-                value: l.id,
+                value: l.name,
                 label: l.name,
               }))}
               selectedValues={selectedClinics}
@@ -1825,31 +2296,15 @@ export const ReportsView: React.FC = () => {
 
             <MultiSelectDropdown
               label="Insurance Payer"
-              options={payers
-                .filter((p) => p.active !== false && p.status !== 'Legacy' && p.isApproved !== false)
-                .map((p) => ({
-                  value: p.id,
-                  label: p.name,
-                }))}
+              options={payerFilterOptions}
               selectedValues={selectedPayers}
               onChange={setSelectedPayers}
-              placeholder="All Payers"
+              placeholder="All Insurance Payers"
             />
 
             <MultiSelectDropdown
               label="Status / Stage"
-              options={[
-                { value: 'Intake', label: 'Intake' },
-                { value: 'Application Preparation', label: 'Application Prep' },
-                { value: 'Application Submitted', label: 'Submitted' },
-                { value: 'Payer Review', label: 'Payer Review' },
-                { value: 'Approved', label: 'Approved / Active' },
-                { value: 'Linked', label: 'Linked' },
-                { value: 'Overdue', label: 'Overdue' },
-                { value: 'Action Required', label: 'Action Required' },
-                { value: 'CAQH Pending', label: 'CAQH Pending' },
-                { value: 'Documents Pending', label: 'Docs Pending' },
-              ]}
+              options={stageFilterOptions}
               selectedValues={selectedStages}
               onChange={setSelectedStages}
               placeholder="All Stages"
@@ -1870,7 +2325,7 @@ export const ReportsView: React.FC = () => {
             </span>
             <span className="text-slate-400">&bull;</span>
             <span className="font-semibold text-slate-700">
-              Matching Records: <strong className="text-[#2B4C9D] font-bold">{liveFilteredRecords.length}</strong> of {records.length}
+              Matching Records: <strong className="text-[#2B4C9D] font-bold">{displayedTableRows.length}</strong> of {baseActiveRows.length}
             </span>
             {missingDateCount > 0 && appliedDateField !== 'all' && (
               <span className="text-amber-600 font-medium">
@@ -1881,14 +2336,14 @@ export const ReportsView: React.FC = () => {
 
           {hasUnappliedFilters && (
             <span className="text-blue-700 font-bold bg-blue-50 px-2 py-0.5 rounded border border-blue-200 animate-fadeIn">
-              ⚠️ Filter settings changed. Click &quot;Apply&quot; to update report metrics.
+              Filter settings changed. Click &quot;Apply&quot; to update date window.
             </span>
           )}
         </div>
       </div>
 
       {/* ========================================================================= */}
-      {/* 4. EXECUTIVE REPORT VIEW (Live or Snapshot)                                */}
+      {/* 4. EXECUTIVE REPORT VIEW (Grouped Per Entity -> Insurance -> Clinicians)  */}
       {/* ========================================================================= */}
       <div className="space-y-6">
         <div className="bg-white p-6 sm:p-8 rounded-2xl border border-slate-200 shadow-sm space-y-6">
@@ -1903,15 +2358,15 @@ export const ReportsView: React.FC = () => {
                   Proficio Therapy Services &bull; Proficio Speech Therapy Group
                 </div>
                 <h1 className="text-xl sm:text-2xl font-black text-slate-900 mt-0.5 tracking-tight">
-                  Proficio Therapy Services — Executive {activeTab === 'weekly' ? 'Weekly' : 'Monthly'} Credentialing Report
+                  Executive {activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'} Credentialing Report
                 </h1>
                 <p className="text-xs text-slate-500">
-                  Operational Roster Management &amp; Payer Enrollment Pipeline
+                  Grouped by Legal Entity &rarr; Insurance Payer &rarr; Clinicians Under Credentialing
                 </p>
               </div>
             </div>
 
-            {/* Preserved Reference Metadata Box */}
+            {/* Metadata Box */}
             <div className="text-left md:text-right text-xs text-slate-700 bg-slate-50 md:bg-transparent p-3 md:p-0 rounded-xl border md:border-none border-slate-200 space-y-1">
               <div>
                 <strong>Report Date:</strong> {activeSnapshot ? formatDateMMDDYYYY(activeSnapshot.reportDate, todayStr) : todayStr}
@@ -1920,7 +2375,7 @@ export const ReportsView: React.FC = () => {
                 <strong>Reporting Cycle:</strong> {appliedPeriod}
               </div>
               <div>
-                <strong>Entity Scope:</strong> PTS LLC &amp; PSTG INC
+                <strong>Entities Shown:</strong> {groupedReportByEntity.length} &bull; <strong>Rows:</strong> {displayedTableRows.length}
               </div>
               <div className="pt-1">
                 {activeSnapshot ? (
@@ -1933,14 +2388,18 @@ export const ReportsView: React.FC = () => {
                 ) : (
                   <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    <span>{importedDocxReport ? `Imported DOCX (${importedDocxReport.fileName})` : 'Live Operational Roster Data'}</span>
+                    <span>
+                      {activeDataset?.source === 'docx'
+                        ? `Published DOCX (${activeDataset.fileName || 'Report.docx'})`
+                        : 'Published System Roster'}
+                    </span>
                   </span>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Dynamic Report Calculations Summary Strip (updates on DOCX upload / system import / filters) */}
+          {/* Dynamic Report Calculations Summary Strip (updates from active tab & Entity/Insurance filters) */}
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-center">
             <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
               <div className="text-[10px] uppercase font-bold text-slate-500">Total Files</div>
@@ -1975,31 +2434,31 @@ export const ReportsView: React.FC = () => {
           </div>
 
           {/* ======================================================================= */}
-          {/* ENROLLMENT TABLE (ALL 11 COLUMNS)                                       */}
+          {/* GROUPED BY LEGAL ENTITY -> INSURANCE FIRST -> CLINICIANS & NOTES        */}
           {/* ======================================================================= */}
-          <div>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
+          <div className="space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-xs font-black uppercase text-slate-500 tracking-wider">
-                  Credentialing Enrollment Pipeline &amp; Audit Roster
+                  Credentialing Report by Entity &rarr; Insurance Payer &rarr; Clinician Roster
                 </h2>
                 <p className="text-[11px] text-slate-400">
-                  Showing {displayedTableRows.length} enrollment record(s) matching selected criteria
+                  Showing {displayedTableRows.length} enrollment(s) across {groupedReportByEntity.length} legal entit{groupedReportByEntity.length === 1 ? 'y' : 'ies'}
                 </p>
               </div>
 
-              {/* Table search & stage chips */}
-              <div className="flex flex-wrap items-center gap-2">
+              {/* Search & Stage quick filter */}
+              <div className="flex flex-wrap items-center gap-2 print:hidden">
                 <input
                   type="text"
-                  placeholder="Search clinician, NPI, payer..."
+                  placeholder="Search clinician, NPI, insurance, notes..."
                   value={tableSearchQuery}
                   onChange={(e) => setTableSearchQuery(e.target.value)}
-                  className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20 w-48 sm:w-60"
+                  className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20 w-56 sm:w-64"
                 />
 
                 <div className="flex items-center space-x-1">
-                  {['ALL', 'SUBMITTED', 'APPROVED', 'OVERDUE'].map((st) => (
+                  {['ALL', 'SUBMITTED', 'APPROVED', 'OVERDUE', 'FOLLOW_UP'].map((st) => (
                     <button
                       key={st}
                       type="button"
@@ -2010,92 +2469,178 @@ export const ReportsView: React.FC = () => {
                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                       }`}
                     >
-                      {st}
+                      {st === 'FOLLOW_UP' ? 'FOLLOW-UP' : st}
                     </button>
                   ))}
                 </div>
               </div>
             </div>
 
-            {/* Preserved 11-column table */}
-            <div className="overflow-x-auto border border-slate-200 rounded-xl shadow-xs">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-slate-900 text-white font-bold text-[11px]">
-                  <tr>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Clinician Name</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">NPI</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Discipline</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Legal Entity</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Payer Name</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Stage</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Submitted</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Approved</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Effective</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap text-right">Days</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Next Follow-Up</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 bg-white">
-                  {displayedTableRows.length === 0 ? (
-                    <tr>
-                      <td colSpan={11} className="py-8 text-center text-slate-400 text-xs">
-                        No enrollment records match the selected date evaluation filters or search query.
-                      </td>
-                    </tr>
-                  ) : (
-                    displayedTableRows.map((row) => {
-                      const isApproved = ['Approved', 'Linked', 'Effective'].includes(row.stage);
-                      const isOverdue = row.stage === 'Overdue';
-                      const badgeClass = isApproved
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                        : isOverdue
-                        ? 'bg-rose-50 text-rose-800 border-rose-200'
-                        : 'bg-blue-50 text-blue-800 border-blue-200';
+            {groupedReportByEntity.length === 0 ? (
+              <div className="py-12 text-center border border-slate-200 rounded-2xl bg-slate-50/50 text-slate-500 text-xs space-y-2">
+                <p className="font-bold text-slate-700">No enrollments match your selected Entity, Insurance, or Date filters.</p>
+                {(selectedEntities.length > 0 || selectedPayers.length > 0 || selectedDisciplines.length > 0 || selectedStages.length > 0 || tableSearchQuery.trim() || filterStage !== 'ALL') && (
+                  <button
+                    type="button"
+                    onClick={handleClearAllMultiFilters}
+                    className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-[#2B4C9D] hover:bg-slate-50 cursor-pointer"
+                  >
+                    Clear All Filters
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-6">
+                {groupedReportByEntity.map((entityGroup) => (
+                  <div
+                    key={entityGroup.entityName}
+                    className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs bg-white"
+                  >
+                    {/* Entity Header */}
+                    <div className="bg-slate-900 text-white px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center space-x-2.5">
+                        <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center shrink-0">
+                          <Building2 className="w-4 h-4 text-blue-300" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-black tracking-tight text-white">
+                            {entityGroup.entityName}
+                          </h3>
+                          <p className="text-[11px] text-slate-300">
+                            {entityGroup.payers.length} Insurance Payer{entityGroup.payers.length === 1 ? '' : 's'} &bull;{' '}
+                            {entityGroup.totalClinicians} Clinician Credentialing File{entityGroup.totalClinicians === 1 ? '' : 's'}
+                          </p>
+                        </div>
+                      </div>
 
-                      return (
-                        <tr key={row.recordId} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">
-                            {row.clinicianName}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                            {row.npi}
-                          </td>
-                          <td className="py-2.5 px-3 font-medium text-slate-700 whitespace-nowrap">
-                            {row.discipline}
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-600 truncate max-w-[170px]" title={row.legalEntity}>
-                            {row.legalEntity}
-                          </td>
-                          <td className="py-2.5 px-3 font-semibold text-slate-800 whitespace-nowrap">
-                            {row.payerName}
-                          </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap">
-                            <span className={`inline-flex px-2 py-0.5 rounded text-[10px] font-bold border ${badgeClass}`}>
-                              {row.stage}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                            {row.submitted}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                            {row.approved}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                            {row.effective}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-right font-bold text-slate-800 whitespace-nowrap">
-                            {row.days}d
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                            {row.nextFollowUp}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
+                          Approved: {entityGroup.approvedCount}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-200 border border-blue-400/30">
+                          Submitted / Review: {entityGroup.submittedCount}
+                        </span>
+                        {entityGroup.overdueCount > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 border border-rose-400/30">
+                            Overdue: {entityGroup.overdueCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Insurance Payers under this Entity */}
+                    <div className="divide-y divide-slate-200">
+                      {entityGroup.payers.map((payerGroup) => (
+                        <div key={`${entityGroup.entityName}-${payerGroup.payerName}`}>
+                          {/* Insurance Banner First */}
+                          <div className="bg-blue-50/70 px-5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center space-x-2">
+                              <ShieldCheck className="w-4 h-4 text-[#2B4C9D] shrink-0" />
+                              <span className="text-xs font-extrabold text-slate-900">
+                                {payerGroup.payerName}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-md bg-white border border-blue-200 text-[#2B4C9D] text-[10px] font-bold">
+                                {payerGroup.rows.length} Clinician{payerGroup.rows.length === 1 ? '' : 's'}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                              {payerGroup.approvedCount > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                  Approved: {payerGroup.approvedCount}
+                                </span>
+                              )}
+                              {payerGroup.submittedCount > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800">
+                                  Submitted: {payerGroup.submittedCount}
+                                </span>
+                              )}
+                              {payerGroup.overdueCount > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800">
+                                  Overdue: {payerGroup.overdueCount}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Clinicians under credentialing for this Insurance */}
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs border-collapse">
+                              <thead className="bg-slate-50 text-slate-600 font-bold text-[10px] uppercase tracking-wider border-b border-slate-200">
+                                <tr>
+                                  <th className="py-2 px-4 whitespace-nowrap">Clinician Name &amp; NPI</th>
+                                  <th className="py-2 px-3 whitespace-nowrap">Discipline</th>
+                                  <th className="py-2 px-3 whitespace-nowrap">Stage</th>
+                                  <th className="py-2 px-3 whitespace-nowrap">Submitted</th>
+                                  <th className="py-2 px-3 whitespace-nowrap">Approved</th>
+                                  <th className="py-2 px-3 whitespace-nowrap">Effective</th>
+                                  <th className="py-2 px-3 whitespace-nowrap">Next Follow-Up</th>
+                                  <th className="py-2 px-3 whitespace-nowrap text-right">Days</th>
+                                  <th className="py-2 px-4 min-w-[220px]">Notes / Comments</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 bg-white">
+                                {payerGroup.rows.map((row) => {
+                                  const isApproved = ['Approved', 'Linked', 'Effective', 'Payer Approved / In-Network'].includes(row.stage);
+                                  const isOverdue = row.stage === 'Overdue';
+                                  const badgeClass = isApproved
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : isOverdue
+                                    ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                    : 'bg-blue-50 text-blue-800 border-blue-200';
+
+                                  return (
+                                    <tr key={row.recordId} className="hover:bg-slate-50/80 transition-colors align-top">
+                                      <td className="py-2.5 px-4 whitespace-nowrap">
+                                        <div className="font-bold text-slate-900">{row.clinicianName}</div>
+                                        <div className="font-mono text-[10px] text-slate-500">NPI: {row.npi}</div>
+                                      </td>
+                                      <td className="py-2.5 px-3 font-semibold text-slate-700 whitespace-nowrap">
+                                        {row.discipline}
+                                      </td>
+                                      <td className="py-2.5 px-3 whitespace-nowrap">
+                                        <span className={`inline-flex px-2 py-0.5 rounded text-[10px] font-bold border ${badgeClass}`}>
+                                          {row.stage}
+                                        </span>
+                                      </td>
+                                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                        {row.submitted}
+                                      </td>
+                                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                        {row.approved}
+                                      </td>
+                                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 font-semibold whitespace-nowrap">
+                                        {row.effective}
+                                      </td>
+                                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                        {row.nextFollowUp}
+                                      </td>
+                                      <td className="py-2.5 px-3 font-mono text-[11px] text-right font-bold text-slate-800 whitespace-nowrap">
+                                        {row.days}d
+                                      </td>
+                                      <td className="py-2.5 px-4 text-[11px] text-slate-600 leading-relaxed max-w-sm">
+                                        {row.notes ? (
+                                          <div className="flex items-start space-x-1.5">
+                                            <MessageSquare className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                                            <span>{row.notes}</span>
+                                          </div>
+                                        ) : (
+                                          <span className="text-slate-400">—</span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -2173,7 +2718,7 @@ export const ReportsView: React.FC = () => {
                   <div className="flex justify-between py-1 border-b border-slate-200/60">
                     <span className="text-slate-500 font-medium">Active Month Subsheets:</span>
                     <span className="font-bold text-blue-600">
-                      {activeFollowUpMonths.length} subsheets ({activeFollowUpMonths.map(m => m.monthLabel).join(', ')})
+                      {activeFollowUpMonths.length} subsheets ({activeFollowUpMonths.map(m => m.label).join(', ')})
                     </span>
                   </div>
                   <div className="flex justify-between py-1">
@@ -2958,23 +3503,25 @@ export const ReportsView: React.FC = () => {
             </div>
 
             {/* Extracted Records Table with Inline Manual Corrections */}
-            <div className="overflow-y-auto border border-slate-200 rounded-xl max-h-80 shadow-2xs">
+            <div className="overflow-auto border border-slate-200 rounded-xl max-h-80 shadow-2xs">
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-900 text-white font-bold text-[11px] sticky top-0">
                   <tr>
-                    <th className="py-2.5 px-3 min-w-[150px]">Clinician Name</th>
-                    <th className="py-2.5 px-3 min-w-[150px]">Insurance Payer</th>
+                    <th className="py-2.5 px-3 min-w-[140px]">Entity</th>
+                    <th className="py-2.5 px-3 min-w-[140px]">Insurance Payer</th>
+                    <th className="py-2.5 px-3 min-w-[140px]">Clinician Name</th>
                     <th className="py-2.5 px-3 min-w-[140px]">Standardized Stage</th>
-                    <th className="py-2.5 px-3 min-w-[130px]">Effective Date</th>
-                    <th className="py-2.5 px-3 min-w-[130px]">Recred Date</th>
-                    <th className="py-2.5 px-3 min-w-[160px]">Comments</th>
+                    <th className="py-2.5 px-3 min-w-[125px]">Submitted</th>
+                    <th className="py-2.5 px-3 min-w-[125px]">Effective</th>
+                    <th className="py-2.5 px-3 min-w-[125px]">Next Follow-Up</th>
+                    <th className="py-2.5 px-3 min-w-[160px]">Notes / Comments</th>
                     <th className="py-2.5 px-2 text-center w-10">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
                   {editableDocxRecords.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-slate-400 text-xs">
+                      <td colSpan={9} className="py-6 text-center text-slate-400 text-xs">
                         No structured table rows or updates detected in this document.
                       </td>
                     </tr>
@@ -2984,16 +3531,17 @@ export const ReportsView: React.FC = () => {
                         <td className="py-1.5 px-2">
                           <input
                             type="text"
-                            value={r.clinicianName}
+                            value={r.entityName || ''}
                             onChange={(e) => {
                               const val = e.target.value;
                               setEditableDocxRecords((prev) => {
                                 const next = [...prev];
-                                next[idx] = { ...next[idx], clinicianName: val };
+                                next[idx] = { ...next[idx], entityName: val };
                                 return next;
                               });
                             }}
-                            className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded font-bold text-slate-900 text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                            placeholder="Legal Entity"
+                            className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded text-slate-800 text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
                           />
                         </td>
                         <td className="py-1.5 px-2">
@@ -3009,6 +3557,21 @@ export const ReportsView: React.FC = () => {
                               });
                             }}
                             className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded text-slate-800 text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={r.clinicianName}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setEditableDocxRecords((prev) => {
+                                const next = [...prev];
+                                next[idx] = { ...next[idx], clinicianName: val };
+                                return next;
+                              });
+                            }}
+                            className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded font-bold text-slate-900 text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
                           />
                         </td>
                         <td className="py-1.5 px-2">
@@ -3046,6 +3609,19 @@ export const ReportsView: React.FC = () => {
                         </td>
                         <td className="py-1.5 px-2">
                           <DateInputMMDDYYYY
+                            value={r.submittedDate || ''}
+                            onChange={(val) => {
+                              setEditableDocxRecords((prev) => {
+                                const next = [...prev];
+                                next[idx] = { ...next[idx], submittedDate: val };
+                                return next;
+                              });
+                            }}
+                            className="w-full px-1.5 py-1 bg-slate-50 border border-slate-200 rounded font-mono text-[11px] text-slate-700 focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <DateInputMMDDYYYY
                             value={r.effectiveDate || ''}
                             onChange={(val) => {
                               setEditableDocxRecords((prev) => {
@@ -3059,11 +3635,11 @@ export const ReportsView: React.FC = () => {
                         </td>
                         <td className="py-1.5 px-2">
                           <DateInputMMDDYYYY
-                            value={r.recredentialingDate || ''}
+                            value={r.nextFollowUpDate || r.recredentialingDate || ''}
                             onChange={(val) => {
                               setEditableDocxRecords((prev) => {
                                 const next = [...prev];
-                                next[idx] = { ...next[idx], recredentialingDate: val };
+                                next[idx] = { ...next[idx], nextFollowUpDate: val, recredentialingDate: val };
                                 return next;
                               });
                             }}
@@ -3108,7 +3684,7 @@ export const ReportsView: React.FC = () => {
             {/* Modal Bottom Actions */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
               <span className="text-xs text-slate-500">
-                Updating matched records in Supabase (will set effective dates, stages, and audit comments).
+                Publishing to <strong>{activeTab === 'weekly' ? 'Weekly Status' : 'Monthly Review'}</strong> for all users with Reports access.
               </span>
               <div className="flex items-center space-x-2">
                 <button
@@ -3124,7 +3700,7 @@ export const ReportsView: React.FC = () => {
                   className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold cursor-pointer shadow-xs inline-flex items-center space-x-1.5 transition-colors"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  <span>Confirm &amp; Apply Updates to Supabase</span>
+                  <span>Publish {activeTab === 'weekly' ? 'Weekly' : 'Monthly'} Report</span>
                 </button>
               </div>
             </div>

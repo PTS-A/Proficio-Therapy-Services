@@ -14,6 +14,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 const CONFIG_FILE = path.join(process.cwd(), 'report_config.json');
 const SNAPSHOTS_FILE = path.join(process.cwd(), 'report_snapshots.json');
+const ACTIVE_REPORTS_FILE = path.join(process.cwd(), 'active_reports_state.json');
 
 // Supabase helper
 function getSupabaseClient(): SupabaseClient | null {
@@ -256,6 +257,122 @@ export async function clearReportSnapshots(): Promise<void> {
       console.warn('[ReportEngine] Failed to delete snapshots from database:', e);
     }
   }
+}
+
+export interface ActiveReportRow {
+  recordId: string;
+  clinicianName: string;
+  npi: string;
+  discipline: string;
+  entityId?: string;
+  legalEntity: string;
+  payerId?: string;
+  payerName: string;
+  stage: string;
+  submitted: string;
+  approved: string;
+  effective: string;
+  days: number;
+  nextFollowUp: string;
+  recredentialingDate?: string;
+  notes?: string;
+  locationName?: string;
+}
+
+export interface ActiveReportDataset {
+  reportType: 'weekly' | 'monthly';
+  source: 'docx' | 'system';
+  fileName?: string;
+  importedAt: string;
+  importedBy: string;
+  reportingPeriod: string;
+  rows: ActiveReportRow[];
+}
+
+export interface SharedReportsState {
+  weekly: ActiveReportDataset | null;
+  monthly: ActiveReportDataset | null;
+}
+
+export async function getSharedReportsState(): Promise<SharedReportsState> {
+  const sb = getSupabaseClient();
+  if (sb) {
+    try {
+      const { data, error } = await sb
+        .from('system_config')
+        .select('*')
+        .eq('id', 'active_reports_state')
+        .single();
+      if (!error && data && data.config) {
+        return {
+          weekly: data.config.weekly || null,
+          monthly: data.config.monthly || null,
+        };
+      }
+    } catch (e) {
+      console.warn('[ReportEngine] Could not read active reports state from Supabase:', e);
+    }
+  }
+
+  try {
+    if (fs.existsSync(ACTIVE_REPORTS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ACTIVE_REPORTS_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return {
+          weekly: parsed.weekly || null,
+          monthly: parsed.monthly || null,
+        };
+      }
+    }
+  } catch (e) {}
+
+  return { weekly: null, monthly: null };
+}
+
+async function persistSharedReportsState(state: SharedReportsState): Promise<SharedReportsState> {
+  try {
+    fs.writeFileSync(ACTIVE_REPORTS_FILE, JSON.stringify(state, null, 2), 'utf8');
+  } catch (e) {
+    console.warn('[ReportEngine] Failed to write active reports state file:', e);
+  }
+
+  const sb = getSupabaseClient();
+  if (sb) {
+    try {
+      await sb.from('system_config').upsert({
+        id: 'active_reports_state',
+        config: state,
+        updated_at: new Date().toISOString(),
+      });
+    } catch (e) {
+      console.warn('[ReportEngine] Failed to upsert active reports state in Supabase:', e);
+    }
+  }
+
+  return state;
+}
+
+export async function saveSharedReportDataset(
+  reportType: 'weekly' | 'monthly',
+  dataset: ActiveReportDataset | null
+): Promise<SharedReportsState> {
+  const current = await getSharedReportsState();
+  const next: SharedReportsState = {
+    ...current,
+    [reportType]: dataset,
+  };
+  return persistSharedReportsState(next);
+}
+
+export async function flushSharedReportsState(
+  reportType: 'weekly' | 'monthly' | 'all' = 'all'
+): Promise<SharedReportsState> {
+  const current = await getSharedReportsState();
+  const next: SharedReportsState =
+    reportType === 'all'
+      ? { weekly: null, monthly: null }
+      : { ...current, [reportType]: null };
+  return persistSharedReportsState(next);
 }
 
 /**

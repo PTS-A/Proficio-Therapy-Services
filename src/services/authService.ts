@@ -255,6 +255,14 @@ async function verifyEmployeeClientFallback(
         : existingUser?.access_level === 'READ_ONLY'
         ? false
         : true,
+    canUploadReports:
+      metaPayload?.canUploadReports !== undefined
+        ? Boolean(metaPayload.canUploadReports)
+        : (canAccessAdmin || isDevUser || isSuperAdminEmail),
+    canFlushReports:
+      metaPayload?.canFlushReports !== undefined
+        ? Boolean(metaPayload.canFlushReports)
+        : (canAccessAdmin || isDevUser || isSuperAdminEmail),
     allowedTabs: assignedTabs,
     permissions: Array.isArray(existingUser?.permissions) && existingUser.permissions.length > 0 ? existingUser.permissions : [
       'Platform architecture, database schema management & DBMS migrations',

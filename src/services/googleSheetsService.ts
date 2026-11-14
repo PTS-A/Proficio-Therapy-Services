@@ -2081,6 +2081,143 @@ export const clearReportSnapshots = async (): Promise<void> => {
   }
 };
 
+export interface ActiveReportRow {
+  recordId: string;
+  clinicianName: string;
+  npi: string;
+  discipline: string;
+  entityId?: string;
+  legalEntity: string;
+  payerId?: string;
+  payerName: string;
+  stage: string;
+  submitted: string;
+  approved: string;
+  effective: string;
+  days: number;
+  nextFollowUp: string;
+  recredentialingDate?: string;
+  notes?: string;
+  locationName?: string;
+}
+
+export interface ActiveReportDataset {
+  reportType: 'weekly' | 'monthly';
+  source: 'docx' | 'system';
+  fileName?: string;
+  importedAt: string;
+  importedBy: string;
+  reportingPeriod: string;
+  rows: ActiveReportRow[];
+}
+
+export interface SharedReportsState {
+  weekly: ActiveReportDataset | null;
+  monthly: ActiveReportDataset | null;
+}
+
+const SHARED_REPORTS_STORAGE_KEY = 'pts_shared_reports_state_v1';
+
+export const fetchSharedReportsState = async (): Promise<SharedReportsState> => {
+  try {
+    const res = await safeFetchJson<{ success: boolean; state: SharedReportsState }>('/api/reports/active-state');
+    if (res.success && res.data?.state) {
+      try {
+        localStorage.setItem(SHARED_REPORTS_STORAGE_KEY, JSON.stringify(res.data.state));
+      } catch {}
+      return {
+        weekly: res.data.state.weekly || null,
+        monthly: res.data.state.monthly || null,
+      };
+    }
+  } catch (err) {
+    console.warn('[GoogleSheetsService] Could not fetch shared reports state:', err);
+  }
+
+  try {
+    const raw = localStorage.getItem(SHARED_REPORTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        weekly: parsed?.weekly || null,
+        monthly: parsed?.monthly || null,
+      };
+    }
+  } catch {}
+  return { weekly: null, monthly: null };
+};
+
+export const saveSharedReportDataset = async (
+  reportType: 'weekly' | 'monthly',
+  dataset: ActiveReportDataset
+): Promise<SharedReportsState> => {
+  let nextState: SharedReportsState = { weekly: null, monthly: null };
+  try {
+    const raw = localStorage.getItem(SHARED_REPORTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      nextState = { weekly: parsed?.weekly || null, monthly: parsed?.monthly || null };
+    }
+  } catch {}
+  nextState = { ...nextState, [reportType]: dataset };
+  try {
+    localStorage.setItem(SHARED_REPORTS_STORAGE_KEY, JSON.stringify(nextState));
+  } catch {}
+
+  try {
+    const res = await safeFetchJson<{ success: boolean; state: SharedReportsState }>('/api/reports/active-state', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reportType, dataset }),
+    });
+    if (res.success && res.data?.state) {
+      try {
+        localStorage.setItem(SHARED_REPORTS_STORAGE_KEY, JSON.stringify(res.data.state));
+      } catch {}
+      return res.data.state;
+    }
+  } catch (err) {
+    console.warn('[GoogleSheetsService] Could not save shared report dataset to server:', err);
+  }
+  return nextState;
+};
+
+export const flushSharedReportDataset = async (
+  reportType: 'weekly' | 'monthly' | 'all'
+): Promise<SharedReportsState> => {
+  let nextState: SharedReportsState = { weekly: null, monthly: null };
+  try {
+    const raw = localStorage.getItem(SHARED_REPORTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      nextState =
+        reportType === 'all'
+          ? { weekly: null, monthly: null }
+          : {
+              weekly: reportType === 'weekly' ? null : parsed?.weekly || null,
+              monthly: reportType === 'monthly' ? null : parsed?.monthly || null,
+            };
+    }
+    localStorage.setItem(SHARED_REPORTS_STORAGE_KEY, JSON.stringify(nextState));
+  } catch {}
+
+  try {
+    const res = await safeFetchJson<{ success: boolean; state: SharedReportsState }>(
+      `/api/reports/active-state?reportType=${encodeURIComponent(reportType)}`,
+      { method: 'DELETE' }
+    );
+    if (res.success && res.data?.state) {
+      try {
+        localStorage.setItem(SHARED_REPORTS_STORAGE_KEY, JSON.stringify(res.data.state));
+      } catch {}
+      return res.data.state;
+    }
+  } catch (err) {
+    console.warn('[GoogleSheetsService] Could not flush shared report dataset on server:', err);
+  }
+  return nextState;
+};
+
 /**
  * Dispatches an automated 1-click sync to Google Sheets via Google Apps Script Webhook.
  * Pushes all subsheets: About, Dashboard, Master Register, Active Month Subsheets, and No Follow-Up.

@@ -11,8 +11,12 @@ export interface ExtractedDocxRecord {
   payerId?: string;
   locationName?: string;
   locationId?: string;
+  submittedDate?: string;
+  approvalDate?: string;
   effectiveDate?: string;
+  nextFollowUpDate?: string;
   recredentialingDate?: string;
+  daysInStage?: number;
   extractedStatus: string;
   standardizedStage: CredentialingStage;
   comments: string[];
@@ -38,8 +42,9 @@ export interface DocxParseResult {
 
 // 18 Standard Credentialing Stages mapping dictionary
 const STAGE_KEYWORDS: Array<{ stage: CredentialingStage; keywords: string[] }> = [
-  { stage: 'Approved', keywords: ['approved', 'effective', 'contracted', 'active billing', 'credentialed', 'participating'] },
+  { stage: 'Effective', keywords: ['effective', 'active billing'] },
   { stage: 'Linked', keywords: ['linked', 'roster linked', 'rendering linked', 'group tin linked'] },
+  { stage: 'Approved', keywords: ['approved', 'contracted', 'credentialed', 'participating', 'in-network', 'in network'] },
   { stage: 'Linking Pending', keywords: ['linking pending', 'pending link', 'awaiting linking'] },
   { stage: 'Payer Review', keywords: ['payer review', 'under review', 'committee review', 'in review', 'processing', 'panel review'] },
   { stage: 'Application Submitted', keywords: ['submitted', 'application submitted', 'sent to payer', 'filed'] },
@@ -50,7 +55,7 @@ const STAGE_KEYWORDS: Array<{ stage: CredentialingStage; keywords: string[] }> =
   { stage: 'PAVE Pending', keywords: ['pave pending', 'pave portal', 'medi-cal pending', 'dhcs'] },
   { stage: 'Documents Complete', keywords: ['documents complete', 'file complete', 'docs verified'] },
   { stage: 'Documents Pending', keywords: ['documents pending', 'awaiting w9', 'missing license', 'documents needed'] },
-  { stage: 'Application Preparation', keywords: ['application preparation', 'preparing packet', 'intake processing'] },
+  { stage: 'Application Preparation', keywords: ['application preparation', 'preparing packet', 'intake processing', 'app prep'] },
   { stage: 'Intake', keywords: ['intake', 'new intake', 'onboarding'] },
   { stage: 'Overdue', keywords: ['overdue', 'past sla', 'escalated overdue', 'tat exceeded'] },
   { stage: 'Recredentialing Due', keywords: ['recredentialing due', 'recredential due', 'cycle renewal', 'recertification'] },
@@ -103,10 +108,24 @@ export function extractCleanDate(text: string): string | undefined {
 }
 
 export function detectDisciplineFromText(text: string): Discipline {
-  const upper = text.toUpperCase();
+  const upper = (text || '').toUpperCase();
   if (upper.includes('SLP') || upper.includes('SPEECH')) return 'Speech';
   if (upper.includes('OT') || upper.includes('OCCUPATIONAL')) return 'OT';
   return 'ABA';
+}
+
+function classifyCommentType(commentsText: string): 'General' | 'Payer' | 'Clinician' | 'Escalation' {
+  const lowerC = (commentsText || '').toLowerCase();
+  if (lowerC.includes('escalat') || lowerC.includes('urgent') || lowerC.includes('overdue')) {
+    return 'Escalation';
+  }
+  if (lowerC.includes('payer') || lowerC.includes('portal') || lowerC.includes('representative')) {
+    return 'Payer';
+  }
+  if (lowerC.includes('clinician') || lowerC.includes('signature') || lowerC.includes('license')) {
+    return 'Clinician';
+  }
+  return 'General';
 }
 
 export async function parseDocxReportFile(file: File): Promise<DocxParseResult> {
@@ -126,17 +145,51 @@ export async function parseDocxReportFile(file: File): Promise<DocxParseResult> 
   const parser = new DOMParser();
   const doc = parser.parseFromString(rawHtml, 'text/html');
 
-  // Collect headings
-  doc.querySelectorAll('h1, h2, h3, h4').forEach((el) => {
-    const txt = el.textContent?.trim();
-    if (txt) headings.push(txt);
-  });
+  // Walk body elements in document order so preceding Entity / Insurance headings apply to subsequent tables
+  let currentContextEntity = '';
+  let currentContextPayer = '';
 
-  // Extract from HTML tables if present
-  const tables = doc.querySelectorAll('table');
-  if (tables.length > 0) {
-    tables.forEach((table) => {
-      const rows = Array.from(table.querySelectorAll('tr'));
+  const processHeadingOrText = (txt: string, tagName: string) => {
+    const clean = txt.trim();
+    if (!clean) return;
+    if (/^H[1-4]$/.test(tagName)) {
+      headings.push(clean);
+    }
+
+    const entityExplicit = clean.match(/^(?:legal\s*entity|entity|organization|company)\s*[:\-–]\s*(.+)$/i);
+    if (entityExplicit) {
+      currentContextEntity = entityExplicit[1].trim();
+      return;
+    }
+
+    const insuranceExplicit = clean.match(/^(?:insurance(?:\s*payer|\s*plan)?|payer|carrier)\s*[:\-–]\s*(.+)$/i);
+    if (insuranceExplicit) {
+      currentContextPayer = insuranceExplicit[1].trim();
+      return;
+    }
+
+    // Heuristic detection of known entity names in H1/H2 headings
+    const lower = clean.toLowerCase();
+    if (/^H[1-3]$/.test(tagName)) {
+      if (lower.includes('ages learning') || lower.includes('proficio therapy') || lower.includes('speech therapy group') || lower.includes("child's play") || lower.includes('pstg') || lower.includes('pts llc')) {
+        currentContextEntity = clean.replace(/^entity\s*[:\-]\s*/i, '').trim();
+        currentContextPayer = '';
+      } else if (!lower.includes('report') && !lower.includes('summary') && !lower.includes('format') && clean.length < 70) {
+        currentContextPayer = clean;
+      }
+    }
+  };
+
+  const bodyChildren = Array.from(doc.body.children);
+  bodyChildren.forEach((el) => {
+    const tag = el.tagName.toUpperCase();
+    if (/^H[1-4]$/.test(tag) || tag === 'P') {
+      processHeadingOrText(el.textContent || '', tag);
+      return;
+    }
+
+    if (tag === 'TABLE') {
+      const rows = Array.from(el.querySelectorAll('tr'));
       if (rows.length < 2) return;
 
       const headerCells = Array.from(rows[0].querySelectorAll('th, td')).map((c) =>
@@ -144,41 +197,64 @@ export async function parseDocxReportFile(file: File): Promise<DocxParseResult> 
       );
 
       for (let i = 1; i < rows.length; i++) {
-        const cells = Array.from(rows[i].querySelectorAll('td')).map((c) =>
+        const cells = Array.from(rows[i].querySelectorAll('td, th')).map((c) =>
           (c.textContent || '').trim()
         );
         if (cells.every((c) => !c)) continue;
 
         let clinicianName = '';
+        let npi = '';
+        let discipline = '';
         let payerName = '';
+        let entityName = '';
+        let submittedDate: string | undefined;
+        let approvalDate: string | undefined;
         let effectiveDate: string | undefined;
+        let nextFollowUpDate: string | undefined;
         let recredentialingDate: string | undefined;
+        let daysInStage: number | undefined;
         let status = '';
         let commentsText = '';
-        let entityName = '';
 
         headerCells.forEach((header, colIdx) => {
           const val = cells[colIdx] || '';
           if (!val) return;
 
-          if (header.includes('clinician') || header.includes('provider') || header.includes('staff') || header.includes('name')) {
+          if (header.includes('clinician') || header.includes('provider') || header.includes('staff') || header === 'name') {
             clinicianName = val;
-          } else if (header.includes('payer') || header.includes('insurance') || header.includes('network') || header.includes('plan')) {
-            payerName = val;
-          } else if (header.includes('recred') || header.includes('recredentialing')) {
-            recredentialingDate = extractCleanDate(val);
-          } else if (header.includes('effective') || header.includes('approval date') || header.includes('start')) {
-            effectiveDate = extractCleanDate(val);
-          } else if (header.includes('status') || header.includes('stage') || header.includes('state')) {
-            status = val;
-          } else if (header.includes('note') || header.includes('comment') || header.includes('narrative') || header.includes('update')) {
-            commentsText = val;
+          } else if (header.includes('npi')) {
+            npi = val.replace(/\D/g, '').slice(0, 10) || val;
+          } else if (header.includes('discipline') || header.includes('specialty') || header.includes('type')) {
+            discipline = val;
           } else if (header.includes('entity') || header.includes('organization') || header.includes('group')) {
             entityName = val;
+          } else if (header.includes('payer') || header.includes('insurance') || header.includes('network') || header.includes('plan') || header.includes('carrier')) {
+            payerName = val;
+          } else if (header.includes('submit')) {
+            submittedDate = extractCleanDate(val);
+          } else if (header.includes('approv')) {
+            approvalDate = extractCleanDate(val);
+          } else if (header.includes('recred') || header.includes('recredentialing') || header.includes('expir')) {
+            recredentialingDate = extractCleanDate(val);
+          } else if (header.includes('follow') || header.includes('next date') || header.includes('callback')) {
+            nextFollowUpDate = extractCleanDate(val);
+          } else if (header.includes('effective') || header.includes('start') || header === 'date') {
+            effectiveDate = extractCleanDate(val);
+          } else if (header.includes('day')) {
+            const num = parseInt(val.replace(/\D/g, ''), 10);
+            if (!isNaN(num)) daysInStage = num;
+          } else if (header.includes('status') || header.includes('stage') || header.includes('state')) {
+            status = val;
+          } else if (header.includes('note') || header.includes('comment') || header.includes('narrative') || header.includes('update') || header.includes('detail')) {
+            commentsText = val;
           }
         });
 
-        // Fallbacks if columns weren't named standard
+        // Inherit section headings if entity / insurance weren't repeated per row
+        if (!entityName && currentContextEntity) entityName = currentContextEntity;
+        if (!payerName && currentContextPayer) payerName = currentContextPayer;
+
+        // Positional fallbacks if headers were generic
         if (!clinicianName && cells[0]) clinicianName = cells[0];
         if (!payerName && cells[1]) payerName = cells[1];
         if (!status && cells[2]) status = cells[2];
@@ -187,45 +263,105 @@ export async function parseDocxReportFile(file: File): Promise<DocxParseResult> 
           const comments: string[] = [];
           if (commentsText) comments.push(commentsText);
 
-          // Classify comment type
-          let commentType: 'General' | 'Payer' | 'Clinician' | 'Escalation' = 'General';
-          const lowerC = commentsText.toLowerCase();
-          if (lowerC.includes('escalat') || lowerC.includes('urgent') || lowerC.includes('overdue')) {
-            commentType = 'Escalation';
-          } else if (lowerC.includes('payer') || lowerC.includes('portal') || lowerC.includes('representative')) {
-            commentType = 'Payer';
-          } else if (lowerC.includes('clinician') || lowerC.includes('signature') || lowerC.includes('license')) {
-            commentType = 'Clinician';
-          }
-
           records.push({
             clinicianName: clinicianName || 'Unassigned Clinician',
+            npi: npi || undefined,
+            discipline: discipline ? detectDisciplineFromText(discipline) : undefined,
             payerName: payerName || 'Commercial Payer',
             entityName: entityName || undefined,
+            submittedDate,
+            approvalDate,
             effectiveDate,
+            nextFollowUpDate,
             recredentialingDate,
+            daysInStage,
             extractedStatus: status || 'Application Submitted',
             standardizedStage: mapTextToStandardStage(status || commentsText),
             comments,
-            commentType,
+            commentType: classifyCommentType(commentsText),
             sourceText: cells.join(' | '),
-            confidence: effectiveDate && clinicianName ? 0.95 : 0.8,
+            confidence: (effectiveDate || submittedDate || approvalDate) && clinicianName ? 0.95 : 0.85,
+          });
+        }
+      }
+    }
+  });
+
+  // Fallback: if tables nested inside divs, also scan querySelectorAll('table') if zero records collected above
+  if (records.length === 0) {
+    const tables = doc.querySelectorAll('table');
+    tables.forEach((table) => {
+      const rows = Array.from(table.querySelectorAll('tr'));
+      if (rows.length < 2) return;
+      const headerCells = Array.from(rows[0].querySelectorAll('th, td')).map((c) =>
+        (c.textContent || '').trim().toLowerCase()
+      );
+      for (let i = 1; i < rows.length; i++) {
+        const cells = Array.from(rows[i].querySelectorAll('td, th')).map((c) => (c.textContent || '').trim());
+        if (cells.every((c) => !c)) continue;
+        let clinicianName = '';
+        let npi = '';
+        let discipline = '';
+        let payerName = '';
+        let entityName = '';
+        let submittedDate: string | undefined;
+        let approvalDate: string | undefined;
+        let effectiveDate: string | undefined;
+        let nextFollowUpDate: string | undefined;
+        let recredentialingDate: string | undefined;
+        let status = '';
+        let commentsText = '';
+        headerCells.forEach((header, colIdx) => {
+          const val = cells[colIdx] || '';
+          if (!val) return;
+          if (header.includes('clinician') || header.includes('provider') || header.includes('staff') || header === 'name') clinicianName = val;
+          else if (header.includes('npi')) npi = val.replace(/\D/g, '').slice(0, 10) || val;
+          else if (header.includes('discipline')) discipline = val;
+          else if (header.includes('entity')) entityName = val;
+          else if (header.includes('payer') || header.includes('insurance') || header.includes('plan')) payerName = val;
+          else if (header.includes('submit')) submittedDate = extractCleanDate(val);
+          else if (header.includes('approv')) approvalDate = extractCleanDate(val);
+          else if (header.includes('recred')) recredentialingDate = extractCleanDate(val);
+          else if (header.includes('follow')) nextFollowUpDate = extractCleanDate(val);
+          else if (header.includes('effective') || header === 'date') effectiveDate = extractCleanDate(val);
+          else if (header.includes('status') || header.includes('stage')) status = val;
+          else if (header.includes('note') || header.includes('comment')) commentsText = val;
+        });
+        if (!clinicianName && cells[0]) clinicianName = cells[0];
+        if (!payerName && cells[1]) payerName = cells[1];
+        if (!status && cells[2]) status = cells[2];
+        if (clinicianName || payerName) {
+          records.push({
+            clinicianName: clinicianName || 'Unassigned Clinician',
+            npi: npi || undefined,
+            discipline: discipline ? detectDisciplineFromText(discipline) : undefined,
+            payerName: payerName || 'Commercial Payer',
+            entityName: entityName || undefined,
+            submittedDate,
+            approvalDate,
+            effectiveDate,
+            nextFollowUpDate,
+            recredentialingDate,
+            extractedStatus: status || 'Application Submitted',
+            standardizedStage: mapTextToStandardStage(status || commentsText),
+            comments: commentsText ? [commentsText] : [],
+            commentType: classifyCommentType(commentsText),
+            sourceText: cells.join(' | '),
+            confidence: 0.85,
           });
         }
       }
     });
   }
 
-  // If table parser yielded nothing or fewer than paragraphs, extract narrative items
+  // Paragraph narrative fallback if no tables yielded rows
   if (records.length === 0) {
     const paragraphs = rawText.split(/\n+/).map((p) => p.trim()).filter((p) => p.length > 15);
     paragraphs.forEach((p) => {
       const effDate = extractCleanDate(p);
       const stage = mapTextToStandardStage(p);
-      
-      // Look for clinician name e.g. "Jane Doe" or "Dr. Smith"
       const nameMatch = p.match(/(?:Dr\.\s+)?([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})/);
-      const payerMatch = p.match(/\b(Aetna|Blue Shield|Anthem|Kaiser|Cigna|Optum|UnitedHealthcare|Magellan|Health Net|Molina|Medi-Cal|PAVE|Partnership)\b/i);
+      const payerMatch = p.match(/\b(Aetna|Blue Shield|Anthem|Kaiser|Cigna|Optum|UnitedHealthcare|Magellan|Health Net|Molina|Medi-Cal|PAVE|Partnership|Catalight|Easterseals|TRICARE)\b/i);
 
       if (nameMatch || payerMatch || effDate) {
         records.push({
@@ -235,7 +371,7 @@ export async function parseDocxReportFile(file: File): Promise<DocxParseResult> 
           extractedStatus: stage,
           standardizedStage: stage,
           comments: [p],
-          commentType: p.toLowerCase().includes('escalat') ? 'Escalation' : 'General',
+          commentType: classifyCommentType(p),
           sourceText: p,
           confidence: 0.75,
         });
@@ -252,9 +388,10 @@ export async function parseDocxReportFile(file: File): Promise<DocxParseResult> 
     rawTextPreview: rawText.slice(0, 1500),
     stats: {
       totalItems: records.length,
-      effectiveDatesFound: records.filter((r) => Boolean(r.effectiveDate)).length,
+      effectiveDatesFound: records.filter((r) => Boolean(r.effectiveDate || r.submittedDate || r.approvalDate)).length,
       statusesDetected: records.length,
       commentsCount: records.reduce((acc, r) => acc + r.comments.length, 0),
     },
   };
 }
+

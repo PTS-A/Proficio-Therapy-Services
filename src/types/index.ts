@@ -96,6 +96,8 @@ export interface AppAccount {
   canAccessAdmin?: boolean;
   canAccessDev?: boolean;
   canEditData?: boolean;
+  canUploadReports?: boolean;
+  canFlushReports?: boolean;
   // Multi-Factor Authentication (TOTP / RFC 6238)
   mfaEnabled?: boolean;
   mfaSecret?: string;

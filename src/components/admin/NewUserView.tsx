@@ -95,6 +95,8 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
   const [canAccessAdmin, setCanAccessAdmin] = useState<boolean>(false);
   const [canAccessDev, setCanAccessDev] = useState<boolean>(false);
   const [canEditData, setCanEditData] = useState<boolean>(true);
+  const [canUploadReports, setCanUploadReports] = useState<boolean>(false);
+  const [canFlushReports, setCanFlushReports] = useState<boolean>(false);
 
   const [deleteTargetUser, setDeleteTargetUser] = useState<AppAccount | null>(null);
   const [deleteConfirmationInput, setDeleteConfirmationInput] = useState('');
@@ -174,6 +176,10 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
 
       const canEditByDefault = roleId === 'Credentialing Specialist' || roleId === 'Credentialing Lead / Manager' || roleId === 'System Administrator' || roleId === 'HR/Operations';
       setCanEditData(canEditByDefault);
+
+      const canManageReportsByDefault = roleId === 'System Administrator' || roleId === 'Developer' || roleId === 'Credentialing Lead / Manager';
+      setCanUploadReports(canManageReportsByDefault);
+      setCanFlushReports(canManageReportsByDefault);
     }
   };
 
@@ -190,9 +196,14 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
   };
 
   const togglePage = (pageId: string) => {
-    setAllowedTabs(prev =>
-      prev.includes(pageId) ? prev.filter(id => id !== pageId) : [...prev, pageId]
-    );
+    setAllowedTabs(prev => {
+      const removing = prev.includes(pageId);
+      if (pageId === 'reports' && removing) {
+        setCanUploadReports(false);
+        setCanFlushReports(false);
+      }
+      return removing ? prev.filter(id => id !== pageId) : [...prev, pageId];
+    });
   };
 
   const handleOpenCreateNew = () => {
@@ -212,6 +223,8 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
     setCanAccessAdmin(false);
     setCanAccessDev(false);
     setCanEditData(true);
+    setCanUploadReports(false);
+    setCanFlushReports(false);
     setActiveSubTab('create');
   };
 
@@ -233,6 +246,9 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
     setCanAccessAdmin(acc.canAccessAdmin ?? (acc.accessLevel === 'ADMINISTRATOR' || acc.systemRole === 'System Administrator' || acc.systemRole === 'Credentialing Lead / Manager'));
     setCanAccessDev(acc.canAccessDev ?? (acc.systemRole === 'Developer' || acc.email?.toLowerCase().includes('dev@')));
     setCanEditData(acc.canEditData ?? (acc.accessLevel === 'ADMINISTRATOR' || roleId === 'Credentialing Specialist' || roleId === 'Credentialing Lead / Manager' || roleId === 'HR/Operations'));
+    const defaultReportManage = acc.accessLevel === 'ADMINISTRATOR' || roleId === 'System Administrator' || roleId === 'Developer' || roleId === 'Credentialing Lead / Manager';
+    setCanUploadReports(acc.canUploadReports ?? defaultReportManage);
+    setCanFlushReports(acc.canFlushReports ?? defaultReportManage);
     setActiveSubTab('create');
   };
 
@@ -288,6 +304,8 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
         canAccessAdmin,
         canAccessDev,
         canEditData,
+        canUploadReports: finalAllowedTabs.includes('reports') ? canUploadReports : false,
+        canFlushReports: finalAllowedTabs.includes('reports') ? canFlushReports : false,
         permissions: programmedPermissions,
         mustChangePasswordOnFirstLogin,
         status: 'Active'
@@ -312,6 +330,8 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
         canAccessAdmin,
         canAccessDev,
         canEditData,
+        canUploadReports: finalAllowedTabs.includes('reports') ? canUploadReports : false,
+        canFlushReports: finalAllowedTabs.includes('reports') ? canFlushReports : false,
         permissions: programmedPermissions,
         mustChangePasswordOnFirstLogin,
         status: 'Active'
@@ -864,25 +884,53 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
                   {ALL_PAGES_OPTIONS.map((page) => {
                     const isChecked = allowedTabs.includes(page.id);
                     return (
-                      <label
+                      <div
                         key={page.id}
-                        className={`p-3 rounded-xl border flex items-start space-x-2.5 transition-all cursor-pointer select-none ${
+                        className={`p-3 rounded-xl border transition-all select-none ${
                           isChecked
                             ? 'border-[#2B4C9D] bg-white ring-1 ring-[#2B4C9D]/15 shadow-2xs'
                             : 'border-slate-200 bg-white/60 hover:bg-white text-slate-500'
                         }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => togglePage(page.id)}
-                          className="mt-0.5 w-4 h-4 text-[#2B4C9D] rounded border-slate-300 focus:ring-[#2B4C9D] cursor-pointer shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <span className="text-xs font-bold text-slate-900 block truncate">{page.label}</span>
-                          <p className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">{page.description}</p>
-                        </div>
-                      </label>
+                        <label className="flex items-start space-x-2.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => togglePage(page.id)}
+                            className="mt-0.5 w-4 h-4 text-[#2B4C9D] rounded border-slate-300 focus:ring-[#2B4C9D] cursor-pointer shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <span className="text-xs font-bold text-slate-900 block truncate">{page.label}</span>
+                            <p className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">{page.description}</p>
+                          </div>
+                        </label>
+
+                        {page.id === 'reports' && isChecked && (
+                          <div className="mt-2.5 pt-2 border-t border-slate-100 pl-6 space-y-1.5">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-[#2B4C9D]">
+                              Report Tab Action Permissions
+                            </div>
+                            <label className="flex items-center space-x-2 cursor-pointer text-[11px] text-slate-700 font-semibold">
+                              <input
+                                type="checkbox"
+                                checked={canUploadReports}
+                                onChange={(e) => setCanUploadReports(e.target.checked)}
+                                className="w-3.5 h-3.5 text-sky-600 rounded border-slate-300 focus:ring-sky-600 cursor-pointer"
+                              />
+                              <span>Add / Import New Docs (DOCX &amp; System)</span>
+                            </label>
+                            <label className="flex items-center space-x-2 cursor-pointer text-[11px] text-slate-700 font-semibold">
+                              <input
+                                type="checkbox"
+                                checked={canFlushReports}
+                                onChange={(e) => setCanFlushReports(e.target.checked)}
+                                className="w-3.5 h-3.5 text-rose-600 rounded border-slate-300 focus:ring-rose-600 cursor-pointer"
+                              />
+                              <span>Flush / Clear Reports</span>
+                            </label>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -1225,6 +1273,19 @@ export const NewUserView: React.FC<NewUserViewProps> = ({ onBackToDashboard }) =
                             <Edit2 className="w-2.5 h-2.5" />
                             <span>{acc.canEditData !== false ? 'Can Edit Data' : 'View-Only Access'}</span>
                           </span>
+
+                          {/* Report Tab Sub-Permissions Badge */}
+                          {(acc.allowedTabs?.includes('reports') || acc.canAccessAdmin || acc.isSuperAdmin) && (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-md border bg-sky-50 text-sky-800 border-sky-200 inline-flex items-center space-x-1">
+                              <FileText className="w-2.5 h-2.5" />
+                              <span>
+                                Reports: {[
+                                  (acc.canUploadReports || acc.isSuperAdmin) ? 'Import Docs' : null,
+                                  (acc.canFlushReports || acc.isSuperAdmin) ? 'Flush' : null,
+                                ].filter(Boolean).join(' + ') || 'View-Only'}
+                              </span>
+                            </span>
+                          )}
                         </div>
 
                         {acc.assignedDisciplines && (

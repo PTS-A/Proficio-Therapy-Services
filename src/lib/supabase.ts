@@ -565,6 +565,8 @@ function toPostgresRow(collectionName: string, item: any): any {
         ? Boolean(item.canAccessDev)
         : Boolean(item.systemRole === 'Developer'),
       canEditData: item.canEditData !== undefined ? Boolean(item.canEditData) : true,
+      canUploadReports: item.canUploadReports !== undefined ? Boolean(item.canUploadReports) : undefined,
+      canFlushReports: item.canFlushReports !== undefined ? Boolean(item.canFlushReports) : undefined,
       allowedTabs: Array.isArray(item.allowedTabs) ? item.allowedTabs : [],
       mustChangePasswordOnFirstLogin: item.mustChangePasswordOnFirstLogin,
       hasChangedInitialPassword: item.hasChangedInitialPassword,
@@ -706,6 +708,12 @@ function fromPostgresRow(collectionName: string, row: any): any {
           result.canAccessAdmin = meta.canAccessAdmin;
           result.canAccessDev = meta.canAccessDev;
           result.canEditData = meta.canEditData;
+          if (meta.canUploadReports !== undefined) {
+            result.canUploadReports = Boolean(meta.canUploadReports);
+          }
+          if (meta.canFlushReports !== undefined) {
+            result.canFlushReports = Boolean(meta.canFlushReports);
+          }
           if (Array.isArray(meta.allowedTabs)) {
             result.allowedTabs = meta.allowedTabs;
           }

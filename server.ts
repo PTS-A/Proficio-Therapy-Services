@@ -1,8 +1,10 @@
+process.env.TZ = 'America/Los_Angeles';
 import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
+import { formatPstTimestamp, getPstNowParts, parseCalendarDate, SYSTEM_TIMEZONE } from './server/pstTime';
 
 // Custom Production SSO Redirection Configuration & Approved Whitelist Domain
 export const CUSTOM_PRODUCTION_SSO_DOMAIN =
@@ -1956,6 +1958,17 @@ async function startServer() {
     }
   });
 
+  // Clear execution logs
+  app.delete('/api/automations/executions', async (_req, res) => {
+    try {
+      const { clearAutomationExecutions } = await import('./server/automationEngine');
+      await clearAutomationExecutions();
+      res.json({ success: true, message: 'Automation execution history cleared.' });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
   // Manual Trigger / Cron Endpoint for Deadline Check
   app.post('/api/automations/run-check', async (req, res) => {
     try {
@@ -2014,11 +2027,11 @@ async function startServer() {
     }
   });
 
-  // Process entire AESAS queue now
+  // Process AESAS queue now (all queued, or onlyDue if requested)
   app.post('/api/aesas/process', async (req, res) => {
     try {
       const { processAesasQueue } = await import('./server/aesasEngine');
-      const result = await processAesasQueue();
+      const result = await processAesasQueue({ onlyDue: Boolean(req.body?.onlyDue) });
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -2144,6 +2157,17 @@ async function startServer() {
       res.json({ success: true, message: 'All scheduled emails cleared from AESAS queue.' });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Clear AESAS Reminder Dispatch History logs
+  app.delete('/api/aesas/logs', async (_req, res) => {
+    try {
+      const { clearAesasLogs } = await import('./server/aesasEngine');
+      clearAesasLogs();
+      res.json({ success: true, message: 'AESAS reminder dispatch history cleared.' });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
     }
   });
 
@@ -2662,13 +2686,17 @@ async function startServer() {
           return 'None';
         }
         try {
-          const d = new Date(dateStr);
-          if (isNaN(d.getTime())) return 'None';
-          return d.toLocaleString('en-US', { month: 'short', year: 'numeric' });
+          const cal = parseCalendarDate(dateStr);
+          if (!cal) return 'None';
+          const d = new Date(Date.UTC(cal.year, cal.month - 1, cal.day, 12, 0, 0));
+          return d.toLocaleString('en-US', { timeZone: SYSTEM_TIMEZONE, month: 'short', year: 'numeric' });
         } catch {
           return 'None';
         }
       };
+
+      const exportedAtPst = formatPstTimestamp();
+      const pstParts = getPstNowParts();
 
       // Group records by follow-up month
       const monthGroups: Record<string, any[]> = {};
@@ -2695,8 +2723,8 @@ async function startServer() {
       aboutSheet.addRow(['', 'ABOUT THIS WORKBOOK', '', '', '']);
       aboutSheet.addRow(['', 'Purpose', 'Consolidated clinician–payer credentialing status reporting across the Proficio Therapy family of companies.', '', '']);
       aboutSheet.addRow(['', 'Organization', 'Proficio Therapy Services — Family of Companies (ABA, Speech and OT practices)', '', '']);
-      aboutSheet.addRow(['', 'Reporting Period', `Week ${Math.ceil(new Date().getDate() / 7)} • Current Year ${new Date().getFullYear()}`, '', '']);
-      aboutSheet.addRow(['', 'Exported', new Date().toLocaleString(), '', '']);
+      aboutSheet.addRow(['', 'Reporting Period', `Week ${Math.ceil(pstParts.day / 7)} • Current Year ${pstParts.year}`, '', '']);
+      aboutSheet.addRow(['', 'Exported', exportedAtPst, '', '']);
       aboutSheet.addRow(['', 'Entity Scope', 'Proficio Therapy Services, LLC & PSTG INC', '', '']);
       aboutSheet.addRow(['', 'Data Source', 'Two-Way Synchronized Application Master', '', '']);
       aboutSheet.addRow(['', 'Total Records', liveRecords.length, '', '']);
@@ -2726,7 +2754,7 @@ async function startServer() {
       const dashSheet = workbook.addWorksheet('Dashboard');
       dashSheet.addRow(['', '', '', '', '', '']);
       dashSheet.addRow(['', 'Executive Credentialing Dashboard • AGES Learning Solutions & Proficio Therapy Services', '', '', '', '']);
-      dashSheet.addRow(['', `Exported: ${new Date().toLocaleString()} • CONFIDENTIAL — HIPAA §164.312`, '', '', '', '']);
+      dashSheet.addRow(['', `Exported: ${exportedAtPst} • CONFIDENTIAL — HIPAA §164.312`, '', '', '', '']);
       dashSheet.addRow(['', '', '', '', '', '']);
       dashSheet.addRow(['', 'PIPELINE KPI SUMMARY CARDS', '', '', '', '']);
       dashSheet.addRow(['', 'Active Intakes', 'App Preparation', 'Submitted to Payers', 'Follow-ups Due', 'Approved / Active', 'Overdue (>90d)']);
@@ -2755,7 +2783,7 @@ async function startServer() {
       weeklySheet.views = [{ state: 'frozen', ySplit: 5 }];
       weeklySheet.addRow(['AGES LEARNING SOLUTIONS & PROFICIO THERAPY SERVICES', '', '', '', 'Weekly Credentialing Status Master', '', '', '', 'CONFIDENTIAL — HIPAA §164.312']);
       weeklySheet.addRow(['', 'Entity Scope: Proficio Therapy Services, LLC & PSTG INC', '', '', 'Live Database Synchronized', '', '', '', 'Master Spreadsheet']);
-      weeklySheet.addRow(['', 'Generated for AGES Executive Reporting', '', '', `Exported: ${new Date().toLocaleString()}`, '', '', '', 'Domain: credentialing.ageslearningsolutions.com']);
+      weeklySheet.addRow(['', 'Generated for AGES Executive Reporting', '', '', `Exported: ${exportedAtPst}`, '', '', '', 'Domain: credentialing.ageslearningsolutions.com']);
       weeklySheet.addRow([]);
       weeklySheet.addRow([
         'Record ID', 'Clinician Name', 'NPI', 'Discipline', 'Legal Entity', 'Payer Name', 'Stage (Col G)',
@@ -2783,7 +2811,7 @@ async function startServer() {
             r.stage || 'Intake',
             r.entityId || '',
             r.payerId || '',
-            new Date().toISOString(),
+            exportedAtPst,
             getFollowUpMonth(r.nextFollowUpDate),
           ]);
         });
@@ -2798,7 +2826,7 @@ async function startServer() {
         mSheet.views = [{ state: 'frozen', ySplit: 5 }];
         mSheet.addRow(['AGES LEARNING SOLUTIONS & PROFICIO THERAPY SERVICES', '', '', '', `Follow-Up Queue • ${m}`, '', '', '', 'CONFIDENTIAL — HIPAA §164.312']);
         mSheet.addRow(['', `Active Cadence Follow-ups Scheduled for ${m}`, '', '', `Total Records: ${monthGroups[m].length}`, '', '', '', 'Filtered from Master']);
-        mSheet.addRow(['', 'Generated for AGES Executive Reporting', '', '', `Exported: ${new Date().toLocaleString()}`, '', '', '', 'Domain: credentialing.ageslearningsolutions.com']);
+        mSheet.addRow(['', 'Generated for AGES Executive Reporting', '', '', `Exported: ${exportedAtPst}`, '', '', '', 'Domain: credentialing.ageslearningsolutions.com']);
         mSheet.addRow([]);
         mSheet.addRow([
           'Record ID', 'Clinician Name', 'NPI', 'Discipline', 'Legal Entity', 'Payer Name', 'Stage (Col G)',
@@ -2814,7 +2842,7 @@ async function startServer() {
       noFollowSheet.views = [{ state: 'frozen', ySplit: 5 }];
       noFollowSheet.addRow(['AGES LEARNING SOLUTIONS & PROFICIO THERAPY SERVICES', '', '', '', 'Queue: No Follow-Up Scheduled', '', '', '', 'CONFIDENTIAL — HIPAA §164.312']);
       noFollowSheet.addRow(['', 'Approved, Linked, or Records with No Scheduled Follow-Up Date', '', '', `Total Records: ${noFollowUpRecords.length}`, '', '', '', 'Authoritative Master']);
-      noFollowSheet.addRow(['', 'Generated for AGES Executive Reporting', '', '', `Exported: ${new Date().toLocaleString()}`, '', '', '', 'Domain: credentialing.ageslearningsolutions.com']);
+      noFollowSheet.addRow(['', 'Generated for AGES Executive Reporting', '', '', `Exported: ${exportedAtPst}`, '', '', '', 'Domain: credentialing.ageslearningsolutions.com']);
       noFollowSheet.addRow([]);
       noFollowSheet.addRow([
         'Record ID', 'Clinician Name', 'NPI', 'Discipline', 'Legal Entity', 'Payer Name', 'Stage (Col G)',
@@ -2828,7 +2856,7 @@ async function startServer() {
       syncSheet.views = [{ state: 'frozen', ySplit: 5 }];
       syncSheet.addRow(['AGES LEARNING SOLUTIONS & PROFICIO THERAPY SERVICES', '', '', '', 'Sync Audit Trail & Change Ledger', '', '', '', 'CONFIDENTIAL — HIPAA §164.312']);
       syncSheet.addRow(['', 'Entity Scope: Proficio Therapy Services, LLC & PSTG INC', '', '', 'Audit Ledger', '', '', '', 'Sync History']);
-      syncSheet.addRow(['', 'System Event Tracker', '', '', `Exported: ${new Date().toLocaleString()}`, '', '', '', 'Domain: credentialing.ageslearningsolutions.com']);
+      syncSheet.addRow(['', 'System Event Tracker', '', '', `Exported: ${exportedAtPst}`, '', '', '', 'Domain: credentialing.ageslearningsolutions.com']);
       syncSheet.addRow([]);
       syncSheet.addRow(['Timestamp', 'Operation Type', 'Record ID / Scope', 'Source of Change', 'Result', 'Details / Conflict Notes']);
       (syncData.syncLog || []).slice(0, 50).forEach((entry: any) => {
@@ -2899,8 +2927,33 @@ async function startServer() {
     }
   });
 
+  // Scheduled background runner for due AESAS reminders (every 60s in PST)
+  setTimeout(async () => {
+    try {
+      const { processAesasQueue } = await import('./server/aesasEngine');
+      const res = await processAesasQueue({ onlyDue: true });
+      if (res.processedCount > 0) {
+        console.log(`[AESAS Queue Runner] Dispatched ${res.processedCount} due reminders on startup (${res.sentCount} live, ${res.simulatedCount} simulated, ${res.failedCount} failed).`);
+      }
+    } catch (err) {
+      console.warn('[AESAS Queue Runner] Startup due check warning:', err);
+    }
+  }, 15000);
+
+  setInterval(async () => {
+    try {
+      const { processAesasQueue } = await import('./server/aesasEngine');
+      const res = await processAesasQueue({ onlyDue: true });
+      if (res.processedCount > 0) {
+        console.log(`[AESAS Queue Runner] Dispatched ${res.processedCount} due PST reminder(s) (${res.sentCount} live, ${res.simulatedCount} simulated, ${res.failedCount} failed).`);
+      }
+    } catch (err) {
+      console.warn('[AESAS Queue Runner] Scheduled due check non-fatal warning:', err);
+    }
+  }, 60 * 1000);
+
   // Scheduled background runner for deadline checks, AESAS expiration cycles, and automated report snapshots
-  // Runs 30s after server startup, then every 6 hours automatically
+  // Runs 30s after server startup, then every 6 hours automatically (PST calendar)
   setTimeout(async () => {
     try {
       console.log('[Background Automation] Running initial credential deadline check...');

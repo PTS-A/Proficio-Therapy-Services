@@ -405,14 +405,14 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     }
   };
 
-  // Update Status for an Insurance (Submitted, Pending, Approved, Not Applicable)
+  // Update Status for an Insurance (Submitted, Pending, Approved, Not Initiated, Not Applicable)
   const handleSetInsuranceStatus = async (
     provider: Provider, 
     payer: Payer, 
-    newStatus: 'Submitted' | 'Pending' | 'Approved' | 'Not Applicable'
+    newStatus: 'Submitted' | 'Pending' | 'Approved' | 'Not Initiated' | 'Not Applicable'
   ) => {
     // Editable Catalight Specialization Restriction
-    if (newStatus !== 'Not Applicable' && isCatalightPayer(payer.name || payer.id)) {
+    if (newStatus !== 'Not Applicable' && newStatus !== 'Not Initiated' && isCatalightPayer(payer.name || payer.id)) {
       const isEligible = isPermittedCatalightSpecialization({
         specialization: (provider as any).specialization,
         disciplines: provider.disciplines,
@@ -526,7 +526,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
         });
       }
 
-      // 2. Register in AESAS Queue & trigger automated email via Resend API
+      // 2. Register in AESAS Queue & check if due immediately in PST
       const aesasPayload = {
         templateCode: 'pending_reminder',
         recipientEmail: inputs.email || currentAccount?.email || '',
@@ -540,20 +540,47 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
         entityId: selectedEntityId || provider.primaryEntityId || 'ent-1',
         responsiblePerson: currentAccount?.name || 'Credentialing Specialist',
         createdBy: currentAccount?.name || 'Credentialing Lead',
-        notes: `Automated alert registered by credentialing lead for ${inputs.date} at ${inputs.time}.`,
+        notes: `Automated alert registered by credentialing lead for ${inputs.date} at ${inputs.time} PST.`,
+        autoRepeatDaily: false,
       };
 
-      // Call AESAS API
-      await fetch('/api/aesas/queue', {
+      const queueResp = await fetch('/api/aesas/queue', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(aesasPayload),
-      }).catch((e) => console.warn('AESAS queue schedule background error:', e));
+      });
+      const queueData = await queueResp.json().catch(() => ({ success: false, error: 'Invalid server response' }));
+      if (!queueResp.ok || !queueData?.success) {
+        throw new Error(queueData?.error || 'Failed to register alert in AESAS queue');
+      }
 
-      addToast(
-        `AESAS Alert Registered: Reminder scheduled for ${inputs.date} at ${inputs.time}. Automated email will be dispatched to ${inputs.email || currentAccount?.email} via Resend.`,
-        'success'
-      );
+      // Immediately run due-only processor in case scheduled date/time in PST is now or earlier
+      const procResp = await fetch('/api/aesas/process', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ onlyDue: true }),
+      });
+      const procData = await procResp.json().catch(() => ({}));
+      const sentItem = Array.isArray(procData?.results)
+        ? procData.results.find((r: any) => r.reminderId === queueData.reminder?.id)
+        : null;
+
+      if (sentItem) {
+        if (!sentItem.success) {
+          throw new Error(sentItem.error || 'Reminder was due now but failed to deliver via Resend');
+        }
+        addToast(
+          sentItem.simulated
+            ? `Reminder due now was logged in simulation mode for ${aesasPayload.recipientEmail}. Set your Resend API Key in AESAS Alerts to send real email.`
+            : `AESAS Reminder dispatched live via Resend to ${aesasPayload.recipientEmail}.`,
+          sentItem.simulated ? 'info' : 'success'
+        );
+      } else {
+        addToast(
+          `AESAS Alert Scheduled: Reminder queued for ${inputs.date} at ${inputs.time} PST to ${aesasPayload.recipientEmail}.`,
+          'success'
+        );
+      }
     } catch (err: any) {
       addToast(err.message || 'Failed to schedule AESAS alert', 'error');
     } finally {
@@ -1747,7 +1774,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
             {/* Scrollable Modal Body */}
             <div className="overflow-y-auto space-y-6 pr-1 flex-1">
               {/* ================================================================= */}
-              {/* TAB 1: INSURANCES & 4-WAY TOGGLE (Submitted, Pending, Approved, Not Applicable) */}
+              {/* TAB 1: INSURANCES & 5-WAY TOGGLE (Submitted, Pending, Approved, Not Initiated, Not Applicable) */}
               {/* ================================================================= */}
               {profileModalTab === 'insurances' && (
                 <div className="space-y-4">
@@ -1758,7 +1785,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                         <span>Insurances Assigned to {selectedProfileEmployee.firstName} {selectedProfileEmployee.lastName}</span>
                       </h3>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        Toggle insurance status between <strong>Submitted</strong>, <strong>Pending</strong>, <strong>Approved</strong>, or <strong>Not Applicable</strong>. Dashboard KPIs update immediately.
+                        Toggle insurance status between <strong>Submitted</strong>, <strong>Pending</strong>, <strong>Approved</strong>, <strong>Not Initiated</strong>, or <strong>Not Applicable</strong>. Dashboard KPIs update immediately.
                       </p>
                     </div>
                     <div className="text-xs font-semibold text-slate-600 bg-white px-3 py-1.5 rounded-xl border border-slate-200 shrink-0">
@@ -1804,6 +1831,11 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                                     Not Applicable
                                   </span>
                                 )}
+                                {currentStatus === 'Not Initiated' && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                    Not Initiated
+                                  </span>
+                                )}
                               </div>
                               <p className="text-xs text-slate-400 mt-0.5">
                                 Method: {payer.submissionMethod} &bull; Avg TAT: {payer.averageTatDays || 60} Days
@@ -1844,8 +1876,19 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                                     </button>
                                     <button
                                       type="button"
+                                      onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Not Initiated')}
+                                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                                        currentStatus === 'Not Initiated'
+                                          ? 'bg-indigo-600 text-white shadow-xs'
+                                          : 'text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200'
+                                      }`}
+                                    >
+                                      Not Initiated
+                                    </button>
+                                    <button
+                                      type="button"
                                       onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Not Applicable')}
-                                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                                         currentStatus === 'Not Applicable'
                                           ? 'bg-slate-700 text-white shadow-xs'
                                           : 'text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200'
@@ -1858,11 +1901,11 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                               }
 
                               return (
-                                <div className="flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200 shrink-0">
+                                <div className="flex flex-wrap items-center p-1 bg-slate-100 rounded-xl border border-slate-200 shrink-0 gap-0.5">
                                   <button
                                     type="button"
                                     onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Submitted')}
-                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                                       currentStatus === 'Submitted'
                                         ? 'bg-blue-600 text-white shadow-xs'
                                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -1874,7 +1917,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Pending')}
-                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                                       currentStatus === 'Pending'
                                         ? 'bg-amber-500 text-white shadow-xs'
                                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -1886,7 +1929,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Approved')}
-                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                                       currentStatus === 'Approved'
                                         ? 'bg-emerald-600 text-white shadow-xs'
                                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -1897,8 +1940,20 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
 
                                   <button
                                     type="button"
+                                    onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Not Initiated')}
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                                      currentStatus === 'Not Initiated'
+                                        ? 'bg-indigo-600 text-white shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                                    }`}
+                                  >
+                                    Not Initiated
+                                  </button>
+
+                                  <button
+                                    type="button"
                                     onClick={() => handleSetInsuranceStatus(selectedProfileEmployee, payer, 'Not Applicable')}
-                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                                       currentStatus === 'Not Applicable'
                                         ? 'bg-slate-700 text-white shadow-xs'
                                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -1911,6 +1966,16 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                             })()}
 
                           </div>
+
+                          {/* IF NOT INITIATED */}
+                          {currentStatus === 'Not Initiated' && (
+                            <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3 text-xs text-indigo-800 flex items-center space-x-2">
+                              <Info className="w-4 h-4 text-indigo-500 shrink-0" />
+                              <span>
+                                This insurance enrollment is marked as <strong>Not Initiated</strong> for {selectedProfileEmployee.firstName} {selectedProfileEmployee.lastName}. Select <strong>Submitted</strong> or <strong>Pending</strong> when onboarding begins.
+                              </span>
+                            </div>
+                          )}
 
                           {/* IF NOT APPLICABLE */}
                           {currentStatus === 'Not Applicable' && (
@@ -1949,7 +2014,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
 
                                 <div>
                                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                    Time of getting email:
+                                    Time of getting email (PST):
                                   </label>
                                   <input
                                     type="time"

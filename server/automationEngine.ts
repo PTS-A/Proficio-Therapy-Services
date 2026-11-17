@@ -12,6 +12,10 @@
 
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { Resend } from 'resend';
+import fs from 'fs';
+import path from 'path';
+import { getResendApiKey, getAesasConfig } from './aesasEngine';
+import { SYSTEM_TIMEZONE, diffCalendarDaysFromPstToday, formatPstMMDDYYYY } from './pstTime';
 
 export interface AutomationRule {
   id: string;
@@ -204,7 +208,34 @@ Proficio Therapy Services Credentialing Operations`,
   }
 ];
 
-let memoryExecutions: AutomationExecutionLog[] = [];
+const EXECUTIONS_FILE = path.join(process.cwd(), 'automation_executions.json');
+
+let memoryExecutions: AutomationExecutionLog[] = (() => {
+  try {
+    if (fs.existsSync(EXECUTIONS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(EXECUTIONS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+})();
+
+function persistMemoryExecutions(): void {
+  try {
+    fs.writeFileSync(EXECUTIONS_FILE, JSON.stringify(memoryExecutions.slice(0, 500), null, 2), 'utf8');
+  } catch {}
+}
+
+export async function clearAutomationExecutions(): Promise<void> {
+  memoryExecutions = [];
+  persistMemoryExecutions();
+  const sb = getSupabaseClient();
+  if (sb) {
+    try {
+      await sb.from('automation_executions').delete().neq('id', '');
+    } catch {}
+  }
+}
 
 // Helper to get server Supabase client
 function getSupabaseClient(): SupabaseClient | null {
@@ -228,6 +259,7 @@ function getSupabaseClient(): SupabaseClient | null {
 
 // Resend Client Singleton
 let resendClient: Resend | null = null;
+let resendClientKey = '';
 
 /**
  * Safely invokes Resend email dispatch while intercepting Resend internal console.error logger
@@ -259,27 +291,31 @@ async function safeResendSend(resend: Resend, payload: any) {
 }
 
 function getResendClient(): Resend | null {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) return null;
-  if (!resendClient) {
+  const apiKey = getResendApiKey();
+  if (!apiKey || !apiKey.startsWith('re_')) return null;
+  if (!resendClient || resendClientKey !== apiKey) {
     resendClient = new Resend(apiKey);
+    resendClientKey = apiKey;
   }
   return resendClient;
 }
 
 export function isResendConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.trim().length > 0);
+  const apiKey = getResendApiKey();
+  return Boolean(apiKey && apiKey.startsWith('re_'));
 }
 
 export function getResendStatus() {
   const configured = isResendConfigured();
-  const rawFrom = process.env.RESEND_FROM_EMAIL;
-  const fromEmail = rawFrom
-    ? rawFrom
-    : 'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>';
+  const cfg = getAesasConfig();
+  const fromEmail =
+    cfg.fromEmail ||
+    process.env.RESEND_FROM_EMAIL ||
+    'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>';
   return {
     configured,
     fromEmail,
+    timezone: SYSTEM_TIMEZONE,
     mode: configured ? 'LIVE_DELIVERY' : 'SIMULATION_MODE',
     provider: 'Resend (REST API / Server SDK)',
   };
@@ -467,11 +503,12 @@ async function hasBeenExecuted(idempotencyKey: string): Promise<boolean> {
  * Record execution log to both Supabase and memory
  */
 async function recordExecution(log: AutomationExecutionLog): Promise<void> {
-  // Add to memory store (prepend for newest first)
+  // Add to memory store & disk (prepend for newest first)
   memoryExecutions.unshift(log);
   if (memoryExecutions.length > 500) {
     memoryExecutions.pop();
   }
+  persistMemoryExecutions();
 
   // Persist to Supabase
   const sb = getSupabaseClient();
@@ -712,8 +749,6 @@ export async function evaluateAndExecuteDeadlines(options: {
   targetEmail?: string;
 } = {}): Promise<DeadlineEvaluationReport> {
   const { dryRun = false, forceRecordId, forceDaysBefore, targetEmail } = options;
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
 
   const report: DeadlineEvaluationReport = {
     timestamp: new Date().toISOString(),
@@ -757,13 +792,16 @@ export async function evaluateAndExecuteDeadlines(options: {
         sb.from('locations').select('*'),
       ]);
 
-      records = recRes.data || [];
-      providers = provRes.data || [];
-      employees = empRes.data || [];
-      users = userRes.data || [];
-      payers = payRes.data || [];
-      entities = entRes.data || [];
-      locations = locRes.data || [];
+      const unwrap = (arr: any[] | null) =>
+        (arr || []).map((row: any) => (row?.data && typeof row.data === 'object' ? { ...row.data, id: row.id || row.data.id } : row));
+
+      records = unwrap(recRes.data);
+      providers = unwrap(provRes.data);
+      employees = unwrap(empRes.data);
+      users = unwrap(userRes.data);
+      payers = unwrap(payRes.data);
+      entities = unwrap(entRes.data);
+      locations = unwrap(locRes.data);
     } catch (e) {
       console.warn('[Automation Engine] Supabase context query warning:', e);
     }
@@ -772,8 +810,6 @@ export async function evaluateAndExecuteDeadlines(options: {
   // If records are empty, load from data_export snapshot for full fidelity
   if (records.length === 0) {
     try {
-      const fs = await import('fs');
-      const path = await import('path');
       const exportPath = path.join(process.cwd(), 'supabase', 'data_export.json');
       if (fs.existsSync(exportPath)) {
         const raw = JSON.parse(fs.readFileSync(exportPath, 'utf8'));
@@ -796,42 +832,56 @@ export async function evaluateAndExecuteDeadlines(options: {
   report.totalRecordsChecked = records.length;
 
   const resend = getResendClient();
-  const rawFrom = process.env.RESEND_FROM_EMAIL;
-  let fromEmail = rawFrom
-    ? rawFrom
-    : 'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>';
+  const cfg = getAesasConfig();
+  let fromEmail =
+    cfg.fromEmail ||
+    process.env.RESEND_FROM_EMAIL ||
+    'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>';
 
   for (const record of records) {
-    const rawExpDate = record.expiration_date || record.recredential_due_date;
+    const rawExpDate =
+      record.expiration_date ||
+      record.expirationDate ||
+      record.recredential_due_date ||
+      record.recredentialingDueDate ||
+      record.revalidationDate;
     if (!rawExpDate) continue;
 
-    const expDate = new Date(rawExpDate);
-    expDate.setHours(0, 0, 0, 0);
+    // Calculate PST calendar days remaining cleanly (supports MM-DD-YYYY & YYYY-MM-DD)
+    const computedDiff = diffCalendarDaysFromPstToday(rawExpDate);
+    if (computedDiff === null && forceDaysBefore === undefined) continue;
+    let daysRemaining = forceDaysBefore !== undefined ? forceDaysBefore : (computedDiff ?? 0);
 
-    // Calculate calendar days remaining
-    const diffTime = expDate.getTime() - now.getTime();
-    let daysRemaining = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-    if (forceDaysBefore !== undefined) {
-      daysRemaining = forceDaysBefore;
-    }
-
-    // Skip records that expired long ago (> 90 days ago)
-    if (daysRemaining < -90) continue;
+    // Skip records that expired long ago (> 90 days ago) unless forced
+    if (forceDaysBefore === undefined && daysRemaining < -90) continue;
 
     // Find linked entities for token formatting
-    const provider = providers.find(p => p.id === record.provider_id) || {};
-    const payer = payers.find(py => py.id === record.payer_id) || {};
-    const entity = entities.find(en => en.id === record.entity_id) || {};
-    const location = locations.find(l => l.id === record.location_id) || {};
-    const assignedSpecialistUser = users.find(u => u.id === record.assigned_specialist_id) ||
-                                  employees.find(e => e.id === record.assigned_specialist_id) || {};
+    const provId = record.provider_id || record.providerId;
+    const payId = record.payer_id || record.payerId;
+    const entId = record.entity_id || record.entityId;
+    const locId = record.location_id || record.locationId;
+    const specId = record.assigned_specialist_id || record.assignedSpecialistId;
 
-    const providerName = provider.name || provider.full_name || record.provider_name || 'Clinician';
-    const payerName = payer.name || payer.payer_name || 'Insurance Payer';
-    const entityName = entity.legal_name || entity.dba || 'Proficio Therapy Services';
+    const provider = providers.find(p => p.id === provId) || {};
+    const payer = payers.find(py => py.id === payId) || {};
+    const entity = entities.find(en => en.id === entId) || {};
+    const location = locations.find(l => l.id === locId) || {};
+    const assignedSpecialistUser = users.find(u => u.id === specId) ||
+                                  employees.find(e => e.id === specId) || {};
+
+    const providerName =
+      provider.fullName ||
+      provider.name ||
+      provider.full_name ||
+      [provider.firstName || provider.first_name, provider.lastName || provider.last_name].filter(Boolean).join(' ') ||
+      record.provider_name ||
+      record.clinicianName ||
+      'Clinician';
+    const payerName = payer.name || payer.payer_name || record.payerName || 'Insurance Payer';
+    const entityName = entity.legalName || entity.legal_name || entity.dba || record.legalEntity || 'Proficio Therapy Services';
     const locationName = location.name || 'Main Clinic';
-    const assignedSpecialistName = assignedSpecialistUser.name || assignedSpecialistUser.full_name || 'Centralized Credentialing Specialist';
+    const assignedSpecialistName = assignedSpecialistUser.name || assignedSpecialistUser.fullName || assignedSpecialistUser.full_name || record.assignedSpecialistName || 'Centralized Credentialing Specialist';
+    const formattedExpDate = formatPstMMDDYYYY(rawExpDate, String(rawExpDate));
 
     // Check applicable rules
     for (const rule of rules) {
@@ -842,10 +892,20 @@ export async function evaluateAndExecuteDeadlines(options: {
       report.upcomingDeadlinesFound++;
 
       // Determine recipients
+      const normalizedRecord = {
+        ...record,
+        provider_id: provId,
+        payer_id: payId,
+        entity_id: entId,
+        location_id: locId,
+        assigned_specialist_id: specId,
+        employee_id: record.employee_id || record.employeeId,
+        application_type: record.application_type || record.applicationType,
+      };
       const recipients = await resolveRecipients(
         rule.recipientRoles,
         rule.customRecipientEmails,
-        record,
+        normalizedRecord,
         provider,
         employees,
         users
@@ -884,13 +944,13 @@ export async function evaluateAndExecuteDeadlines(options: {
           provider_name: providerName,
           employee_name: recipient.name,
           recipient_name: recipient.name,
-          credential_type: record.application_type || 'Payer Enrollment',
+          credential_type: record.application_type || record.applicationType || 'Payer Enrollment',
           application_id: record.id,
           payer_name: payerName,
           entity_name: entityName,
           location_name: locationName,
           stage: record.stage || 'In Progress',
-          expiration_date: rawExpDate,
+          expiration_date: formattedExpDate,
           days_remaining: String(daysRemaining),
           assigned_specialist: assignedSpecialistName,
           action_url: `https://proficiotherapy.com/tracker?id=${record.id}`,
@@ -912,7 +972,6 @@ export async function evaluateAndExecuteDeadlines(options: {
           report.emailsSimulated++;
         } else if (resend && cleanRecipientEmail) {
           try {
-            fromEmail = rawFrom || process.env.RESEND_FROM_EMAIL || 'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>';
             let sendResult = await safeResendSend(resend, {
               from: fromEmail,
               to: cleanRecipientEmail,
@@ -922,7 +981,12 @@ export async function evaluateAndExecuteDeadlines(options: {
             });
 
             // If custom sender domain is unverified, fallback to standard Resend verified sandbox sender
-            if (sendResult?.error && (sendResult.error.message?.includes('domain') || sendResult.error.message?.includes('verify'))) {
+            if (
+              sendResult?.error &&
+              (sendResult.error.message?.toLowerCase().includes('domain') ||
+                sendResult.error.message?.toLowerCase().includes('verify') ||
+                sendResult.error.message?.toLowerCase().includes('validation_error'))
+            ) {
               console.log('[Automation Engine] Sender domain unverified; retrying with standard onboarding@resend.dev sender...');
               sendResult = await safeResendSend(resend, {
                 from: 'Proficio & AGES Credentialing <onboarding@resend.dev>',
@@ -939,22 +1003,20 @@ export async function evaluateAndExecuteDeadlines(options: {
               report.emailsSent++;
               console.log(`[Automation Engine] Successfully sent email to ${cleanRecipientEmail} via Resend. ID: ${resendId}`);
             } else {
-              deliveryStatus = 'simulated';
-              resendId = `sim_resend_${Date.now()}`;
-              errorMessage = sendResult?.error?.message || 'Resend delivery recorded';
-              report.emailsSimulated++;
+              deliveryStatus = 'failed';
+              errorMessage = sendResult?.error?.message || 'Resend API rejected email dispatch.';
+              report.failures++;
             }
           } catch (err: any) {
-            deliveryStatus = 'simulated';
-            resendId = `sim_err_${Date.now()}`;
+            deliveryStatus = 'failed';
             errorMessage = err.message;
-            report.emailsSimulated++;
+            report.failures++;
           }
         } else {
           // Resend API key is not configured in environment
           deliveryStatus = 'simulated';
           resendId = `sim_nokey_${Date.now()}`;
-          errorMessage = 'RESEND_API_KEY environment variable not configured. Email recorded in high-fidelity simulation mode.';
+          errorMessage = 'RESEND_API_KEY not configured. Configure a Resend API Key in AESAS Email Alerts settings for live email delivery.';
           report.emailsSimulated++;
         }
 
@@ -968,7 +1030,7 @@ export async function evaluateAndExecuteDeadlines(options: {
           recipientEmail: cleanRecipientEmail,
           recipientName: recipient.name,
           recipientRole: recipient.role,
-          expirationDate: rawExpDate,
+          expirationDate: formattedExpDate,
           daysBefore: daysRemaining,
           emailSubject: subject,
           emailBody: bodyText,
@@ -985,16 +1047,16 @@ export async function evaluateAndExecuteDeadlines(options: {
     }
   }
 
-  console.log(`[Automation Engine] Deadline check complete: ${report.remindersEvaluated} evaluated, ${report.emailsSent} sent, ${report.emailsSimulated} simulated, ${report.duplicatesPrevented} duplicates prevented.`);
+  console.log(`[Automation Engine] Deadline check complete: ${report.remindersEvaluated} evaluated, ${report.emailsSent} sent, ${report.emailsSimulated} simulated, ${report.failures} failed, ${report.duplicatesPrevented} duplicates prevented.`);
   return report;
 }
 
 /**
- * Replace string {tokens} with actual dictionary values
+ * Replace string {tokens} and {{tokens}} with actual dictionary values
  */
 function renderTokens(template: string, tokens: Record<string, string>): string {
   if (!template) return '';
-  return template.replace(/\{(\w+)\}/g, (match, key) => {
+  return template.replace(/\{\{?(\w+)\}?\}/g, (match, key) => {
     return tokens[key] !== undefined ? tokens[key] : match;
   });
 }

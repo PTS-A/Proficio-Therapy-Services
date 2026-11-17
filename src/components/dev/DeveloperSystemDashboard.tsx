@@ -544,7 +544,7 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
                         </div>
                       </div>
                       <div className="text-right shrink-0 text-[10px] text-slate-400 font-mono">
-                        {new Date(act.timestamp).toLocaleTimeString()}
+                        {new Date(act.timestamp).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles' })} PST
                       </div>
                     </div>
                   ))}
@@ -836,7 +836,7 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
                   </div>
 
                   <div className="text-right shrink-0 text-[10px] text-slate-400 font-mono">
-                    <div>{new Date(item.timestamp).toLocaleTimeString()}</div>
+                    <div>{new Date(item.timestamp).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles' })} PST</div>
                     <div className="text-slate-300">{item.ip}</div>
                   </div>
                 </div>
@@ -993,7 +993,7 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
                           </span>
                         )}
                         <span className="text-slate-400 text-[10px] font-mono">
-                          {new Date(err.timestamp).toLocaleTimeString()} &bull; {err.path}
+                          {new Date(err.timestamp).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles' })} PST &bull; {err.path}
                         </span>
                       </div>
                       <p className="font-bold text-slate-900 break-words">{err.message}</p>

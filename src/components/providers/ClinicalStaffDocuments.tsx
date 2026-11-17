@@ -182,7 +182,7 @@ export const ClinicalStaffDocuments: React.FC<ClinicalStaffDocumentsProps> = ({ 
     if (!expDate) {
       return <span className="text-[11px] text-slate-400">No Expiration</span>;
     }
-    const today = new Date();
+    const today = parseDateLocal(getTodayMMDDYYYY()) || new Date();
     today.setHours(0, 0, 0, 0);
     const exp = parseDateLocal(expDate);
     const formatted = formatDateMMDDYYYY(expDate);

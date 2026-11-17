@@ -71,7 +71,7 @@ export function getFollowUpMonthLabel(dateStr?: string | null): string {
   try {
     const d = parseDateLocal(dateStr);
     if (!d || isNaN(d.getTime())) return 'None';
-    return d.toLocaleString('en-US', { month: 'short', year: 'numeric' });
+    return d.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'America/Los_Angeles' });
   } catch {
     return 'None';
   }
@@ -132,11 +132,14 @@ export function buildMultiTabSheetsPayload(
 ): MultiTabSyncPayload {
   const now = new Date();
   const timestamp = getNowDateTimeMMDDYYYY();
-  const weekNum = Math.ceil(now.getDate() / 7);
-  const currentYear = now.getFullYear();
+  const pstDateStr = now.toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles' });
+  const pstDay = parseInt(pstDateStr.split('/')[1] || String(now.getDate()), 10);
+  const pstYear = parseInt(pstDateStr.split('/')[2] || String(now.getFullYear()), 10);
+  const weekNum = Math.ceil(pstDay / 7);
+  const currentYear = pstYear;
   const periodLabel = reportType === 'weekly'
     ? `Week ${weekNum} • Current Year ${currentYear}`
-    : `${now.toLocaleString('en-US', { month: 'long' })} ${currentYear}`;
+    : `${now.toLocaleString('en-US', { month: 'long', timeZone: 'America/Los_Angeles' })} ${currentYear}`;
 
   const defaultSpreadsheetId = reportType === 'weekly'
     ? '1Iw3o7DNPxCkA5ZBaGoJ9w0a4FuExzz6uF9RwKjCoLx8'

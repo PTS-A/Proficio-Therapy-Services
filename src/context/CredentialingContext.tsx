@@ -3685,7 +3685,9 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
             return (
               isCatalightPayer(payerObj?.name || e.payerId) &&
               e.status !== 'Not Applicable' &&
-              e.approvalStatus !== 'Not Applicable'
+              e.approvalStatus !== 'Not Applicable' &&
+              e.status !== 'Not Initiated' &&
+              e.approvalStatus !== 'Not Initiated'
             );
           });
           if (hasCatalightEnrollment) {
@@ -3746,6 +3748,9 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
           } else if (st === 'Not Applicable') {
             mappedStage = 'Closed / Not Contracted';
             mappedStatus = 'Closed';
+          } else if (st === 'Not Initiated') {
+            mappedStage = 'Intake';
+            mappedStatus = 'In Progress';
           } else {
             // Pending / other
             mappedStage = 'Payer Review';
@@ -3765,7 +3770,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
               updatedAt: getTodayMMDDYYYY(),
             };
             saveDocument('records', nextRecords[existingIdx].id, nextRecords[existingIdx]).catch(console.error);
-          } else if (st !== 'Not Applicable') {
+          } else if (st !== 'Not Applicable' && st !== 'Not Initiated') {
             const newRec: CredentialingRecord = {
               id: `rec-${id}-${enrollment.payerId}`,
               providerId: id,
@@ -4817,7 +4822,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       authorRole: currentAccount?.systemRole || currentUser.role,
       commentText: comment.commentText,
       dateCreated: getTodayMMDDYYYY(),
-      timeCreated: now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
+      timeCreated: now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' }),
       timestamp: now.toISOString(),
     };
 
@@ -5119,7 +5124,7 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
         dateCreated: c.dateCreated ? formatDateMMDDYYYY(c.dateCreated, todayMMDDYYYY) : todayMMDDYYYY,
         timeCreated:
           c.timeCreated ||
-          new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
+          new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' }),
         timestamp: c.timestamp || getNowDateTimeMMDDYYYY(),
       }));
 

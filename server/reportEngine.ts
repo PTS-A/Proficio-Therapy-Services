@@ -384,13 +384,27 @@ export async function flushSharedReportsState(
 export async function runAutomatedSnapshotCycles(): Promise<{ weeklyArchived: boolean; monthlyArchived: boolean }> {
   try {
     const snapshots = await getReportSnapshots();
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.toLocaleString('en-US', { month: 'long' });
-    const weekNum = Math.ceil(now.getDate() / 7);
+    const {
+      getPstNowParts,
+      formatPstMonthYear,
+      getPstTodayKey,
+      getPstTodayMMDDYYYY,
+      addDaysPstMMDDYYYY,
+      toPstComparableDateKey,
+    } = await import('./pstTime');
+    const pstNow = getPstNowParts();
+    const currentYear = pstNow.year;
+    const currentMonthStr = String(pstNow.month).padStart(2, '0');
+    const weekNum = Math.ceil(pstNow.day / 7);
+    const pstTodayIso = getPstTodayKey();
+    const nowIso = new Date().toISOString();
+    const weekStartIso = toPstComparableDateKey(addDaysPstMMDDYYYY(getPstTodayMMDDYYYY(), -7)) || pstTodayIso;
+    const monthStartIso = `${currentYear}-${currentMonthStr}-01`;
+    const monthLastDay = new Date(Date.UTC(currentYear, pstNow.month, 0)).getUTCDate();
+    const monthEndIso = `${currentYear}-${currentMonthStr}-${String(monthLastDay).padStart(2, '0')}`;
 
     const weeklyPeriodLabel = `Week ${weekNum} • Current Year ${currentYear}`;
-    const monthlyPeriodLabel = `${currentMonth} ${currentYear}`;
+    const monthlyPeriodLabel = formatPstMonthYear();
 
     let weeklyArchived = false;
     let monthlyArchived = false;
@@ -433,11 +447,11 @@ export async function runAutomatedSnapshotCycles(): Promise<{ weeklyArchived: bo
         id: `auto-snap-week-${currentYear}-w${weekNum}`,
         reportType: 'weekly',
         reportingPeriod: weeklyPeriodLabel,
-        reportDate: now.toISOString().split('T')[0],
+        reportDate: pstTodayIso,
         entityScope: 'PTS LLC & PSTG INC',
         dateField: 'submissionDate',
-        startDate: new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7).toISOString().split('T')[0],
-        endDate: now.toISOString().split('T')[0],
+        startDate: weekStartIso,
+        endDate: pstTodayIso,
         kpis: {
           activeIntakes,
           appPrep,
@@ -462,7 +476,7 @@ export async function runAutomatedSnapshotCycles(): Promise<{ weeklyArchived: bo
           days: r.daysInCurrentStage || 0,
           nextFollowUp: r.nextFollowUpDate || '—',
         })),
-        createdAt: now.toISOString(),
+        createdAt: nowIso,
         createdBy: 'System Automation Daemon',
         version: 1,
       };
@@ -486,14 +500,14 @@ export async function runAutomatedSnapshotCycles(): Promise<{ weeklyArchived: bo
       const overdueDelayed = liveRecords.filter((r) => r.isOverdue).length;
 
       const monthlySnapshot: StoredSnapshot = {
-        id: `auto-snap-month-${currentYear}-${String(now.getMonth() + 1).padStart(2, '0')}`,
+        id: `auto-snap-month-${currentYear}-${currentMonthStr}`,
         reportType: 'monthly',
         reportingPeriod: monthlyPeriodLabel,
-        reportDate: now.toISOString().split('T')[0],
+        reportDate: pstTodayIso,
         entityScope: 'PTS LLC & PSTG INC',
         dateField: 'submissionDate',
-        startDate: new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0],
-        endDate: new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0],
+        startDate: monthStartIso,
+        endDate: monthEndIso,
         kpis: {
           activeIntakes,
           appPrep,
@@ -518,7 +532,7 @@ export async function runAutomatedSnapshotCycles(): Promise<{ weeklyArchived: bo
           days: r.daysInCurrentStage || 0,
           nextFollowUp: r.nextFollowUpDate || '—',
         })),
-        createdAt: now.toISOString(),
+        createdAt: nowIso,
         createdBy: 'System Automation Daemon',
         version: 1,
       };

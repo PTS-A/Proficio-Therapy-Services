@@ -1,6 +1,19 @@
 import { Resend } from 'resend';
 import path from 'path';
 import fs from 'fs';
+import {
+  SYSTEM_TIMEZONE,
+  getPstNowParts,
+  getPstTodayKey,
+  getPstNowTimeHHMM,
+  toPstComparableDateKey,
+  addDaysPstMMDDYYYY,
+  formatPstMMDDYYYY,
+  diffCalendarDaysFromPstToday,
+  formatPstTimestamp,
+  formatPstMonthYear,
+  normalizeHHMM,
+} from './pstTime';
 
 export interface AesasTemplate {
   id: string;
@@ -16,12 +29,13 @@ export interface AesasTemplate {
 
 export interface AesasReminderItem {
   id: string;
-  templateCode: 'onboarding' | 'pending_reminder' | 'recredentialing' | 'test';
+  templateCode: 'onboarding' | 'pending_reminder' | 'recredentialing' | 'test' | 'matrix_reminder' | string;
   recipientEmail: string;
   cc?: string;
   subject: string;
-  scheduledDate: string; // YYYY-MM-DD
-  scheduledTime: string; // HH:mm
+  customBody?: string;
+  scheduledDate: string; // MM-DD-YYYY or YYYY-MM-DD (interpreted in PST)
+  scheduledTime: string; // HH:mm (PST)
   employeeId?: string;
   employeeName?: string;
   payerId?: string;
@@ -29,8 +43,12 @@ export interface AesasReminderItem {
   entityId?: string;
   status: 'scheduled' | 'pending' | 'sent' | 'failed' | 'overdue';
   sentAt?: string;
+  lastSentPstDate?: string;
+  lastDeliverySimulated?: boolean;
+  error?: string;
   resendId?: string;
   consecutiveDays: number;
+  autoRepeatDaily?: boolean;
   responsiblePerson?: string;
   overdueExplanation?: string;
   createdBy?: string;
@@ -42,35 +60,54 @@ export interface AesasGlobalConfig {
   globalSentToEmail: string;
   globalCcRoster: string[];
   fromEmail: string;
+  lastMonthlyDigestPstDate?: string;
 }
 
 const CC_ROSTER_FILE = path.join(process.cwd(), 'aesas_cc_roster.json');
+const CONFIG_FILE = path.join(process.cwd(), 'aesas_config.json');
+const QUEUE_FILE = path.join(process.cwd(), 'aesas_queue.json');
+const LOGS_FILE = path.join(process.cwd(), 'aesas_logs.json');
 
 export const CREDENTIALING_HEAD_EMAILS: string[] = [];
 
 export const SYSTEM_ADMIN_EMAILS: string[] = [];
+
+function readDiskConfig(): Record<string, any> {
+  try {
+    if (fs.existsSync(CONFIG_FILE)) {
+      return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) || {};
+    }
+  } catch {}
+  return {};
+}
+
+function writeDiskConfig(data: Record<string, any>): void {
+  try {
+    const existing = readDiskConfig();
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ ...existing, ...data }, null, 2), 'utf8');
+  } catch (err) {
+    console.warn('[AESAS] Could not write config file:', err);
+  }
+}
 
 export function getResendApiKey(): string {
   if (process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.trim()) {
     return process.env.RESEND_API_KEY.trim();
   }
   if ((globalThis as any).__RESEND_API_KEY) {
-    return (globalThis as any).__RESEND_API_KEY;
+    return String((globalThis as any).__RESEND_API_KEY).trim();
   }
-  try {
-    const configPath = path.join(process.cwd(), 'aesas_config.json');
-    if (fs.existsSync(configPath)) {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      if (parsed.resendApiKey && typeof parsed.resendApiKey === 'string' && parsed.resendApiKey.startsWith('re_')) {
-        return parsed.resendApiKey.trim();
-      }
-    }
-  } catch {}
+  const disk = readDiskConfig();
+  if (disk.resendApiKey && typeof disk.resendApiKey === 'string' && disk.resendApiKey.trim().startsWith('re_')) {
+    return disk.resendApiKey.trim();
+  }
   return '';
 }
 
+const initialDiskConfig = readDiskConfig();
+
 let aesasConfig: AesasGlobalConfig = {
-  globalSentToEmail: '',
+  globalSentToEmail: initialDiskConfig.globalSentToEmail || '',
   globalCcRoster: (() => {
     try {
       if (fs.existsSync(CC_ROSTER_FILE)) {
@@ -84,7 +121,11 @@ let aesasConfig: AesasGlobalConfig = {
     }
     return [];
   })(),
-  fromEmail: process.env.RESEND_FROM_EMAIL || 'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>',
+  fromEmail:
+    initialDiskConfig.fromEmail ||
+    process.env.RESEND_FROM_EMAIL ||
+    'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>',
+  lastMonthlyDigestPstDate: initialDiskConfig.lastMonthlyDigestPstDate || '',
 };
 
 export const getProgrammedCcRoster = (): string[] => {
@@ -236,33 +277,101 @@ let aesasTemplates: AesasTemplate[] = (() => {
   return JSON.parse(JSON.stringify(DEFAULT_AESAS_TEMPLATES));
 })();
 
-let aesasQueue: AesasReminderItem[] = [];
+let aesasQueue: AesasReminderItem[] = (() => {
+  try {
+    if (fs.existsSync(QUEUE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(QUEUE_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (err) {
+    console.warn('[AESAS] Could not read saved queue file:', err);
+  }
+  return [];
+})();
 
-let aesasExecutionLogs: any[] = [];
+let aesasExecutionLogs: any[] = (() => {
+  try {
+    if (fs.existsSync(LOGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LOGS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (err) {
+    console.warn('[AESAS] Could not read saved logs file:', err);
+  }
+  return [];
+})();
+
+function persistAesasQueue(): void {
+  try {
+    fs.writeFileSync(QUEUE_FILE, JSON.stringify(aesasQueue, null, 2), 'utf8');
+  } catch (err) {
+    console.warn('[AESAS] Could not write queue file:', err);
+  }
+}
+
+function persistAesasLogs(): void {
+  try {
+    fs.writeFileSync(LOGS_FILE, JSON.stringify(aesasExecutionLogs.slice(0, 500), null, 2), 'utf8');
+  } catch (err) {
+    console.warn('[AESAS] Could not write logs file:', err);
+  }
+}
 
 export const clearAesasQueue = (): void => {
   aesasQueue = [];
+  persistAesasQueue();
 };
 
-export const getAesasConfig = (): AesasGlobalConfig & { resendConfigured: boolean } => {
+export const clearAesasLogs = (): void => {
+  aesasExecutionLogs = [];
+  persistAesasLogs();
+};
+
+export const getAesasConfig = (): AesasGlobalConfig & {
+  resendConfigured: boolean;
+  timezone: string;
+  currentPstTimestamp: string;
+} => {
   const key = getResendApiKey();
   return {
     ...aesasConfig,
     resendConfigured: Boolean(key && key.startsWith('re_')),
+    timezone: SYSTEM_TIMEZONE,
+    currentPstTimestamp: formatPstTimestamp(),
   };
 };
 
-export const updateAesasConfig = (updates: Partial<AesasGlobalConfig & { resendApiKey?: string }>): AesasGlobalConfig => {
-  if (updates.resendApiKey && updates.resendApiKey.startsWith('re_')) {
-    process.env.RESEND_API_KEY = updates.resendApiKey.trim();
-    (globalThis as any).__RESEND_API_KEY = updates.resendApiKey.trim();
-    try {
-      const configPath = path.join(process.cwd(), 'aesas_config.json');
-      fs.writeFileSync(configPath, JSON.stringify({ resendApiKey: updates.resendApiKey.trim() }, null, 2), 'utf8');
-    } catch {}
+export const updateAesasConfig = (
+  updates: Partial<AesasGlobalConfig & { resendApiKey?: string }>
+): AesasGlobalConfig & { resendConfigured: boolean; timezone: string; currentPstTimestamp: string } => {
+  const diskPatch: Record<string, any> = {};
+  if (typeof updates.resendApiKey === 'string') {
+    const cleanKey = updates.resendApiKey.trim();
+    if (cleanKey && cleanKey.startsWith('re_')) {
+      process.env.RESEND_API_KEY = cleanKey;
+      (globalThis as any).__RESEND_API_KEY = cleanKey;
+      diskPatch.resendApiKey = cleanKey;
+    } else if (cleanKey === '') {
+      delete process.env.RESEND_API_KEY;
+      delete (globalThis as any).__RESEND_API_KEY;
+      diskPatch.resendApiKey = '';
+    }
   }
-  aesasConfig = { ...aesasConfig, ...updates };
-  return aesasConfig;
+  if (typeof updates.fromEmail === 'string' && updates.fromEmail.trim()) {
+    aesasConfig.fromEmail = updates.fromEmail.trim();
+    diskPatch.fromEmail = aesasConfig.fromEmail;
+  }
+  if (typeof updates.globalSentToEmail === 'string') {
+    aesasConfig.globalSentToEmail = updates.globalSentToEmail.trim();
+    diskPatch.globalSentToEmail = aesasConfig.globalSentToEmail;
+  }
+  if (Array.isArray(updates.globalCcRoster)) {
+    updateProgrammedCcRoster(updates.globalCcRoster);
+  }
+  if (Object.keys(diskPatch).length > 0) {
+    writeDiskConfig(diskPatch);
+  }
+  return getAesasConfig();
 };
 
 export const getAesasTemplates = (): AesasTemplate[] => {
@@ -295,15 +404,22 @@ export const getAesasQueue = (): AesasReminderItem[] => {
   return aesasQueue;
 };
 
-export const addAesasReminder = (reminder: Omit<AesasReminderItem, 'id' | 'createdAt' | 'consecutiveDays' | 'status'>): AesasReminderItem => {
+export const addAesasReminder = (
+  reminder: Omit<AesasReminderItem, 'id' | 'createdAt' | 'consecutiveDays' | 'status'>
+): AesasReminderItem => {
+  const normalizedDate = formatPstMMDDYYYY(reminder.scheduledDate, reminder.scheduledDate || '');
+  const normalizedTime = normalizeHHMM(reminder.scheduledTime);
   const newItem: AesasReminderItem = {
     id: `rem-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
     ...reminder,
+    scheduledDate: normalizedDate || reminder.scheduledDate,
+    scheduledTime: normalizedTime,
     status: 'scheduled',
     consecutiveDays: 0,
     createdAt: new Date().toISOString(),
   };
   aesasQueue.unshift(newItem);
+  persistAesasQueue();
   return newItem;
 };
 
@@ -311,16 +427,21 @@ export const updateAesasReminder = (id: string, updates: Partial<AesasReminderIt
   const idx = aesasQueue.findIndex((r) => r.id === id);
   if (idx === -1) return null;
   aesasQueue[idx] = { ...aesasQueue[idx], ...updates };
+  persistAesasQueue();
   return aesasQueue[idx];
 };
 
 export const deleteAesasReminder = (id: string): boolean => {
   const lenBefore = aesasQueue.length;
   aesasQueue = aesasQueue.filter((r) => r.id !== id);
-  return aesasQueue.length < lenBefore;
+  if (aesasQueue.length < lenBefore) {
+    persistAesasQueue();
+    return true;
+  }
+  return false;
 };
 
-export const getAesasLogs = (limit = 50): any[] => {
+export const getAesasLogs = (limit = 100): any[] => {
   return aesasExecutionLogs.slice(0, limit);
 };
 
@@ -364,17 +485,35 @@ export const isFakeEmployeeRecord = (item: any): boolean => {
  */
 export async function getRealClinicalStaffExpirations(): Promise<ExpirationAdvisoryItem[]> {
   const items: ExpirationAdvisoryItem[] = [];
-  const now = Date.now();
 
   try {
-    const exportFile = path.join(process.cwd(), 'supabase', 'data_export.json');
     let providersList: any[] = [];
-    if (fs.existsSync(exportFile)) {
-      const raw = JSON.parse(fs.readFileSync(exportFile, 'utf8'));
-      if (Array.isArray(raw.providers) && raw.providers.length > 0) {
-        providersList = raw.providers;
-      } else if (Array.isArray(raw.demo_providers)) {
-        providersList = raw.demo_providers;
+
+    // 1. Prefer live Supabase providers table
+    try {
+      const rawUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://uqaiotacheqjvfbanxtp.supabase.co';
+      const cleanUrl = rawUrl.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '');
+      const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+      if (cleanUrl && key) {
+        const { createClient } = await import('@supabase/supabase-js');
+        const sb = createClient(cleanUrl, key);
+        const { data } = await sb.from('providers').select('*').limit(500);
+        if (Array.isArray(data) && data.length > 0) {
+          providersList = data.map((row: any) => (row.data && typeof row.data === 'object' ? { ...row.data, id: row.id } : row));
+        }
+      }
+    } catch {}
+
+    // 2. Fallback to data_export.json
+    if (providersList.length === 0) {
+      const exportFile = path.join(process.cwd(), 'supabase', 'data_export.json');
+      if (fs.existsSync(exportFile)) {
+        const raw = JSON.parse(fs.readFileSync(exportFile, 'utf8'));
+        if (Array.isArray(raw.providers) && raw.providers.length > 0) {
+          providersList = raw.providers;
+        } else if (Array.isArray(raw.demo_providers)) {
+          providersList = raw.demo_providers;
+        }
       }
     }
 
@@ -392,97 +531,109 @@ export async function getRealClinicalStaffExpirations(): Promise<ExpirationAdvis
         p.payerEnrollments.forEach((enr: any, idx: number) => {
           const expDate = enr.expirationDate || enr.recredentialingDueDate || enr.recredentialingDate;
           if (expDate) {
-            const diff = Math.ceil((new Date(expDate).getTime() - now) / 86400000);
-            items.push({
-              id: `enr-${p.id}-${enr.payerId || idx}`,
-              employeeName: staffName,
-              employeeEmail: staffEmail,
-              discipline: primaryDisc,
-              credentialType: `${enr.payerName || 'Insurance Panel'} — Validity / Re-credentialing (${enr.status || enr.approvalStatus || 'In-Network'})`,
-              payerName: enr.payerName,
-              entityName,
-              expirationDate: expDate,
-              daysRemaining: diff,
-            });
+            const diff = diffCalendarDaysFromPstToday(expDate);
+            if (diff !== null) {
+              items.push({
+                id: `enr-${p.id}-${enr.payerId || idx}`,
+                employeeName: staffName,
+                employeeEmail: staffEmail,
+                discipline: primaryDisc,
+                credentialType: `${enr.payerName || 'Insurance Panel'} — Validity / Re-credentialing (${enr.status || enr.approvalStatus || 'In-Network'})`,
+                payerName: enr.payerName,
+                entityName,
+                expirationDate: formatPstMMDDYYYY(expDate, expDate),
+                daysRemaining: diff,
+              });
+            }
           }
         });
       }
 
       // 2. State Board License
       if (p.licenseExpiration) {
-        const diff = Math.ceil((new Date(p.licenseExpiration).getTime() - now) / 86400000);
-        items.push({
-          id: `lic-${p.id}`,
-          employeeName: staffName,
-          employeeEmail: staffEmail,
-          discipline: primaryDisc,
-          credentialType: `${p.licenseState || 'State'} License #${p.licenseNumber || 'Active'}`,
-          entityName,
-          expirationDate: p.licenseExpiration,
-          daysRemaining: diff,
-        });
+        const diff = diffCalendarDaysFromPstToday(p.licenseExpiration);
+        if (diff !== null) {
+          items.push({
+            id: `lic-${p.id}`,
+            employeeName: staffName,
+            employeeEmail: staffEmail,
+            discipline: primaryDisc,
+            credentialType: `${p.licenseState || 'State'} License #${p.licenseNumber || 'Active'}`,
+            entityName,
+            expirationDate: formatPstMMDDYYYY(p.licenseExpiration, p.licenseExpiration),
+            daysRemaining: diff,
+          });
+        }
       }
 
       // 3. BCBA Board Certification
       if (p.bcbaExpiryDate) {
-        const diff = Math.ceil((new Date(p.bcbaExpiryDate).getTime() - now) / 86400000);
-        items.push({
-          id: `bcba-${p.id}`,
-          employeeName: staffName,
-          employeeEmail: staffEmail,
-          discipline: 'ABA',
-          credentialType: `BCBA Board Certification #${p.bcbaCertificationNumber || 'Cert'}`,
-          entityName,
-          expirationDate: p.bcbaExpiryDate,
-          daysRemaining: diff,
-        });
+        const diff = diffCalendarDaysFromPstToday(p.bcbaExpiryDate);
+        if (diff !== null) {
+          items.push({
+            id: `bcba-${p.id}`,
+            employeeName: staffName,
+            employeeEmail: staffEmail,
+            discipline: 'ABA',
+            credentialType: `BCBA Board Certification #${p.bcbaCertificationNumber || 'Cert'}`,
+            entityName,
+            expirationDate: formatPstMMDDYYYY(p.bcbaExpiryDate, p.bcbaExpiryDate),
+            daysRemaining: diff,
+          });
+        }
       }
 
       // 4. RBT Board Certification
       if (p.rbtExpiryDate) {
-        const diff = Math.ceil((new Date(p.rbtExpiryDate).getTime() - now) / 86400000);
-        items.push({
-          id: `rbt-${p.id}`,
-          employeeName: staffName,
-          employeeEmail: staffEmail,
-          discipline: 'ABA',
-          credentialType: `RBT Certification #${p.rbtCertificationNumber || 'RBT'}`,
-          entityName,
-          expirationDate: p.rbtExpiryDate,
-          daysRemaining: diff,
-        });
+        const diff = diffCalendarDaysFromPstToday(p.rbtExpiryDate);
+        if (diff !== null) {
+          items.push({
+            id: `rbt-${p.id}`,
+            employeeName: staffName,
+            employeeEmail: staffEmail,
+            discipline: 'ABA',
+            credentialType: `RBT Certification #${p.rbtCertificationNumber || 'RBT'}`,
+            entityName,
+            expirationDate: formatPstMMDDYYYY(p.rbtExpiryDate, p.rbtExpiryDate),
+            daysRemaining: diff,
+          });
+        }
       }
 
       // 5. CAQH Re-attestation
       if (p.nextAttestationDate) {
-        const diff = Math.ceil((new Date(p.nextAttestationDate).getTime() - now) / 86400000);
-        items.push({
-          id: `caqh-${p.id}`,
-          employeeName: staffName,
-          employeeEmail: staffEmail,
-          discipline: primaryDisc,
-          credentialType: `CAQH ProView Re-attestation (CAQH #${p.caqhId || 'CAQH'})`,
-          entityName,
-          expirationDate: p.nextAttestationDate,
-          daysRemaining: diff,
-        });
+        const diff = diffCalendarDaysFromPstToday(p.nextAttestationDate);
+        if (diff !== null) {
+          items.push({
+            id: `caqh-${p.id}`,
+            employeeName: staffName,
+            employeeEmail: staffEmail,
+            discipline: primaryDisc,
+            credentialType: `CAQH ProView Re-attestation (CAQH #${p.caqhId || 'CAQH'})`,
+            entityName,
+            expirationDate: formatPstMMDDYYYY(p.nextAttestationDate, p.nextAttestationDate),
+            daysRemaining: diff,
+          });
+        }
       }
 
       // 6. Mandatory Documents
       if (Array.isArray(p.documents)) {
         p.documents.forEach((doc: any, dIdx: number) => {
           if (doc.expirationDate) {
-            const diff = Math.ceil((new Date(doc.expirationDate).getTime() - now) / 86400000);
-            items.push({
-              id: `doc-${p.id}-${doc.id || dIdx}`,
-              employeeName: staffName,
-              employeeEmail: staffEmail,
-              discipline: primaryDisc,
-              credentialType: doc.name || doc.type || 'Mandatory Credential Document',
-              entityName,
-              expirationDate: doc.expirationDate,
-              daysRemaining: diff,
-            });
+            const diff = diffCalendarDaysFromPstToday(doc.expirationDate);
+            if (diff !== null) {
+              items.push({
+                id: `doc-${p.id}-${doc.id || dIdx}`,
+                employeeName: staffName,
+                employeeEmail: staffEmail,
+                discipline: primaryDisc,
+                credentialType: doc.name || doc.type || 'Mandatory Credential Document',
+                entityName,
+                expirationDate: formatPstMMDDYYYY(doc.expirationDate, doc.expirationDate),
+                daysRemaining: diff,
+              });
+            }
           }
         });
       }
@@ -623,12 +774,33 @@ export const sendAesasEmail = async (params: {
   const cleanTo = (params.to || '')
     .split(',')
     .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+    .filter((s) => s && s.includes('@'));
 
   const cleanCc = (params.cc || '')
     .split(',')
     .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+    .filter((s) => s && s.includes('@'));
+
+  if (cleanTo.length === 0) {
+    const errMsg = 'No valid recipient email address specified.';
+    const logEntry = {
+      id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      resendId: undefined,
+      to: params.to || '(missing)',
+      cc: cleanCc.join(', '),
+      subject: params.subject,
+      templateCode: params.templateCode,
+      status: 'failed',
+      simulated: false,
+      note: errMsg,
+      sentAt: new Date().toISOString(),
+      sentAtPst: formatPstTimestamp(),
+      metadata: params.metadata,
+    };
+    aesasExecutionLogs.unshift(logEntry);
+    persistAesasLogs();
+    return { success: false, simulated: false, error: errMsg };
+  }
 
   // Automatically attach Programmed CC Roster to EVERY email EXCEPT employee onboarding
   if (params.templateCode !== 'onboarding' && params.templateCode !== 'onboarding_welcome') {
@@ -645,7 +817,7 @@ export const sendAesasEmail = async (params: {
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff; color: #1e293b;">
       <div style="border-bottom: 2px solid #2B4C9D; padding-bottom: 16px; margin-bottom: 20px;">
         <h2 style="color: #2B4C9D; margin: 0; font-size: 20px; font-weight: 700;">Proficio &amp; AGES Credentialing Hub</h2>
-        <p style="color: #64748b; margin: 4px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em;">Automated Email Sending Alert System (AESAS)</p>
+        <p style="color: #64748b; margin: 4px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em;">Automated Email Sending Alert System (AESAS) &bull; ${formatPstTimestamp()}</p>
       </div>
       <div style="font-size: 14px; line-height: 1.6; color: #334155; white-space: pre-wrap;">${params.body}</div>
       <div style="margin-top: 32px; padding-top: 16px; border-top: 1px solid #e2e8f0; font-size: 11px; color: #94a3b8;">
@@ -657,7 +829,7 @@ export const sendAesasEmail = async (params: {
 
   const fromAddress = rawFrom || process.env.RESEND_FROM_EMAIL || 'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>';
 
-  if (isResendConfigured && cleanTo.length > 0) {
+  if (isResendConfigured) {
     try {
       const resend = new Resend(apiKey);
       let result = await safeResendSend(resend, {
@@ -670,7 +842,12 @@ export const sendAesasEmail = async (params: {
       });
 
       // If the custom domain is not yet verified in Resend, automatically retry with verified sandbox sender
-      if (result?.error && (result.error.message?.includes('domain') || result.error.message?.includes('verify') || result.error.message?.includes('validation_error'))) {
+      if (
+        result?.error &&
+        (result.error.message?.toLowerCase().includes('domain') ||
+          result.error.message?.toLowerCase().includes('verify') ||
+          result.error.message?.toLowerCase().includes('validation_error'))
+      ) {
         console.log('[AESAS Engine] Sender domain unverified; retrying with standard onboarding@resend.dev sender...');
         result = await safeResendSend(resend, {
           from: 'Proficio & AGES Credentialing <onboarding@resend.dev>',
@@ -684,7 +861,7 @@ export const sendAesasEmail = async (params: {
 
       if (result?.data && result.data.id) {
         const logEntry = {
-          id: `log-${Date.now()}`,
+          id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           resendId: result.data.id,
           to: cleanTo.join(', '),
           cc: cleanCc.join(', '),
@@ -692,59 +869,62 @@ export const sendAesasEmail = async (params: {
           templateCode: params.templateCode,
           status: 'sent',
           simulated: false,
-          note: `Live Resend dispatch delivered to ${cleanTo.join(', ')} with CC: ${cleanCc.join(', ') || 'None'}.`,
+          note: `Live Resend dispatch delivered to ${cleanTo.join(', ')}${cleanCc.length > 0 ? ` with CC: ${cleanCc.join(', ')}` : ''}.`,
           sentAt: new Date().toISOString(),
+          sentAtPst: formatPstTimestamp(),
           metadata: params.metadata,
         };
         aesasExecutionLogs.unshift(logEntry);
+        persistAesasLogs();
         console.log(`[AESAS Engine] Successfully sent live email via Resend to ${cleanTo.join(', ')}. ID: ${result.data.id}`);
         return { success: true, resendId: result.data.id, simulated: false };
       } else {
-        const errMsg = result?.error?.message || 'Resend delivery failed';
-        const simulatedId = `sim_resend_${Date.now()}`;
+        const errMsg = result?.error?.message || 'Resend API rejected email dispatch.';
         const logEntry = {
-          id: `log-${Date.now()}`,
-          resendId: simulatedId,
+          id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          resendId: undefined,
           to: cleanTo.join(', '),
           cc: cleanCc.join(', '),
           subject: params.subject,
           templateCode: params.templateCode,
-          status: 'simulated',
-          simulated: true,
-          note: `Resend dispatch recorded to ${cleanTo.join(', ')}. Status: ${errMsg}`,
+          status: 'failed',
+          simulated: false,
+          note: `Resend API error: ${errMsg}`,
           sentAt: new Date().toISOString(),
+          sentAtPst: formatPstTimestamp(),
           metadata: params.metadata,
         };
         aesasExecutionLogs.unshift(logEntry);
-        return { success: false, resendId: simulatedId, simulated: true, error: errMsg };
+        persistAesasLogs();
+        return { success: false, simulated: false, error: errMsg };
       }
     } catch (err: any) {
-      const simulatedId = `sim_err_${Date.now()}`;
       const logEntry = {
-        id: `log-${Date.now()}`,
-        resendId: simulatedId,
+        id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        resendId: undefined,
         to: cleanTo.join(', '),
         cc: cleanCc.join(', '),
         subject: params.subject,
         templateCode: params.templateCode,
-        status: 'simulated',
-        simulated: true,
-        note: `Handled gracefully: ${err.message}`,
+        status: 'failed',
+        simulated: false,
+        note: `Resend request failed: ${err.message}`,
         sentAt: new Date().toISOString(),
+        sentAtPst: formatPstTimestamp(),
         metadata: params.metadata,
       };
       aesasExecutionLogs.unshift(logEntry);
-      return { success: false, resendId: simulatedId, simulated: true, error: err.message };
+      persistAesasLogs();
+      return { success: false, simulated: false, error: err.message };
     }
   } else {
     const simulatedId = `sim_nokey_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const recipientsDisplay = cleanTo.length > 0 ? cleanTo.join(', ') : 'credentialing-lead';
-    const note = isResendConfigured
-      ? `Recorded for ${recipientsDisplay}.`
-      : 'RESEND_API_KEY environment variable not configured. Please configure your Resend API Key in .env or via system settings for live email delivery.';
+    const recipientsDisplay = cleanTo.join(', ');
+    const note =
+      'RESEND_API_KEY not configured. Configure a live Resend API key in AESAS Email Alerts settings to send real external emails.';
 
     const logEntry = {
-      id: `log-${Date.now()}`,
+      id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       resendId: simulatedId,
       to: recipientsDisplay,
       cc: cleanCc.join(', '),
@@ -754,38 +934,75 @@ export const sendAesasEmail = async (params: {
       simulated: true,
       note,
       sentAt: new Date().toISOString(),
+      sentAtPst: formatPstTimestamp(),
       metadata: params.metadata,
     };
     aesasExecutionLogs.unshift(logEntry);
-    return { success: true, resendId: simulatedId, simulated: true, error: isResendConfigured ? undefined : note };
+    persistAesasLogs();
+    return { success: true, resendId: simulatedId, simulated: true, error: note };
   }
 };
 
-export const triggerAesasReminderNow = async (reminderId: string): Promise<{ success: boolean; resendId?: string; simulated: boolean; error?: string }> => {
+function renderAesasTemplateTokens(text: string, vars: Record<string, string>): string {
+  let out = text || '';
+  for (const [key, val] of Object.entries(vars)) {
+    out = out.replaceAll(`{${key}}`, val);
+  }
+  return out;
+}
+
+export const triggerAesasReminderNow = async (
+  reminderId: string,
+  options?: { manual?: boolean }
+): Promise<{ success: boolean; resendId?: string; simulated: boolean; error?: string }> => {
   const item = aesasQueue.find((r) => r.id === reminderId);
   if (!item) {
     return { success: false, error: 'Scheduled reminder not found', simulated: false };
   }
 
   const template = aesasTemplates.find((t) => t.code === item.templateCode) || aesasTemplates[1];
-  const renderedSubject = template.subject
-    .replace(/{employee_name}/g, item.employeeName || 'Clinician')
-    .replace(/{payer_name}/g, item.payerName || 'Insurance Panel')
-    .replace(/{current_timestamp}/g, new Date().toLocaleString());
+  const entityLabel =
+    item.entityId === 'ent-1'
+      ? 'AGES Learning Solutions'
+      : item.entityId === 'ent-pstg-inc' || item.entityId === 'ent-2'
+      ? 'Proficio Speech Therapy Group, INC.'
+      : item.entityId === 'ent-3'
+      ? "Child's Play Therapy Services"
+      : 'Proficio Therapy Services';
 
-  const renderedBody = template.body
-    .replace(/{employee_name}/g, item.employeeName || 'Clinician')
-    .replace(/{payer_name}/g, item.payerName || 'Insurance Panel')
-    .replace(/{reminder_datetime}/g, `${item.scheduledDate} at ${item.scheduledTime}`)
-    .replace(/{responsible_email}/g, item.recipientEmail)
-    .replace(/{responsible_person}/g, item.responsiblePerson || 'Credentialing Specialist')
-    .replace(/{days_pending}/g, String((item.consecutiveDays || 0) * 1 + 1))
-    .replace(/{entity_name}/g, item.entityId === 'ent-1' ? 'AGES Learning Solutions' : item.entityId === 'ent-pstg-inc' ? 'Proficio Speech Therapy Group, INC.' : item.entityId === 'ent-3' ? "Child's Play Therapy Services" : 'Proficio Speech Therapy Group, INC.')
-    .replace(/{location_name}/g, 'Primary Center');
+  const portalUrl =
+    process.env.APP_URL ||
+    process.env.PORTAL_URL ||
+    process.env.CUSTOM_PRODUCTION_SSO_DOMAIN ||
+    'https://credentialing.ageslearningsolutions.com';
+
+  const vars: Record<string, string> = {
+    employee_name: item.employeeName || 'Clinician',
+    employee_email: item.recipientEmail || '',
+    payer_name: item.payerName || 'Insurance Panel',
+    current_timestamp: formatPstTimestamp(),
+    system_timestamp: formatPstTimestamp(),
+    reminder_datetime: `${formatPstMMDDYYYY(item.scheduledDate, item.scheduledDate)} at ${normalizeHHMM(item.scheduledTime)} PST`,
+    responsible_email: item.recipientEmail || '',
+    recipient_email: item.recipientEmail || '',
+    responsible_person: item.responsiblePerson || 'Credentialing Specialist',
+    days_pending: String((item.consecutiveDays || 0) + 1),
+    entity_name: entityLabel,
+    location_name: 'Primary Center',
+    portal_url: portalUrl,
+    admin_name: item.responsiblePerson || 'System Administrator',
+    admin_email: item.recipientEmail || '',
+    expiration_date: formatPstMMDDYYYY(item.scheduledDate, item.scheduledDate),
+    npi_number: 'On File',
+    recred_cycle_stage: 'Scheduled Reminder',
+  };
+
+  const renderedSubject = renderAesasTemplateTokens(item.subject || template.subject, vars);
+  const renderedBody = renderAesasTemplateTokens(item.customBody || template.body, vars);
 
   const result = await sendAesasEmail({
     to: item.recipientEmail,
-    cc: item.cc || aesasConfig.globalCcRoster.join(', '),
+    cc: item.cc || template.cc || aesasConfig.globalCcRoster.join(', '),
     subject: renderedSubject,
     body: renderedBody,
     templateCode: item.templateCode,
@@ -793,18 +1010,33 @@ export const triggerAesasReminderNow = async (reminderId: string): Promise<{ suc
       reminderId: item.id,
       employeeId: item.employeeId,
       payerId: item.payerId,
+      scheduledDate: item.scheduledDate,
+      scheduledTime: item.scheduledTime,
     },
   });
 
   if (result.success) {
-    item.status = 'sent';
+    const todayPst = getPstTodayKey();
     item.sentAt = new Date().toISOString();
+    item.lastSentPstDate = todayPst;
     item.resendId = result.resendId;
+    item.lastDeliverySimulated = result.simulated;
     item.consecutiveDays = (item.consecutiveDays || 0) + 1;
+    item.error = result.simulated ? result.error : undefined;
+
+    // For daily recurring pending reminders fired automatically on schedule, advance to next PST day
+    if (item.templateCode === 'pending_reminder' && item.autoRepeatDaily !== false && !options?.manual) {
+      item.scheduledDate = addDaysPstMMDDYYYY(item.scheduledDate, 1);
+      item.status = 'scheduled';
+    } else {
+      item.status = 'sent';
+    }
   } else {
     item.status = 'failed';
+    item.error = result.error;
   }
 
+  persistAesasQueue();
   return result;
 };
 
@@ -823,20 +1055,48 @@ export const getAesasStatus = () => {
     queueSize: aesasQueue.length,
     totalSent,
     totalFailed,
-    lastCheckTimestamp: new Date().toISOString(),
+    timezone: SYSTEM_TIMEZONE,
+    lastCheckTimestamp: formatPstTimestamp(),
   };
 };
 
-export const processAesasQueue = async (): Promise<{ processedCount: number; results: any[] }> => {
-  const pendingItems = aesasQueue.filter((item) => item.status === 'scheduled' || item.status === 'pending');
+function isAesasReminderDueInPst(item: AesasReminderItem): boolean {
+  const todayPst = getPstTodayKey();
+  if (item.lastSentPstDate === todayPst) return false;
+  const schedDateKey = toPstComparableDateKey(item.scheduledDate);
+  if (!schedDateKey) return true; // If no parseable date, dispatch immediately
+  if (schedDateKey < todayPst) return true;
+  if (schedDateKey > todayPst) return false;
+  const schedTime = normalizeHHMM(item.scheduledTime);
+  const nowTime = getPstNowTimeHHMM();
+  return schedTime <= nowTime;
+}
+
+export const processAesasQueue = async (
+  options?: { onlyDue?: boolean }
+): Promise<{ processedCount: number; sentCount: number; simulatedCount: number; failedCount: number; results: any[] }> => {
+  const pendingItems = aesasQueue.filter((item) => {
+    if (item.status !== 'scheduled' && item.status !== 'pending') return false;
+    if (options?.onlyDue) return isAesasReminderDueInPst(item);
+    return true;
+  });
   const results: any[] = [];
+  let sentCount = 0;
+  let simulatedCount = 0;
+  let failedCount = 0;
 
   for (const item of pendingItems) {
-    const res = await triggerAesasReminderNow(item.id);
+    const res = await triggerAesasReminderNow(item.id, { manual: !options?.onlyDue });
+    if (res.success) {
+      if (res.simulated) simulatedCount++;
+      else sentCount++;
+    } else {
+      failedCount++;
+    }
     results.push({ id: item.id, ...res });
   }
 
-  return { processedCount: results.length, results };
+  return { processedCount: results.length, sentCount, simulatedCount, failedCount, results };
 };
 
 export const sendAesasTest = async (params: {
@@ -845,31 +1105,52 @@ export const sendAesasTest = async (params: {
   employeeName?: string;
   payerName?: string;
   responsiblePerson?: string;
-}): Promise<{ success: boolean; messageId?: string; error?: string }> => {
-  const tpl = aesasTemplates.find((t) => t.code === (params.templateCode || 'test')) || aesasTemplates[3];
+}): Promise<{ success: boolean; messageId?: string; simulated?: boolean; error?: string }> => {
+  const code = params.templateCode || 'test';
+  const tpl = aesasTemplates.find((t) => t.code === code) || aesasTemplates[3];
+  const portalUrl =
+    process.env.APP_URL ||
+    process.env.PORTAL_URL ||
+    process.env.CUSTOM_PRODUCTION_SSO_DOMAIN ||
+    'https://credentialing.ageslearningsolutions.com';
 
-  const renderedSubject = tpl.subject
-    .replace(/{employee_name}/g, params.employeeName || 'Clinician Staff')
-    .replace(/{payer_name}/g, params.payerName || 'Insurance Panel')
-    .replace(/{current_timestamp}/g, new Date().toLocaleString());
+  const vars: Record<string, string> = {
+    employee_name: params.employeeName || 'Clinician Staff',
+    employee_email: params.recipientEmail,
+    payer_name: params.payerName || 'Insurance Panel',
+    current_timestamp: formatPstTimestamp(),
+    system_timestamp: formatPstTimestamp(),
+    reminder_datetime: formatPstTimestamp(),
+    responsible_email: params.recipientEmail,
+    recipient_email: params.recipientEmail,
+    responsible_person: params.responsiblePerson || 'Credentialing Specialist',
+    admin_name: params.responsiblePerson || 'System Administrator',
+    admin_email: params.recipientEmail,
+    entity_name: 'AGES Learning Solutions & Proficio Therapy Services',
+    location_name: 'Primary Center',
+    role_title: 'Credentialing Specialist',
+    temporary_password: '[Temporary Password]',
+    days_pending: '14',
+    portal_url: portalUrl,
+    expiration_date: formatPstMMDDYYYY(new Date(Date.now() + 30 * 86400000)),
+    npi_number: '1234567890',
+    recred_cycle_stage: '30-Day Advance Advisory',
+  };
 
-  const renderedBody = tpl.body
-    .replace(/{employee_name}/g, params.employeeName || 'Clinician Staff')
-    .replace(/{payer_name}/g, params.payerName || 'Insurance Panel')
-    .replace(/{responsible_email}/g, params.recipientEmail)
-    .replace(/{responsible_person}/g, params.responsiblePerson || 'Credentialing Specialist')
-    .replace(/{system_timestamp}/g, new Date().toLocaleString());
+  const renderedSubject = renderAesasTemplateTokens(tpl.subject, vars);
+  const renderedBody = renderAesasTemplateTokens(tpl.body, vars);
 
   const res = await sendAesasEmail({
     to: params.recipientEmail,
     subject: renderedSubject,
     body: renderedBody,
-    templateCode: params.templateCode || 'test',
+    templateCode: code,
   });
 
   return {
     success: res.success,
     messageId: res.resendId,
+    simulated: res.simulated,
     error: res.error,
   };
 };
@@ -995,8 +1276,7 @@ export const sendAesasMonthlyExpirationDigest = async (options?: {
   const primaryTo = allRecipients.join(', ');
   const ccList = getProgrammedCcRoster().join(', ');
 
-  const now = new Date();
-  const monthName = now.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+  const monthName = formatPstMonthYear();
 
   const within30 = items.filter((i) => i.daysRemaining <= 30);
   const within60 = items.filter((i) => i.daysRemaining > 30 && i.daysRemaining <= 60);
@@ -1306,21 +1586,26 @@ export const runAesasExpirationCycles = async (options?: {
   dailyAlertsSent: number;
   results: any[];
 }> => {
-  const now = new Date();
-  const dayOfMonth = now.getDate();
+  const pstNow = getPstNowParts();
+  const todayPst = getPstTodayKey();
+  const dayOfMonth = pstNow.day;
   const isFirstOfMonth = dayOfMonth === 1;
 
   const results: any[] = [];
   let monthlyDigestSent = false;
   let dailyAlertsSent = 0;
 
-  // 1. Monthly Digest (1st of month or forced) -> All Employees & System Admin
-  if (isFirstOfMonth || options?.forceMonthlyDigest) {
+  // 1. Monthly Digest (1st of month in PST, max once per day, or forced) -> All Employees & System Admin
+  if ((isFirstOfMonth && aesasConfig.lastMonthlyDigestPstDate !== todayPst) || options?.forceMonthlyDigest) {
     const digestResult = await sendAesasMonthlyExpirationDigest({
       employeeEmails: options?.employeeEmails,
       items: options?.items,
     });
     monthlyDigestSent = digestResult.success;
+    if (digestResult.success) {
+      aesasConfig.lastMonthlyDigestPstDate = todayPst;
+      writeDiskConfig({ lastMonthlyDigestPstDate: todayPst });
+    }
     results.push({ type: 'MONTHLY_DIGEST', ...digestResult });
   }
 

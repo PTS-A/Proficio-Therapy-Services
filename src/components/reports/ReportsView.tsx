@@ -275,14 +275,17 @@ export const ReportsView: React.FC = () => {
   // PERIOD & DATE FILTERING STATE (Weekly cycle & Monthly)
   // --------------------------------------------------------------------------
   const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentWeekNum = Math.ceil(now.getDate() / 7);
+  const pstDateParts = now.toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles' }).split('/');
+  const pstMonthIdx = Math.max(0, (parseInt(pstDateParts[0] || '1', 10) || 1) - 1);
+  const pstDayNum = parseInt(pstDateParts[1] || String(now.getDate()), 10) || now.getDate();
+  const currentYear = parseInt(pstDateParts[2] || String(now.getFullYear()), 10) || now.getFullYear();
+  const currentWeekNum = Math.ceil(pstDayNum / 7);
 
   // Helper to calculate weekly cycle dates (MM-DD-YYYY)
   const getWeeklyDates = (weekIndex: number, year: number) => {
     // 7-day cadence calculation matching Proficio's standard weekly reporting
-    const start = new Date(year, now.getMonth(), (weekIndex - 1) * 7 + 1);
-    const end = new Date(year, now.getMonth(), weekIndex * 7);
+    const start = new Date(year, pstMonthIdx, (weekIndex - 1) * 7 + 1);
+    const end = new Date(year, pstMonthIdx, weekIndex * 7);
     return {
       startStr: dateToMMDDYYYY(start),
       endStr: dateToMMDDYYYY(end),
@@ -460,7 +463,7 @@ export const ReportsView: React.FC = () => {
     const defaultDates =
       nextTab === 'weekly'
         ? getWeeklyDates(currentWeekNum, currentYear)
-        : getMonthlyDates(new Date().toLocaleString('en-US', { month: 'long' }), currentYear);
+        : getMonthlyDates(new Date().toLocaleString('en-US', { month: 'long', timeZone: 'America/Los_Angeles' }), currentYear);
 
     const nextPeriod = saved?.appliedPeriod || defaultDates.label;
     const nextDateField = saved?.appliedDateField || 'all';
@@ -516,7 +519,7 @@ export const ReportsView: React.FC = () => {
   const handleResetFilters = () => {
     const dates = activeTab === 'weekly' 
       ? getWeeklyDates(currentWeekNum, currentYear) 
-      : getMonthlyDates(new Date().toLocaleString('en-US', { month: 'long' }), currentYear);
+      : getMonthlyDates(new Date().toLocaleString('en-US', { month: 'long', timeZone: 'America/Los_Angeles' }), currentYear);
     
     setConfiguredPeriod(dates.label);
     setConfiguredDateField('all');

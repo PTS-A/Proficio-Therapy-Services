@@ -28,6 +28,7 @@ import {
   saveAutomationRule,
   deleteAutomationRule,
   fetchAutomationExecutions,
+  clearAutomationExecutions,
   runDeadlineCheck,
   sendTestReminder,
   AutomationSystemStatus,
@@ -174,9 +175,13 @@ export const AutomationDashboardView: React.FC = () => {
     try {
       const res = await sendTestReminder(testRuleId, testRecordId, testTargetEmail.trim());
       if (res.success) {
+        const stLabel = res.log?.deliveryStatus?.toUpperCase() || 'SENT';
         setTestResult({
           success: true,
-          message: `Test email dispatched successfully! Log ID: ${res.log?.id || 'recorded'}. Status: ${res.log?.deliveryStatus.toUpperCase()}`,
+          message:
+            stLabel === 'SIMULATED'
+              ? `Test reminder logged in SIMULATION mode (no RESEND_API_KEY configured). Log ID: ${res.log?.id || 'recorded'}.`
+              : `Test email dispatched LIVE via Resend! Log ID: ${res.log?.id || 'recorded'}. Status: ${stLabel}`,
         });
         const [ex, st] = await Promise.all([
           fetchAutomationExecutions(100),
@@ -263,7 +268,7 @@ export const AutomationDashboardView: React.FC = () => {
 
               <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200">
                 <Clock className="w-3.5 h-3.5 text-blue-600" />
-                <span>Cron: Every 6 Hours</span>
+                <span>Cron: Every 6 Hours (PST)</span>
               </span>
 
               <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-50 text-slate-700 border border-slate-200">
@@ -590,6 +595,25 @@ export const AutomationDashboardView: React.FC = () => {
                 <option value="failed">Failed</option>
                 <option value="skipped">Skipped</option>
               </select>
+              {executions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await clearAutomationExecutions();
+                    if (res.success) {
+                      setExecutions([]);
+                      const st = await fetchAutomationStatus();
+                      setStatus(st);
+                    } else {
+                      setActionError(res.error || 'Failed to clear execution logs');
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear History</span>
+                </button>
+              )}
             </div>
           </div>
 

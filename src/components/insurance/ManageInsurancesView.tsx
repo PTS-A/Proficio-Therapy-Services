@@ -37,7 +37,7 @@ import { canUserEdit, canViewEntity, canViewProvider, isCredentialingStaffAccoun
 import { saveDocument, deleteDocument } from '../../lib/databaseBridge';
 import { MultiSelectDropdown, MultiSelectOption } from '../common/MultiSelectDropdown';
 import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
-import { formatDateMMDDYYYY, formatDateTimeMMDDYYYY, getTodayMMDDYYYY, getNowDateTimeMMDDYYYY } from '../../utils/dateFormat';
+import { formatDateMMDDYYYY, formatDateTimeMMDDYYYY, getTodayMMDDYYYY, getNowDateTimeMMDDYYYY, getNowPstTimeHHMM, toComparableDateKey } from '../../utils/dateFormat';
 import { AnimatedSuccessModal } from '../common/AnimatedSuccessModal';
 import { CatalightLockModal } from './CatalightLockModal';
 import { 
@@ -46,7 +46,7 @@ import {
   isPermittedCatalightSpecialization 
 } from '../../utils/catalightRestriction';
 
-export type MatrixStatus = 'Yes' | 'No' | 'Pending' | 'Custom';
+export type MatrixStatus = 'Yes' | 'No' | 'Pending' | 'Not Initiated' | 'Custom';
 
 export interface MatrixCellComment {
   id: string;
@@ -77,7 +77,7 @@ export interface MatrixReminderLog {
   reminderTime?: string;
   sentAt: string;
   sentBy: string;
-  status: 'Sent' | 'Failed';
+  status: 'Sent' | 'Simulated' | 'Scheduled' | 'Failed';
   messageId?: string;
   failureReason?: string;
 }
@@ -207,6 +207,8 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
   // Reminder drawer toggle
   const [showReminderHistory, setShowReminderHistory] = useState(false);
+  const [serverDispatchLogs, setServerDispatchLogs] = useState<any[]>([]);
+  const [isClearingHistory, setIsClearingHistory] = useState(false);
 
   // Global animated success modal
   const [showSuccessModal, setShowSuccessModal] = useState(false);
@@ -228,6 +230,18 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
   useEffect(() => {
     safeStorage.setItem('cred_manage_reminder_logs', JSON.stringify(reminderLogs));
   }, [reminderLogs]);
+
+  useEffect(() => {
+    if (!showReminderHistory) return;
+    fetch('/api/aesas/queue')
+      .then((r) => r.json())
+      .then((data) => {
+        if (Array.isArray(data?.logs)) {
+          setServerDispatchLogs(data.logs);
+        }
+      })
+      .catch(() => {});
+  }, [showReminderHistory]);
 
   // Options for multi-select filters
   const entityOptions: MultiSelectOption[] = useMemo(() => {
@@ -321,6 +335,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     { value: 'Yes', label: 'Yes (Approved / In-Network)' },
     { value: 'No', label: 'No (Excluded / Not Contracted)' },
     { value: 'Pending', label: 'Pending (In Review / Submitted)' },
+    { value: 'Not Initiated', label: 'Not Initiated (Not Started)' },
     { value: 'Custom', label: 'Custom (Special Note)' },
   ];
 
@@ -348,6 +363,84 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     return 'CA';
   };
 
+  // Determine eligible payers dynamically from live Supabase payers & entity configuration
+  const eligiblePayers = useMemo(() => {
+    const entityAssignedSet = new Set<string>();
+    let hasEntityFilterConfigured = false;
+    if (selectedEntityIds.length > 0) {
+      selectedEntityIds.forEach((eid) => {
+        const ent = entities.find((e) => e.id === eid);
+        const assigned = (ent as any)?.assignedPayerIds;
+        if (Array.isArray(assigned) && assigned.length > 0) {
+          hasEntityFilterConfigured = true;
+          assigned.forEach((pid: string) => entityAssignedSet.add(pid));
+        }
+      });
+    }
+
+    return payers.filter((p) => {
+      // Strictly exclude unapproved and legacy payers from selection and matrix columns
+      if (p.isApproved === false || p.status === 'Legacy' || p.active === false) {
+        return false;
+      }
+
+      if (hasEntityFilterConfigured && !entityAssignedSet.has(p.id)) {
+        return false;
+      }
+
+      if (selectedPayerIds.length > 0) {
+        if (!selectedPayerIds.includes(p.id)) return false;
+      }
+
+      if (selectedStates.length > 0) {
+        const pStates = p.statesServed || [];
+        if (pStates.length > 0 && !pStates.some((st) => selectedStates.includes(st))) return false;
+      }
+
+      return true;
+    });
+  }, [payers, entities, selectedEntityIds, selectedPayerIds, selectedStates]);
+
+  // Get effective status of cell - dynamically sourced from Supabase provider payerEnrollments and records
+  const getCellStatus = (providerId: string, payerId: string): MatrixStatus => {
+    const key = `${providerId}_${payerId}`;
+    if (cellOverrides[key] === 'Custom' || cellCustomNotes[key]?.note) {
+      if (cellOverrides[key] === 'Custom') return 'Custom';
+    }
+
+    // 1. Check provider's payerEnrollments dynamically stored in Supabase
+    const prov = providers.find((p) => p.id === providerId);
+    if (prov?.payerEnrollments && Array.isArray(prov.payerEnrollments)) {
+      const enr = prov.payerEnrollments.find((e) => e.payerId === payerId);
+      if (enr) {
+        const s = (enr.status || enr.approvalStatus || '').toLowerCase();
+        if (s.includes('not initiated') || s === 'not_initiated' || s.includes('not enrolled')) {
+          return 'Not Initiated';
+        }
+        if (s.includes('approved') || s.includes('effective') || s.includes('contracted') || s.includes('in-network') || s === 'yes') {
+          return 'Yes';
+        }
+        if (s.includes('closed') || s.includes('denied') || s.includes('not applicable') || s === 'no') {
+          return 'No';
+        }
+        if (s.includes('pending') || s.includes('submitted') || s.includes('in progress') || s.includes('initiated')) {
+          return 'Pending';
+        }
+      }
+    }
+
+    // 2. Check credentialing records
+    const rec = records.find((r) => r.providerId === providerId && r.payerId === payerId);
+    if (rec) {
+      if (['Approved', 'Linked', 'Effective'].includes(rec.stage)) return 'Yes';
+      if (['Closed / Not Contracted', 'Archived'].includes(rec.stage)) return 'No';
+      if (rec.stage === 'Intake') return 'Not Initiated';
+      return 'Pending';
+    }
+
+    return 'Not Initiated';
+  };
+
   // Filter clinical staff
   const filteredStaff = useMemo(() => {
     const selectedStaffNames = new Set(
@@ -355,6 +448,11 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         .map((id) => staffOptions.find((o) => o.value === id)?.label.toLowerCase())
         .filter(Boolean)
     );
+
+    const statusTargetPayerIds =
+      viewMode === 'individual_insurances' && activeIndividualPayerId
+        ? [activeIndividualPayerId]
+        : eligiblePayers.map((p) => p.id);
 
     return providers.filter((prov) => {
       if (!canViewProvider(currentAccount, prov)) return false;
@@ -405,6 +503,13 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         if (!matchesStaff) return false;
       }
 
+      if (selectedStatuses.length > 0) {
+        const matchesStatus = statusTargetPayerIds.some((pid) =>
+          selectedStatuses.includes(getCellStatus(prov.id, pid))
+        );
+        if (!matchesStatus) return false;
+      }
+
       return true;
     });
   }, [
@@ -418,47 +523,14 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     selectedLocationIds, 
     selectedClinicianIds,
     selectedStaffIds,
-    staffOptions
+    selectedStatuses,
+    staffOptions,
+    eligiblePayers,
+    viewMode,
+    activeIndividualPayerId,
+    cellOverrides,
+    cellCustomNotes
   ]);
-
-  // Determine eligible payers dynamically from live Supabase payers & entity configuration
-  const eligiblePayers = useMemo(() => {
-    const entityAssignedSet = new Set<string>();
-    let hasEntityFilterConfigured = false;
-    if (selectedEntityIds.length > 0) {
-      selectedEntityIds.forEach((eid) => {
-        const ent = entities.find((e) => e.id === eid);
-        const assigned = (ent as any)?.assignedPayerIds;
-        if (Array.isArray(assigned) && assigned.length > 0) {
-          hasEntityFilterConfigured = true;
-          assigned.forEach((pid: string) => entityAssignedSet.add(pid));
-        }
-      });
-    }
-
-    return payers.filter((p) => {
-      // Strictly exclude unapproved and legacy payers from selection and matrix columns
-      if (p.isApproved === false || p.status === 'Legacy' || p.active === false) {
-        return false;
-      }
-
-      if (hasEntityFilterConfigured && !entityAssignedSet.has(p.id)) {
-        return false;
-      }
-
-      if (selectedPayerIds.length > 0) {
-        if (!selectedPayerIds.includes(p.id)) return false;
-      }
-
-      if (selectedStates.length > 0) {
-        const pStates = p.statesServed || [];
-        if (pStates.length > 0 && !pStates.some((st) => selectedStates.includes(st))) return false;
-      }
-
-      return true;
-    });
-  }, [payers, entities, selectedEntityIds, selectedPayerIds, selectedStates]);
-
 
   // Set default individual payer if not selected
   useEffect(() => {
@@ -467,46 +539,10 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     }
   }, [eligiblePayers, activeIndividualPayerId]);
 
-  // Get effective status of cell - dynamically sourced from Supabase provider payerEnrollments and records
-  const getCellStatus = (providerId: string, payerId: string): MatrixStatus => {
-    const key = `${providerId}_${payerId}`;
-    if (cellOverrides[key] === 'Custom' || cellCustomNotes[key]?.note) {
-      if (cellOverrides[key] === 'Custom') return 'Custom';
-    }
-
-    // 1. Check provider's payerEnrollments dynamically stored in Supabase
-    const prov = providers.find((p) => p.id === providerId);
-    if (prov?.payerEnrollments && Array.isArray(prov.payerEnrollments)) {
-      const enr = prov.payerEnrollments.find((e) => e.payerId === payerId);
-      if (enr) {
-        const s = (enr.status || enr.approvalStatus || '').toLowerCase();
-        if (s.includes('approved') || s.includes('effective') || s.includes('contracted') || s.includes('in-network') || s === 'yes') {
-          return 'Yes';
-        }
-        if (s.includes('closed') || s.includes('denied') || s.includes('not applicable') || s === 'no') {
-          return 'No';
-        }
-        if (s.includes('pending') || s.includes('submitted') || s.includes('in progress') || s.includes('initiated')) {
-          return 'Pending';
-        }
-      }
-    }
-
-    // 2. Check credentialing records
-    const rec = records.find((r) => r.providerId === providerId && r.payerId === payerId);
-    if (rec) {
-      if (['Approved', 'Linked', 'Effective'].includes(rec.stage)) return 'Yes';
-      if (['Closed / Not Contracted', 'Archived'].includes(rec.stage)) return 'No';
-      return 'Pending';
-    }
-
-    return 'Pending';
-  };
-
   // Change cell status and persist directly to Supabase provider record
   const handleSetCellStatus = (provider: Provider, payer: Payer, newStatus: MatrixStatus) => {
     // Editable Catalight Specialization Restriction
-    if (newStatus !== 'No' && isCatalightPayer(payer.name || payer.id)) {
+    if (newStatus !== 'No' && newStatus !== 'Not Initiated' && isCatalightPayer(payer.name || payer.id)) {
       const isEligible = isPermittedCatalightSpecialization({
         specialization: (provider as any).specialization,
         disciplines: provider.disciplines,
@@ -542,12 +578,28 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
       ? [...provider.payerEnrollments]
       : [];
     const existingIdx = currentEnrollments.findIndex((e) => e.payerId === payer.id);
-    const dbStatus = newStatus === 'Yes' ? 'Approved' : newStatus === 'No' ? 'Closed' : 'Pending';
+    const dbStatus =
+      newStatus === 'Yes'
+        ? 'Approved'
+        : newStatus === 'No'
+        ? 'Closed'
+        : newStatus === 'Not Initiated'
+        ? 'Not Initiated'
+        : 'Pending';
+    const dbApprovalStatus =
+      newStatus === 'Yes'
+        ? 'Approved'
+        : newStatus === 'No'
+        ? 'Not Applicable'
+        : newStatus === 'Not Initiated'
+        ? 'Not Initiated'
+        : 'Pending';
 
     if (existingIdx >= 0) {
       currentEnrollments[existingIdx] = {
         ...currentEnrollments[existingIdx],
         status: dbStatus,
+        approvalStatus: dbApprovalStatus,
         notes: `Manage Insurances: ${newStatus}`,
       };
     } else {
@@ -555,6 +607,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         payerId: payer.id,
         payerName: payer.name,
         status: dbStatus,
+        approvalStatus: dbApprovalStatus,
         notes: `Manage Insurances: ${newStatus}`,
       });
     }
@@ -660,7 +713,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     });
   };
 
-  // Send Reminder via Resend API
+  // Schedule or Send Reminder via AESAS Engine (PST)
   const handleSendReminder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reminderModal) return;
@@ -668,6 +721,67 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     setReminderModal((prev) => (prev ? { ...prev, isSending: true } : null));
 
     try {
+      const scheduledDateKey = toComparableDateKey(reminderModal.reminderDate);
+      const todayPstKey = toComparableDateKey(getTodayMMDDYYYY());
+      const nowPstTime = getNowPstTimeHHMM();
+      const targetTime = reminderModal.reminderTime || '09:00';
+      const isFutureSchedule = Boolean(
+        scheduledDateKey &&
+          (scheduledDateKey > todayPstKey || (scheduledDateKey === todayPstKey && targetTime > nowPstTime))
+      );
+
+      if (isFutureSchedule) {
+        const resp = await fetch('/api/aesas/queue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            templateCode: 'pending_reminder',
+            recipientEmail: reminderModal.recipientEmail,
+            subject: reminderModal.subject,
+            customBody: reminderModal.body,
+            scheduledDate: reminderModal.reminderDate,
+            scheduledTime: targetTime,
+            employeeId: reminderModal.provider.id,
+            employeeName: `${reminderModal.provider.firstName} ${reminderModal.provider.lastName}`,
+            payerId: reminderModal.payer.id,
+            payerName: reminderModal.payer.name,
+            entityId: reminderModal.provider.primaryEntityId || 'ent-1',
+            responsiblePerson: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
+            createdBy: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
+            autoRepeatDaily: false,
+          }),
+        });
+
+        const resData = await resp.json().catch(() => ({ success: false, error: 'Invalid server response' }));
+        if (!resp.ok || resData.success === false) {
+          throw new Error(resData.error || 'Failed to schedule reminder in AESAS queue');
+        }
+
+        const newLog: MatrixReminderLog = {
+          id: `rem-${Date.now()}`,
+          providerId: reminderModal.provider.id,
+          providerName: `${reminderModal.provider.firstName} ${reminderModal.provider.lastName}`,
+          payerId: reminderModal.payer.id,
+          payerName: reminderModal.payer.name,
+          recipientEmail: reminderModal.recipientEmail,
+          reminderDate: reminderModal.reminderDate,
+          reminderTime: targetTime,
+          sentAt: new Date().toISOString(),
+          sentBy: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
+          status: 'Scheduled',
+        };
+        setReminderLogs((prev) => [newLog, ...prev]);
+
+        setSuccessInfo({
+          title: 'AESAS Automated Reminder Scheduled (PST)',
+          message: `Reminder queued for ${reminderModal.recipientEmail} on ${reminderModal.reminderDate} at ${targetTime} PST.`,
+        });
+        setShowSuccessModal(true);
+        setReminderModal(null);
+        addToast(`Reminder scheduled in AESAS for ${reminderModal.reminderDate} at ${targetTime} PST.`, 'success');
+        return;
+      }
+
       const resp = await fetch('/api/aesas/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -680,13 +794,15 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
             providerId: reminderModal.provider.id,
             payerId: reminderModal.payer.id,
             reminderDate: reminderModal.reminderDate,
-            reminderTime: reminderModal.reminderTime,
+            reminderTime: targetTime,
             initiatedBy: currentAccount?.name || currentUser.name,
           },
         }),
       });
 
-      const resData = await resp.json().catch(() => ({ success: true }));
+      const resData = await resp.json().catch(() => ({ success: false, error: 'Invalid server response' }));
+      const isOk = Boolean(resp.ok && resData.success);
+      const isSimulated = Boolean(isOk && resData.simulated);
 
       const newLog: MatrixReminderLog = {
         id: `rem-${Date.now()}`,
@@ -696,26 +812,52 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         payerName: reminderModal.payer.name,
         recipientEmail: reminderModal.recipientEmail,
         reminderDate: reminderModal.reminderDate,
-        reminderTime: reminderModal.reminderTime,
+        reminderTime: targetTime,
         sentAt: new Date().toISOString(),
         sentBy: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
-        status: resData.success !== false ? 'Sent' : 'Failed',
+        status: !isOk ? 'Failed' : isSimulated ? 'Simulated' : 'Sent',
         messageId: resData.resendId,
         failureReason: resData.error,
       };
 
       setReminderLogs((prev) => [newLog, ...prev]);
 
+      if (!isOk) {
+        throw new Error(resData.error || 'Failed to send reminder email via Resend');
+      }
+
       setSuccessInfo({
-        title: 'AESAS Automated Reminder Scheduled',
-        message: `Reminder successfully queued for ${reminderModal.recipientEmail} on ${reminderModal.reminderDate} at ${reminderModal.reminderTime}.`,
+        title: isSimulated ? 'Reminder Logged (Simulation Mode)' : 'AESAS Reminder Dispatched Live',
+        message: isSimulated
+          ? `Simulated dispatch recorded for ${reminderModal.recipientEmail}. Configure your Resend API key in AESAS Alerts for live mail delivery.`
+          : `Email reminder successfully dispatched via Resend to ${reminderModal.recipientEmail}.`,
       });
       setShowSuccessModal(true);
       setReminderModal(null);
-      addToast('Automated reminder successfully dispatched via Resend.', 'success');
+      addToast(
+        isSimulated
+          ? 'Simulated dispatch recorded (configure Resend API Key in AESAS Alerts for live email).'
+          : 'Automated reminder successfully dispatched via Resend.',
+        isSimulated ? 'info' : 'success'
+      );
     } catch (err: any) {
       addToast(err?.message || 'Failed to dispatch reminder', 'error');
       setReminderModal((prev) => (prev ? { ...prev, isSending: false } : null));
+    }
+  };
+
+  const handleClearReminderHistory = async () => {
+    setIsClearingHistory(true);
+    try {
+      await fetch('/api/aesas/logs', { method: 'DELETE' });
+      setReminderLogs([]);
+      setServerDispatchLogs([]);
+      safeStorage.removeItem('cred_manage_reminder_logs');
+      addToast('AESAS reminder dispatch history cleared.', 'success');
+    } catch (err: any) {
+      addToast(err?.message || 'Failed to clear reminder history', 'error');
+    } finally {
+      setIsClearingHistory(false);
     }
   };
 
@@ -784,7 +926,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
               <span>Manage Insurances &amp; Payer Matrix</span>
             </h2>
             <p className="text-xs text-slate-500">
-              Cross-network roster verification, Yes/No/Pending/Custom status overrides, and AESAS automated reminders.
+              Cross-network roster verification, Yes / No / Pending / Not Initiated / Custom status overrides, and AESAS automated reminders (PST).
             </p>
           </div>
 
@@ -1019,7 +1161,9 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                 ) : (
                   filteredStaff.map((staff) => {
                     const recredDate = staff.recredentialingDueDate || staff.licenseExpirationDate || 'Not Set';
-                    const isRecredDue = recredDate !== 'Not Set' && new Date(recredDate).getTime() < Date.now() + 60 * 86400000;
+                    const recredComparable = recredDate !== 'Not Set' ? toComparableDateKey(recredDate) : '';
+                    const plus60Comparable = toComparableDateKey(new Date(Date.now() + 60 * 86400000));
+                    const isRecredDue = Boolean(recredComparable && plus60Comparable && recredComparable < plus60Comparable);
 
                     return (
                       <tr key={staff.id} className="hover:bg-slate-50/70 transition-colors">
@@ -1131,6 +1275,17 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                                         title="Pending (In Review)"
                                       >
                                         PENDING
+                                      </button>
+                                      <button
+                                        onClick={() => handleSetCellStatus(staff, payer, 'Not Initiated')}
+                                        className={`px-1.5 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap ${
+                                          status === 'Not Initiated'
+                                            ? 'bg-indigo-600 text-white shadow-xs'
+                                            : 'text-slate-500 hover:text-slate-900'
+                                        }`}
+                                        title="Not Initiated (Not Started)"
+                                      >
+                                        NOT INITIATED
                                       </button>
                                       <button
                                         onClick={() => handleSetCellStatus(staff, payer, 'Custom')}
@@ -1455,6 +1610,14 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                                     }`}
                                   >
                                     PENDING
+                                  </button>
+                                  <button
+                                    onClick={() => handleSetCellStatus(staff, activeIndividualPayer, 'Not Initiated')}
+                                    className={`px-2 py-1 rounded font-bold cursor-pointer transition-all whitespace-nowrap ${
+                                      status === 'Not Initiated' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    NOT INITIATED
                                   </button>
                                   <button
                                     onClick={() => handleSetCellStatus(staff, activeIndividualPayer, 'Custom')}
@@ -1796,7 +1959,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                    Time of getting email:
+                    Time of getting email (PST):
                   </label>
                   <input
                     type="time"
@@ -1918,47 +2081,110 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                 <BellRing className="w-5 h-5 text-amber-600" />
                 <div>
                   <h3 className="text-base font-bold text-slate-900">AESAS Reminder Dispatch History</h3>
-                  <p className="text-xs text-slate-500">Live integration tracking via Resend API</p>
+                  <p className="text-xs text-slate-500">Live integration tracking via Resend API (PST)</p>
                 </div>
               </div>
-              <button
-                onClick={() => setShowReminderHistory(false)}
-                className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center space-x-2">
+                {(reminderLogs.length > 0 || serverDispatchLogs.length > 0) && (
+                  <button
+                    type="button"
+                    disabled={isClearingHistory}
+                    onClick={handleClearReminderHistory}
+                    className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{isClearingHistory ? 'Clearing...' : 'Clear History'}</span>
+                  </button>
+                )}
+                <button
+                  onClick={() => setShowReminderHistory(false)}
+                  className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="max-h-96 overflow-y-auto space-y-2 pr-1 text-xs">
-              {reminderLogs.length === 0 ? (
+              {reminderLogs.length === 0 && serverDispatchLogs.length === 0 ? (
                 <div className="py-12 text-center text-slate-400">
                   No automated reminders dispatched yet.
                 </div>
               ) : (
-                reminderLogs.map((log) => (
-                  <div key={log.id} className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-900">
-                        {log.providerName} &times; {log.payerName}
-                      </span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        log.status === 'Sent' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                      }`}>
-                        {log.status}
-                      </span>
+                <>
+                  {reminderLogs.map((log) => (
+                    <div key={log.id} className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-900">
+                          {log.providerName} &times; {log.payerName}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          log.status === 'Sent'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : log.status === 'Scheduled'
+                            ? 'bg-amber-100 text-amber-800'
+                            : log.status === 'Simulated'
+                            ? 'bg-blue-100 text-blue-800'
+                            : 'bg-rose-100 text-rose-800'
+                        }`}>
+                          {log.status}
+                        </span>
+                      </div>
+                      <div className="text-slate-600 text-[11px]">
+                        Recipient: <strong className="text-slate-800">{log.recipientEmail}</strong> &bull; Scheduled For: {log.reminderDate || 'Immediate'} at {log.reminderTime || '09:00'} PST
+                      </div>
+                      {log.failureReason && (
+                        <div className="text-[10px] text-rose-600">{log.failureReason}</div>
+                      )}
+                      <div className="text-slate-400 text-[10px]">
+                        Initiated by {log.sentBy} on {formatDateTimeMMDDYYYY(log.sentAt, '—')}
+                      </div>
                     </div>
-                    <div className="text-slate-600 text-[11px]">
-                      Recipient: <strong className="text-slate-800">{log.recipientEmail}</strong> &bull; Scheduled For: {log.reminderDate || 'Immediate'} at {log.reminderTime || '09:00'}
-                    </div>
-                    <div className="text-slate-400 text-[10px]">
-                      Dispatched by {log.sentBy} on {formatDateTimeMMDDYYYY(log.sentAt, '—')}
-                    </div>
-                  </div>
-                ))
+                  ))}
+                  {serverDispatchLogs
+                    .filter((sl) => !reminderLogs.some((rl) => rl.messageId && rl.messageId === sl.resendId))
+                    .map((sl) => (
+                      <div key={sl.id} className="p-3.5 bg-slate-50/70 rounded-xl border border-slate-200 space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-900 truncate max-w-[380px]">
+                            {sl.subject || sl.templateCode}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            sl.status === 'sent'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : sl.status === 'simulated'
+                              ? 'bg-blue-100 text-blue-800'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}>
+                            {sl.status}
+                          </span>
+                        </div>
+                        <div className="text-slate-600 text-[11px]">
+                          To: <strong className="text-slate-800">{sl.recipientEmail}</strong>
+                        </div>
+                        {sl.error && <div className="text-[10px] text-rose-600">{sl.error}</div>}
+                        <div className="text-slate-400 text-[10px]">
+                          AESAS Dispatch &bull; {sl.timestamp}
+                        </div>
+                      </div>
+                    ))}
+                </>
               )}
             </div>
 
-            <div className="flex justify-end pt-2 border-t border-slate-100">
+            <div className="flex justify-between items-center pt-2 border-t border-slate-100">
+              {(reminderLogs.length > 0 || serverDispatchLogs.length > 0) ? (
+                <button
+                  type="button"
+                  disabled={isClearingHistory}
+                  onClick={handleClearReminderHistory}
+                  className="px-3.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold rounded-xl cursor-pointer disabled:opacity-50"
+                >
+                  {isClearingHistory ? 'Clearing...' : 'Clear All History'}
+                </button>
+              ) : (
+                <div />
+              )}
               <button
                 onClick={() => setShowReminderHistory(false)}
                 className="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl cursor-pointer"

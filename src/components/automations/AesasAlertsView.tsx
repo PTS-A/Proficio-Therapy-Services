@@ -72,10 +72,24 @@ interface AesasQueueItem {
   payerName?: string;
   entityId?: string;
   responsiblePerson?: string;
-  status: 'pending' | 'sent' | 'failed';
+  status: 'scheduled' | 'pending' | 'sent' | 'failed';
   attempts: number;
   lastAttemptAt?: string;
+  lastSentPstDate?: string;
+  lastDeliverySimulated?: boolean;
   error?: string;
+}
+
+interface AesasLogEntry {
+  id: string;
+  timestamp: string;
+  templateCode: string;
+  recipientEmail: string;
+  subject: string;
+  status: 'sent' | 'simulated' | 'failed';
+  resendId?: string;
+  error?: string;
+  details?: string;
 }
 
 export const AesasAlertsView: React.FC = () => {
@@ -85,12 +99,21 @@ export const AesasAlertsView: React.FC = () => {
   const [status, setStatus] = useState<AesasStatus | null>(null);
   const [templates, setTemplates] = useState<AesasTemplate[]>([]);
   const [queue, setQueue] = useState<AesasQueueItem[]>([]);
+  const [dispatchLogs, setDispatchLogs] = useState<AesasLogEntry[]>([]);
   const [ccRoster, setCcRoster] = useState<string[]>([]);
   const [newCcEmail, setNewCcEmail] = useState('');
   const [isSavingCc, setIsSavingCc] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSendingTest, setIsSendingTest] = useState(false);
+  const [isClearingLogs, setIsClearingLogs] = useState(false);
+  const [triggeringItemId, setTriggeringItemId] = useState<string | null>(null);
+
+  // Resend API Configuration state (Admin / Developer)
+  const [showResendConfig, setShowResendConfig] = useState(false);
+  const [resendApiKeyInput, setResendApiKeyInput] = useState('');
+  const [fromEmailInput, setFromEmailInput] = useState('');
+  const [isSavingConfig, setIsSavingConfig] = useState(false);
 
   // Template Editor State
   const [editingTemplate, setEditingTemplate] = useState<AesasTemplate | null>(null);
@@ -153,17 +176,22 @@ export const AesasAlertsView: React.FC = () => {
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const [resStatus, resTemplates, resQueue, resCc] = await Promise.all([
+      const [resStatus, resTemplates, resQueue, resCc, resConfig] = await Promise.all([
         safeFetchJson<AesasStatus>('/api/aesas/status'),
         safeFetchJson<{ templates: AesasTemplate[] }>('/api/aesas/templates'),
-        safeFetchJson<{ queue: AesasQueueItem[] }>('/api/aesas/queue'),
+        safeFetchJson<{ queue: AesasQueueItem[]; logs?: AesasLogEntry[] }>('/api/aesas/queue'),
         safeFetchJson<{ ccRoster: string[] }>('/api/aesas/cc-roster'),
+        safeFetchJson<{ fromEmail?: string }>('/api/aesas/config'),
       ]);
 
       if (resStatus.data) setStatus(resStatus.data);
       if (resTemplates.data?.templates) setTemplates(resTemplates.data.templates);
       if (resQueue.data?.queue) setQueue(resQueue.data.queue);
+      if (Array.isArray(resQueue.data?.logs)) setDispatchLogs(resQueue.data.logs);
       if (resCc.data?.ccRoster && Array.isArray(resCc.data.ccRoster)) setCcRoster(resCc.data.ccRoster);
+      if (resConfig.data?.fromEmail && !fromEmailInput) {
+        setFromEmailInput(resConfig.data.fromEmail);
+      }
     } catch (err) {
       console.warn('Failed to load AESAS data:', err);
     } finally {
@@ -350,9 +378,25 @@ export const AesasAlertsView: React.FC = () => {
   const handleProcessQueue = async () => {
     setIsProcessing(true);
     try {
-      const parsed = await safeFetchJson<{ success: boolean; processedCount?: number; error?: string }>('/api/aesas/process', { method: 'POST' });
+      const parsed = await safeFetchJson<{ success: boolean; processedCount?: number; results?: any[]; error?: string }>('/api/aesas/process', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ onlyDue: false }),
+      });
       if (parsed.success && parsed.data) {
-        addToast(`AESAS Queue Processed: ${parsed.data.processedCount || 0} alerts dispatched via Resend.`, 'success');
+        const count = parsed.data.processedCount || 0;
+        const simCount = (parsed.data.results || []).filter((r: any) => r.simulated).length;
+        const failCount = (parsed.data.results || []).filter((r: any) => !r.success).length;
+        addToast(
+          count === 0
+            ? 'No pending or scheduled alerts to process.'
+            : failCount > 0
+            ? `Processed ${count} alerts (${failCount} failed). Check Dispatch History for details.`
+            : simCount > 0
+            ? `Processed ${count} alerts in simulation mode (configure Resend API key for live email).`
+            : `AESAS Queue Processed: ${count} live emails dispatched via Resend.`,
+          failCount > 0 ? 'error' : simCount > 0 ? 'info' : 'success'
+        );
       } else {
         addToast(parsed.error || parsed.data?.error || 'Failed to process AESAS queue', 'error');
       }
@@ -364,13 +408,70 @@ export const AesasAlertsView: React.FC = () => {
     }
   };
 
+  // Trigger single queued alert immediately
+  const handleTriggerQueueItem = async (itemId: string) => {
+    setTriggeringItemId(itemId);
+    try {
+      const parsed = await safeFetchJson<{ success: boolean; simulated?: boolean; error?: string }>(`/api/aesas/queue/${itemId}/trigger`, {
+        method: 'POST',
+      });
+      if (parsed.success && parsed.data?.success) {
+        addToast(
+          parsed.data.simulated
+            ? 'Alert triggered in simulation mode (configure Resend API Key for live mail delivery).'
+            : 'Queued alert dispatched live via Resend!',
+          parsed.data.simulated ? 'info' : 'success'
+        );
+      } else {
+        addToast(parsed.error || parsed.data?.error || 'Failed to dispatch alert', 'error');
+      }
+      await loadData();
+    } catch (err: any) {
+      addToast(err.message || 'Failed to trigger alert', 'error');
+    } finally {
+      setTriggeringItemId(null);
+    }
+  };
+
+  // Save Resend API Configuration
+  const handleSaveResendConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingConfig(true);
+    try {
+      const payload: Record<string, string> = {};
+      if (resendApiKeyInput.trim()) payload.resendApiKey = resendApiKeyInput.trim();
+      if (fromEmailInput.trim()) payload.fromEmail = fromEmailInput.trim();
+      const parsed = await safeFetchJson<{ success: boolean; error?: string }>('/api/aesas/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!parsed.success || !parsed.data?.success) {
+        throw new Error(parsed.error || parsed.data?.error || 'Failed to save Resend configuration');
+      }
+      setResendApiKeyInput('');
+      setShowResendConfig(false);
+      addToast('Resend mail configuration saved across the whole system!', 'success');
+      await loadData();
+    } catch (err: any) {
+      addToast(err.message || 'Failed to save Resend configuration', 'error');
+    } finally {
+      setIsSavingConfig(false);
+    }
+  };
+
   // Dispatch 1st of month expiration digest
   const handleTriggerMonthlyDigest = async () => {
     setIsProcessing(true);
     try {
-      const parsed = await safeFetchJson<{ success: boolean; error?: string }>('/api/aesas/expirations/digest', { method: 'POST' });
+      const parsed = await safeFetchJson<{ success: boolean; simulated?: boolean; error?: string }>('/api/aesas/expirations/digest', { method: 'POST' });
       if (parsed.success && parsed.data?.success) {
-        addToast('AESAS Monthly Expirations Digest dispatched to all active staff and programmed CC roster via Resend!', 'success');
+        addToast(
+          parsed.data.simulated
+            ? 'Monthly Digest logged in simulation mode (configure Resend API Key for live email delivery).'
+            : 'AESAS Monthly Expirations Digest dispatched to all active staff and programmed CC roster via Resend!',
+          parsed.data.simulated ? 'info' : 'success'
+        );
         await loadData();
       } else {
         addToast(parsed.error || parsed.data?.error || 'Failed to dispatch digest', 'error');
@@ -400,16 +501,19 @@ export const AesasAlertsView: React.FC = () => {
         responsiblePerson: currentAccount?.name || 'Credentialing Specialist',
       };
 
-      const parsed = await safeFetchJson<{ success: boolean; messageId?: string; error?: string }>('/api/aesas/test-send', {
+      const parsed = await safeFetchJson<{ success: boolean; simulated?: boolean; resendId?: string; messageId?: string; error?: string }>('/api/aesas/test-send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
 
       if (parsed.success && parsed.data?.success) {
+        const msgId = parsed.data.resendId || parsed.data.messageId || 'RECORDED';
         addToast(
-          `Test email dispatched via Resend API to ${testRecipientEmail}! Message ID: ${parsed.data.messageId || 'SENT'}`,
-          'success'
+          parsed.data.simulated
+            ? `Test email logged in SIMULATION mode for ${testRecipientEmail} (${msgId}). Add RESEND_API_KEY in Resend Config to send real mail.`
+            : `Test email dispatched LIVE via Resend API to ${testRecipientEmail}! ID: ${msgId}`,
+          parsed.data.simulated ? 'info' : 'success'
         );
       } else {
         addToast(parsed.error || parsed.data?.error || 'Failed to dispatch email', 'error');
@@ -449,6 +553,25 @@ export const AesasAlertsView: React.FC = () => {
     }
   };
 
+  // Clear AESAS Reminder Dispatch History
+  const handleClearDispatchHistory = async () => {
+    setIsClearingLogs(true);
+    try {
+      const parsed = await safeFetchJson<{ success: boolean; error?: string }>('/api/aesas/logs', { method: 'DELETE' });
+      if (parsed.success && parsed.data?.success) {
+        setDispatchLogs([]);
+        addToast('AESAS Reminder Dispatch History cleared cleanly.', 'success');
+        await loadData();
+      } else {
+        addToast(parsed.error || parsed.data?.error || 'Failed to clear dispatch history', 'error');
+      }
+    } catch (err: any) {
+      addToast(err.message || 'Failed to clear dispatch history', 'error');
+    } finally {
+      setIsClearingLogs(false);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
       {/* Top Banner */}
@@ -482,6 +605,15 @@ export const AesasAlertsView: React.FC = () => {
           {isDevOrAdmin && (
             <>
               <button
+                onClick={() => setShowResendConfig((prev) => !prev)}
+                className="px-3.5 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer flex items-center space-x-1.5"
+                title="Configure Resend API Key and Sender Email"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-[#2B4C9D]" />
+                <span>Resend Config</span>
+              </button>
+
+              <button
                 onClick={handleTriggerMonthlyDigest}
                 disabled={isProcessing}
                 className="px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center space-x-1.5"
@@ -504,6 +636,56 @@ export const AesasAlertsView: React.FC = () => {
         </div>
       </div>
 
+      {/* Collapsible Resend Configuration Panel (Admin/Developer) */}
+      {isDevOrAdmin && showResendConfig && (
+        <form onSubmit={handleSaveResendConfig} className="bg-white p-5 rounded-2xl border border-blue-200 shadow-xs space-y-3">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Resend Mail Delivery Configuration (PST Engine)</h3>
+              <p className="text-xs text-slate-500">
+                Save your Resend API key and verified sender address to enable live outbound emails across AESAS and Automation Rules.
+              </p>
+            </div>
+            <button type="button" onClick={() => setShowResendConfig(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Resend API Key {status?.resendConfigured ? '(Configured — leave blank to keep current)' : '(Required for Live Mail)'}
+              </label>
+              <input
+                type="password"
+                value={resendApiKeyInput}
+                onChange={(e) => setResendApiKeyInput(e.target.value)}
+                placeholder="re_xxxxxxxxxxxxxxxxxxxxxxxxxx"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Verified Sender Email (From)</label>
+              <input
+                type="text"
+                value={fromEmailInput}
+                onChange={(e) => setFromEmailInput(e.target.value)}
+                placeholder="AESAS <mail@credentialing.ageslearningsolutions.com>"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="submit"
+              disabled={isSavingConfig}
+              className="px-4 py-2 bg-[#2B4C9D] hover:bg-[#1f3775] text-white rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              {isSavingConfig ? 'Saving...' : 'Save Mail Config'}
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* Engine Telemetry Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: Engine Status */}
@@ -511,13 +693,13 @@ export const AesasAlertsView: React.FC = () => {
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-500">Resend API Pipeline</span>
             <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-              status?.resendConfigured ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-[#2B4C9D]'
+              status?.resendConfigured ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
             }`}>
-              {status?.mode === 'live' ? 'LIVE (Resend API)' : 'ACTIVE (Simulated/Dev)'}
+              {status?.mode === 'live' ? 'LIVE (Resend API)' : 'SIMULATION MODE'}
             </span>
           </div>
           <div className="text-xl font-bold text-slate-900">
-            {status?.resendConfigured ? 'Connected' : 'Ready'}
+            {status?.resendConfigured ? 'Connected' : 'API Key Needed'}
           </div>
           <p className="text-[11px] text-slate-400">
             Sender: <strong className="text-slate-600">{status?.senderEmail || 'mail@credentialing.ageslearningsolutions.com'}</strong>
@@ -527,13 +709,13 @@ export const AesasAlertsView: React.FC = () => {
         {/* Card 2: Queued Alerts */}
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Pending in Queue</span>
+            <span className="text-xs font-medium text-slate-500">Scheduled in Queue</span>
             <Clock className="w-4 h-4 text-amber-500" />
           </div>
           <div className="text-xl font-bold text-amber-600">
-            {queue.filter((q) => q.status === 'pending').length} Alerts
+            {queue.filter((q) => q.status === 'scheduled' || q.status === 'pending').length} Alerts
           </div>
-          <p className="text-[11px] text-slate-400">Scheduled for automated delivery</p>
+          <p className="text-[11px] text-slate-400">Auto-checked every minute in PST</p>
         </div>
 
         {/* Card 3: Successfully Dispatched */}
@@ -543,21 +725,21 @@ export const AesasAlertsView: React.FC = () => {
             <CheckCircle2 className="w-4 h-4 text-emerald-500" />
           </div>
           <div className="text-xl font-bold text-emerald-600">
-            {status?.totalSent || queue.filter((q) => q.status === 'sent').length} Sent
+            {status?.totalSent ?? queue.filter((q) => q.status === 'sent').length} Sent
           </div>
-          <p className="text-[11px] text-slate-400">Verified by Resend mail server</p>
+          <p className="text-[11px] text-slate-400">Timezone: America/Los_Angeles (PST)</p>
         </div>
 
         {/* Card 4: Daily Retry Logic */}
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Automation Rule</span>
+            <span className="text-xs font-medium text-slate-500">Automation Schedule</span>
             <Zap className="w-4 h-4 text-[#E86424]" />
           </div>
           <div className="text-base font-bold text-slate-900">
-            Daily Auto-Resend
+            PST Background Worker
           </div>
-          <p className="text-[11px] text-slate-400">Repeats every morning until approved</p>
+          <p className="text-[11px] text-slate-400">Dispatches automatically when due in PST</p>
         </div>
       </div>
 
@@ -574,7 +756,7 @@ export const AesasAlertsView: React.FC = () => {
               </h2>
             </div>
             <span className="text-[10px] font-bold text-slate-400 bg-slate-100 px-2 py-0.5 rounded">
-              Resend Sandbox
+              PST Mailer
             </span>
           </div>
 
@@ -589,9 +771,9 @@ export const AesasAlertsView: React.FC = () => {
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20 font-medium"
               >
                 <option value="pending_reminder">Pending Insurance Reminder (Daily Alert)</option>
-                <option value="onboarding_welcome">Clinician Onboarding &amp; Document Intake</option>
-                <option value="recredentialing_due">Re-credentialing &amp; Expiration Notice</option>
-                <option value="test_alert">System Diagnostics Test Alert</option>
+                <option value="onboarding">Clinician Onboarding &amp; Document Intake</option>
+                <option value="recredentialing">Re-credentialing &amp; Expiration Notice</option>
+                <option value="test">System Diagnostics Test Alert</option>
               </select>
             </div>
 
@@ -953,13 +1135,107 @@ export const AesasAlertsView: React.FC = () => {
                     </td>
 
                     <td className="py-3.5 px-4 text-right">
-                      <button
-                        onClick={() => handleDeleteQueueItem(item.id)}
-                        className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
-                        title="Cancel Alert"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="inline-flex items-center justify-end space-x-1.5">
+                        <button
+                          type="button"
+                          disabled={triggeringItemId === item.id}
+                          onClick={() => handleTriggerQueueItem(item.id)}
+                          className="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-[#2B4C9D] rounded text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                          title="Send this reminder now"
+                        >
+                          {triggeringItemId === item.id ? 'Sending...' : 'Send Now'}
+                        </button>
+                        <button
+                          onClick={() => handleDeleteQueueItem(item.id)}
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                          title="Cancel Alert"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* AESAS Reminder Dispatch History (Clearable) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="p-4.5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center space-x-2">
+            <Mail className="w-4 h-4 text-[#2B4C9D]" />
+            <h3 className="text-sm font-bold text-slate-900">
+              AESAS Reminder Dispatch History ({dispatchLogs.length} Records)
+            </h3>
+          </div>
+          <div className="flex items-center space-x-3">
+            {dispatchLogs.length > 0 && (
+              <button
+                type="button"
+                disabled={isClearingLogs}
+                onClick={handleClearDispatchHistory}
+                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isClearingLogs ? 'Clearing...' : 'Clear History'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto max-h-96 overflow-y-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-200 uppercase text-[11px] sticky top-0">
+              <tr>
+                <th className="py-3 px-4">Timestamp (PST)</th>
+                <th className="py-3 px-4">Template</th>
+                <th className="py-3 px-4">Recipient</th>
+                <th className="py-3 px-4">Subject &amp; Details</th>
+                <th className="py-3 px-4 text-center">Delivery</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {dispatchLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-10 text-center text-slate-400 text-xs">
+                    No dispatch history recorded. Dispatched reminders and alerts appear here.
+                  </td>
+                </tr>
+              ) : (
+                dispatchLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap font-mono text-[11px]">
+                      {log.timestamp}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-[11px] text-[#2B4C9D] font-bold">
+                      {log.templateCode}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-[11px] text-slate-700">
+                      {log.recipientEmail}
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-slate-900 truncate max-w-[300px]" title={log.subject}>
+                        {log.subject}
+                      </div>
+                      {(log.error || log.details) && (
+                        <div className={`text-[10px] mt-0.5 ${log.error ? 'text-rose-600' : 'text-slate-500'}`}>
+                          {log.error || log.details}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-center">
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        log.status === 'sent'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : log.status === 'simulated'
+                          ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}>
+                        {log.status}
+                      </span>
                     </td>
                   </tr>
                 ))

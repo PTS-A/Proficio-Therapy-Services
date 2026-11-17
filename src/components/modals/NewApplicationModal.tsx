@@ -245,7 +245,7 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
       authorName: currentAccount?.name || currentUser.name || 'Centralized Credentialing Specialist',
       authorRole: currentAccount?.systemRole || currentUser.role || 'Credentialing Specialist',
       dateCreated: formatDateMMDDYYYY(now),
-      timeCreated: now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
+      timeCreated: now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' }),
       timestamp: now.toISOString(),
     };
 
@@ -318,7 +318,7 @@ export const NewApplicationModal: React.FC<NewApplicationModalProps> = ({
       setLinkedSummaryBanner({
         entityName: ent?.legalName || ent?.dba || selectedLinkEntity || 'Group Practice',
         locationName: loc ? `${loc.name} (${loc.city})` : 'Selected Location',
-        linkedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        linkedAt: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Los_Angeles' }),
       });
       setLinkSuccessMessage('Successfully linked clinician with group provider TIN and rendering location!');
       setIsLinkingModalOpen(false);

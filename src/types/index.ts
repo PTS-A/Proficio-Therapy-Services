@@ -454,8 +454,8 @@ export interface ProviderPayerEnrollment {
   id?: string;
   payerId: string;
   payerName: string;
-  status: 'In-Network' | 'Application In Progress' | 'In Progress' | 'Linked' | 'Pending Payer Review' | 'Pending Linking' | 'Approved / Active' | 'Re-credentialing' | 'Recredentialing Due' | 'Not Enrolled' | 'Terminated' | 'Submitted' | 'Pending' | 'Approved' | 'Not Applicable' | string;
-  approvalStatus?: 'Submitted' | 'Pending' | 'Approved' | 'Not Applicable';
+  status: 'In-Network' | 'Application In Progress' | 'In Progress' | 'Linked' | 'Pending Payer Review' | 'Pending Linking' | 'Approved / Active' | 'Re-credentialing' | 'Recredentialing Due' | 'Not Enrolled' | 'Not Initiated' | 'Terminated' | 'Submitted' | 'Pending' | 'Approved' | 'Not Applicable' | string;
+  approvalStatus?: 'Submitted' | 'Pending' | 'Approved' | 'Not Applicable' | 'Not Initiated';
   enrollmentStatus?: 'In-Network' | 'Application In Progress' | 'In Progress' | 'Linked' | 'Pending Payer Review' | 'Pending Linking' | 'Approved / Active' | 'Re-credentialing' | 'Recredentialing Due' | 'Not Enrolled' | 'Terminated' | string;
   effectiveDate?: string;
   startDate?: string;

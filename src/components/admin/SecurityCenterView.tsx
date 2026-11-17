@@ -82,7 +82,7 @@ export const SecurityCenterView: React.FC = () => {
 
   // Telemetry Scan State
   const [isScanningTelemetry, setIsScanningTelemetry] = useState(false);
-  const [lastScanTime, setLastScanTime] = useState(new Date().toLocaleTimeString());
+  const [lastScanTime, setLastScanTime] = useState(new Date().toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles' }) + ' PST');
 
   if (!isAuthorized) {
     return (
@@ -192,7 +192,7 @@ export const SecurityCenterView: React.FC = () => {
     setIsScanningTelemetry(true);
     setTimeout(() => {
       setIsScanningTelemetry(false);
-      setLastScanTime(new Date().toLocaleTimeString());
+      setLastScanTime(new Date().toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles' }) + ' PST');
       showToast(
         'Continuous compliance telemetry scan completed. All 8 HIPAA Security Rule technical safeguards verified.',
         'success'

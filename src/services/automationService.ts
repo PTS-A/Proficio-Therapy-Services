@@ -97,6 +97,20 @@ export async function fetchAutomationExecutions(limit = 100): Promise<Automation
   }
 }
 
+export async function clearAutomationExecutions(): Promise<{ success: boolean; error?: string }> {
+  try {
+    const parsed = await safeFetchJson<{ success: boolean; error?: string }>('/api/automations/executions', {
+      method: 'DELETE',
+    });
+    if (!parsed.ok || !parsed.data?.success) {
+      return { success: false, error: parsed.error || parsed.data?.error || `HTTP ${parsed.status}` };
+    }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Failed to clear executions' };
+  }
+}
+
 export async function runDeadlineCheck(options: {
   dryRun?: boolean;
   forceDaysBefore?: number;

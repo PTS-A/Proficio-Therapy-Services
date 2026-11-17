@@ -11,10 +11,11 @@
 import fs from 'fs';
 import path from 'path';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { getReadableDataPath, getWritableDataPath, getBundledAssetPath } from './runtimeStorage.ts';
 
-const CONFIG_FILE = path.join(process.cwd(), 'report_config.json');
-const SNAPSHOTS_FILE = path.join(process.cwd(), 'report_snapshots.json');
-const ACTIVE_REPORTS_FILE = path.join(process.cwd(), 'active_reports_state.json');
+const CONFIG_FILE = 'report_config.json';
+const SNAPSHOTS_FILE = 'report_snapshots.json';
+const ACTIVE_REPORTS_FILE = 'active_reports_state.json';
 
 // Supabase helper
 function getSupabaseClient(): SupabaseClient | null {
@@ -104,8 +105,9 @@ export async function getReportConfig(): Promise<StoredReportConfig> {
 
   // File fallback
   try {
-    if (fs.existsSync(CONFIG_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    const configPath = getReadableDataPath(CONFIG_FILE);
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       if (parsed) return parsed;
     }
   } catch (e) {}
@@ -148,7 +150,7 @@ export async function saveReportConfig(config: Partial<StoredReportConfig>): Pro
 
   // 1. Save to local disk
   try {
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(updated, null, 2), 'utf8');
+    fs.writeFileSync(getWritableDataPath(CONFIG_FILE), JSON.stringify(updated, null, 2), 'utf8');
   } catch (e) {
     console.warn('[ReportEngine] Failed to write config file:', e);
   }
@@ -191,8 +193,9 @@ export async function getReportSnapshots(): Promise<StoredSnapshot[]> {
   }
 
   try {
-    if (fs.existsSync(SNAPSHOTS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(SNAPSHOTS_FILE, 'utf8'));
+    const snapshotsPath = getReadableDataPath(SNAPSHOTS_FILE);
+    if (fs.existsSync(snapshotsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(snapshotsPath, 'utf8'));
       if (Array.isArray(parsed)) return parsed;
     }
   } catch (e) {}
@@ -215,7 +218,7 @@ export async function saveReportSnapshot(snapshot: StoredSnapshot): Promise<Stor
 
   // 1. Save to disk
   try {
-    fs.writeFileSync(SNAPSHOTS_FILE, JSON.stringify(list, null, 2), 'utf8');
+    fs.writeFileSync(getWritableDataPath(SNAPSHOTS_FILE), JSON.stringify(list, null, 2), 'utf8');
   } catch (e) {
     console.warn('[ReportEngine] Failed to write snapshots file:', e);
   }
@@ -242,8 +245,9 @@ export async function saveReportSnapshot(snapshot: StoredSnapshot): Promise<Stor
  */
 export async function clearReportSnapshots(): Promise<void> {
   try {
-    if (fs.existsSync(SNAPSHOTS_FILE)) {
-      fs.unlinkSync(SNAPSHOTS_FILE);
+    const writableSnapshots = getWritableDataPath(SNAPSHOTS_FILE);
+    if (fs.existsSync(writableSnapshots)) {
+      fs.unlinkSync(writableSnapshots);
     }
   } catch (e) {
     console.warn('[ReportEngine] Failed to delete snapshots file:', e);
@@ -315,8 +319,9 @@ export async function getSharedReportsState(): Promise<SharedReportsState> {
   }
 
   try {
-    if (fs.existsSync(ACTIVE_REPORTS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(ACTIVE_REPORTS_FILE, 'utf8'));
+    const activePath = getReadableDataPath(ACTIVE_REPORTS_FILE);
+    if (fs.existsSync(activePath)) {
+      const parsed = JSON.parse(fs.readFileSync(activePath, 'utf8'));
       if (parsed && typeof parsed === 'object') {
         return {
           weekly: parsed.weekly || null,
@@ -331,7 +336,7 @@ export async function getSharedReportsState(): Promise<SharedReportsState> {
 
 async function persistSharedReportsState(state: SharedReportsState): Promise<SharedReportsState> {
   try {
-    fs.writeFileSync(ACTIVE_REPORTS_FILE, JSON.stringify(state, null, 2), 'utf8');
+    fs.writeFileSync(getWritableDataPath(ACTIVE_REPORTS_FILE), JSON.stringify(state, null, 2), 'utf8');
   } catch (e) {
     console.warn('[ReportEngine] Failed to write active reports state file:', e);
   }
@@ -426,7 +431,7 @@ export async function runAutomatedSnapshotCycles(): Promise<{ weeklyArchived: bo
 
     if (liveRecords.length === 0) {
       try {
-        const exportPath = path.join(process.cwd(), 'data_export.json');
+        const exportPath = getBundledAssetPath('supabase', 'data_export.json');
         if (fs.existsSync(exportPath)) {
           const exportData = JSON.parse(fs.readFileSync(exportPath, 'utf8'));
           liveRecords = exportData.records || exportData.credentialing_records || [];
@@ -549,7 +554,7 @@ export async function runAutomatedSnapshotCycles(): Promise<{ weeklyArchived: bo
   }
 }
 
-const SYNC_DATA_FILE = path.join(process.cwd(), 'master_sheet_sync.json');
+const SYNC_DATA_FILE = 'master_sheet_sync.json';
 
 export interface MasterSheetSyncPayload {
   spreadsheetId: string;
@@ -562,8 +567,9 @@ export interface MasterSheetSyncPayload {
 
 export async function getMasterWorkbookSyncData(): Promise<MasterSheetSyncPayload> {
   try {
-    if (fs.existsSync(SYNC_DATA_FILE)) {
-      const data = JSON.parse(fs.readFileSync(SYNC_DATA_FILE, 'utf8'));
+    const syncPath = getReadableDataPath(SYNC_DATA_FILE);
+    if (fs.existsSync(syncPath)) {
+      const data = JSON.parse(fs.readFileSync(syncPath, 'utf8'));
       if (data && Array.isArray(data.records)) {
         return data;
       }
@@ -591,7 +597,7 @@ export async function saveMasterWorkbookSyncData(payload: Partial<MasterSheetSyn
   };
 
   try {
-    fs.writeFileSync(SYNC_DATA_FILE, JSON.stringify(updated, null, 2), 'utf8');
+    fs.writeFileSync(getWritableDataPath(SYNC_DATA_FILE), JSON.stringify(updated, null, 2), 'utf8');
   } catch (e) {
     console.warn('[ReportEngine] Failed to write sync data file:', e);
   }

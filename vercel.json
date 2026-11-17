@@ -1,7 +1,29 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/index.ts": {
+      "includeFiles": "{server/**,supabase/data_export.json,supabase/seed.sql,supabase/full_migration_and_seed.sql,aesas_cc_roster.json,aesas_templates.json,report_config.json}"
+    }
+  },
   "rewrites": [
     {
-      "source": "/((?!api/).*)",
+      "source": "/api",
+      "destination": "/api/index?__vercel_path=/api"
+    },
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index?__vercel_path=/api/$1"
+    },
+    {
+      "source": "/auth/callback",
+      "destination": "/api/index?__vercel_path=/auth/callback"
+    },
+    {
+      "source": "/auth/google",
+      "destination": "/api/index?__vercel_path=/auth/google"
+    },
+    {
+      "source": "/((?!api/|api$|auth/callback|auth/google).*)",
       "destination": "/index.html"
     }
   ]

@@ -16,6 +16,7 @@ import fs from 'fs';
 import path from 'path';
 import { getResendApiKey, getAesasConfig } from './aesasEngine.ts';
 import { SYSTEM_TIMEZONE, diffCalendarDaysFromPstToday, formatPstMMDDYYYY } from './pstTime.ts';
+import { getReadableDataPath, getWritableDataPath, getBundledAssetPath } from './runtimeStorage.ts';
 
 export interface AutomationRule {
   id: string;
@@ -208,12 +209,13 @@ Proficio Therapy Services Credentialing Operations`,
   }
 ];
 
-const EXECUTIONS_FILE = path.join(process.cwd(), 'automation_executions.json');
+const EXECUTIONS_FILE = 'automation_executions.json';
 
 let memoryExecutions: AutomationExecutionLog[] = (() => {
   try {
-    if (fs.existsSync(EXECUTIONS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(EXECUTIONS_FILE, 'utf8'));
+    const execPath = getReadableDataPath(EXECUTIONS_FILE);
+    if (fs.existsSync(execPath)) {
+      const parsed = JSON.parse(fs.readFileSync(execPath, 'utf8'));
       if (Array.isArray(parsed)) return parsed;
     }
   } catch {}
@@ -222,7 +224,7 @@ let memoryExecutions: AutomationExecutionLog[] = (() => {
 
 function persistMemoryExecutions(): void {
   try {
-    fs.writeFileSync(EXECUTIONS_FILE, JSON.stringify(memoryExecutions.slice(0, 500), null, 2), 'utf8');
+    fs.writeFileSync(getWritableDataPath(EXECUTIONS_FILE), JSON.stringify(memoryExecutions.slice(0, 500), null, 2), 'utf8');
   } catch {}
 }
 
@@ -810,7 +812,7 @@ export async function evaluateAndExecuteDeadlines(options: {
   // If records are empty, load from data_export snapshot for full fidelity
   if (records.length === 0) {
     try {
-      const exportPath = path.join(process.cwd(), 'supabase', 'data_export.json');
+      const exportPath = getBundledAssetPath('supabase', 'data_export.json');
       if (fs.existsSync(exportPath)) {
         const raw = JSON.parse(fs.readFileSync(exportPath, 'utf8'));
         records = raw.credentialing_records || raw.records || [];

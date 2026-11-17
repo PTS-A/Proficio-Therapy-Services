@@ -15,6 +15,7 @@ import {
   formatPstMonthYear,
   normalizeHHMM,
 } from './pstTime.ts';
+import { getReadableDataPath, getWritableDataPath, getBundledAssetPath } from './runtimeStorage.ts';
 
 export interface AesasTemplate {
   id: string;
@@ -64,10 +65,10 @@ export interface AesasGlobalConfig {
   lastMonthlyDigestPstDate?: string;
 }
 
-const CC_ROSTER_FILE = path.join(process.cwd(), 'aesas_cc_roster.json');
-const CONFIG_FILE = path.join(process.cwd(), 'aesas_config.json');
-const QUEUE_FILE = path.join(process.cwd(), 'aesas_queue.json');
-const LOGS_FILE = path.join(process.cwd(), 'aesas_logs.json');
+const CC_ROSTER_FILE = 'aesas_cc_roster.json';
+const CONFIG_FILE = 'aesas_config.json';
+const QUEUE_FILE = 'aesas_queue.json';
+const LOGS_FILE = 'aesas_logs.json';
 
 export const CREDENTIALING_HEAD_EMAILS: string[] = [];
 
@@ -75,8 +76,9 @@ export const SYSTEM_ADMIN_EMAILS: string[] = [];
 
 function readDiskConfig(): Record<string, any> {
   try {
-    if (fs.existsSync(CONFIG_FILE)) {
-      return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) || {};
+    const configPath = getReadableDataPath(CONFIG_FILE);
+    if (fs.existsSync(configPath)) {
+      return JSON.parse(fs.readFileSync(configPath, 'utf8')) || {};
     }
   } catch {}
   return {};
@@ -85,7 +87,7 @@ function readDiskConfig(): Record<string, any> {
 function writeDiskConfig(data: Record<string, any>): void {
   try {
     const existing = readDiskConfig();
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ ...existing, ...data }, null, 2), 'utf8');
+    fs.writeFileSync(getWritableDataPath(CONFIG_FILE), JSON.stringify({ ...existing, ...data }, null, 2), 'utf8');
   } catch (err) {
     console.warn('[AESAS] Could not write config file:', err);
   }
@@ -111,8 +113,9 @@ let aesasConfig: AesasGlobalConfig = {
   globalSentToEmail: initialDiskConfig.globalSentToEmail || '',
   globalCcRoster: (() => {
     try {
-      if (fs.existsSync(CC_ROSTER_FILE)) {
-        const parsed = JSON.parse(fs.readFileSync(CC_ROSTER_FILE, 'utf8'));
+      const ccPath = getReadableDataPath(CC_ROSTER_FILE);
+      if (fs.existsSync(ccPath)) {
+        const parsed = JSON.parse(fs.readFileSync(ccPath, 'utf8'));
         if (Array.isArray(parsed)) {
           return parsed.filter((e) => typeof e === 'string' && e.includes('@'));
         }
@@ -139,14 +142,14 @@ export const updateProgrammedCcRoster = (roster: string[]): string[] => {
     .filter((e) => e && e.includes('@'));
   aesasConfig.globalCcRoster = cleaned;
   try {
-    fs.writeFileSync(CC_ROSTER_FILE, JSON.stringify(cleaned, null, 2), 'utf8');
+    fs.writeFileSync(getWritableDataPath(CC_ROSTER_FILE), JSON.stringify(cleaned, null, 2), 'utf8');
   } catch (err) {
     console.warn('[AESAS] Could not write CC roster file:', err);
   }
   return aesasConfig.globalCcRoster;
 };
 
-const TEMPLATES_FILE = path.join(process.cwd(), 'aesas_templates.json');
+const TEMPLATES_FILE = 'aesas_templates.json';
 
 export const DEFAULT_AESAS_TEMPLATES: AesasTemplate[] = [
   {
@@ -266,8 +269,9 @@ All AESAS background alert daemons, scheduled reminders, and consecutive dispatc
 
 let aesasTemplates: AesasTemplate[] = (() => {
   try {
-    if (fs.existsSync(TEMPLATES_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(TEMPLATES_FILE, 'utf8'));
+    const templatesPath = getReadableDataPath(TEMPLATES_FILE);
+    if (fs.existsSync(templatesPath)) {
+      const parsed = JSON.parse(fs.readFileSync(templatesPath, 'utf8'));
       if (Array.isArray(parsed) && parsed.length > 0) {
         return parsed;
       }
@@ -280,8 +284,9 @@ let aesasTemplates: AesasTemplate[] = (() => {
 
 let aesasQueue: AesasReminderItem[] = (() => {
   try {
-    if (fs.existsSync(QUEUE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(QUEUE_FILE, 'utf8'));
+    const queuePath = getReadableDataPath(QUEUE_FILE);
+    if (fs.existsSync(queuePath)) {
+      const parsed = JSON.parse(fs.readFileSync(queuePath, 'utf8'));
       if (Array.isArray(parsed)) return parsed;
     }
   } catch (err) {
@@ -292,8 +297,9 @@ let aesasQueue: AesasReminderItem[] = (() => {
 
 let aesasExecutionLogs: any[] = (() => {
   try {
-    if (fs.existsSync(LOGS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(LOGS_FILE, 'utf8'));
+    const logsPath = getReadableDataPath(LOGS_FILE);
+    if (fs.existsSync(logsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(logsPath, 'utf8'));
       if (Array.isArray(parsed)) return parsed;
     }
   } catch (err) {
@@ -304,7 +310,7 @@ let aesasExecutionLogs: any[] = (() => {
 
 function persistAesasQueue(): void {
   try {
-    fs.writeFileSync(QUEUE_FILE, JSON.stringify(aesasQueue, null, 2), 'utf8');
+    fs.writeFileSync(getWritableDataPath(QUEUE_FILE), JSON.stringify(aesasQueue, null, 2), 'utf8');
   } catch (err) {
     console.warn('[AESAS] Could not write queue file:', err);
   }
@@ -312,7 +318,7 @@ function persistAesasQueue(): void {
 
 function persistAesasLogs(): void {
   try {
-    fs.writeFileSync(LOGS_FILE, JSON.stringify(aesasExecutionLogs.slice(0, 500), null, 2), 'utf8');
+    fs.writeFileSync(getWritableDataPath(LOGS_FILE), JSON.stringify(aesasExecutionLogs.slice(0, 500), null, 2), 'utf8');
   } catch (err) {
     console.warn('[AESAS] Could not write logs file:', err);
   }
@@ -388,7 +394,7 @@ export const updateAesasTemplate = (id: string, updates: Partial<AesasTemplate>)
     updatedAt: new Date().toISOString(),
   };
   try {
-    fs.writeFileSync(TEMPLATES_FILE, JSON.stringify(aesasTemplates, null, 2), 'utf8');
+    fs.writeFileSync(getWritableDataPath(TEMPLATES_FILE), JSON.stringify(aesasTemplates, null, 2), 'utf8');
   } catch (err) {
     console.warn('[AESAS] Could not write templates file:', err);
   }
@@ -514,7 +520,7 @@ export async function getRealClinicalStaffExpirations(): Promise<ExpirationAdvis
 
     // 2. Fallback to data_export.json
     if (providersList.length === 0) {
-      const exportFile = path.join(process.cwd(), 'supabase', 'data_export.json');
+      const exportFile = getBundledAssetPath('supabase', 'data_export.json');
       if (fs.existsSync(exportFile)) {
         const raw = JSON.parse(fs.readFileSync(exportFile, 'utf8'));
         if (Array.isArray(raw.providers) && raw.providers.length > 0) {
@@ -664,7 +670,7 @@ export async function getAllEmployeeEmails(): Promise<string[]> {
 
   // 1. Read from data_export.json if available
   try {
-    const exportFile = path.join(process.cwd(), 'supabase', 'data_export.json');
+    const exportFile = getBundledAssetPath('supabase', 'data_export.json');
     if (fs.existsSync(exportFile)) {
       const raw = JSON.parse(fs.readFileSync(exportFile, 'utf8'));
       if (Array.isArray(raw.users)) {

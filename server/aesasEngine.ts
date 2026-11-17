@@ -5,6 +5,7 @@ import {
   SYSTEM_TIMEZONE,
   getPstNowParts,
   getPstTodayKey,
+  getPstTodayMMDDYYYY,
   getPstNowTimeHHMM,
   toPstComparableDateKey,
   addDaysPstMMDDYYYY,
@@ -13,7 +14,7 @@ import {
   formatPstTimestamp,
   formatPstMonthYear,
   normalizeHHMM,
-} from './pstTime';
+} from './pstTime.ts';
 
 export interface AesasTemplate {
   id: string;
@@ -407,12 +408,19 @@ export const getAesasQueue = (): AesasReminderItem[] => {
 export const addAesasReminder = (
   reminder: Omit<AesasReminderItem, 'id' | 'createdAt' | 'consecutiveDays' | 'status'>
 ): AesasReminderItem => {
-  const normalizedDate = formatPstMMDDYYYY(reminder.scheduledDate, reminder.scheduledDate || '');
-  const normalizedTime = normalizeHHMM(reminder.scheduledTime);
+  const cleanRecipient = String(reminder?.recipientEmail || '').trim().toLowerCase();
+  if (!cleanRecipient || !cleanRecipient.includes('@')) {
+    throw new Error('A valid recipient email address is required to schedule an AESAS reminder.');
+  }
+  const rawDate = String(reminder?.scheduledDate || '').trim() || getPstTodayMMDDYYYY();
+  const normalizedDate = formatPstMMDDYYYY(rawDate, rawDate);
+  const normalizedTime = normalizeHHMM(reminder?.scheduledTime);
   const newItem: AesasReminderItem = {
     id: `rem-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
     ...reminder,
-    scheduledDate: normalizedDate || reminder.scheduledDate,
+    recipientEmail: cleanRecipient,
+    subject: String(reminder?.subject || `Credentialing Follow-Up Reminder — ${reminder?.employeeName || 'Clinician'}`).trim(),
+    scheduledDate: normalizedDate || rawDate,
     scheduledTime: normalizedTime,
     status: 'scheduled',
     consecutiveDays: 0,
@@ -783,18 +791,23 @@ export const sendAesasEmail = async (params: {
 
   if (cleanTo.length === 0) {
     const errMsg = 'No valid recipient email address specified.';
+    const sentAtPst = formatPstTimestamp();
     const logEntry = {
       id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       resendId: undefined,
       to: params.to || '(missing)',
+      recipientEmail: params.to || '(missing)',
       cc: cleanCc.join(', '),
       subject: params.subject,
       templateCode: params.templateCode,
       status: 'failed',
       simulated: false,
       note: errMsg,
+      details: errMsg,
+      error: errMsg,
       sentAt: new Date().toISOString(),
-      sentAtPst: formatPstTimestamp(),
+      sentAtPst,
+      timestamp: sentAtPst,
       metadata: params.metadata,
     };
     aesasExecutionLogs.unshift(logEntry);
@@ -860,18 +873,23 @@ export const sendAesasEmail = async (params: {
       }
 
       if (result?.data && result.data.id) {
+        const sentAtPst = formatPstTimestamp();
+        const note = `Live Resend dispatch delivered to ${cleanTo.join(', ')}${cleanCc.length > 0 ? ` with CC: ${cleanCc.join(', ')}` : ''}.`;
         const logEntry = {
           id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           resendId: result.data.id,
           to: cleanTo.join(', '),
+          recipientEmail: cleanTo.join(', '),
           cc: cleanCc.join(', '),
           subject: params.subject,
           templateCode: params.templateCode,
           status: 'sent',
           simulated: false,
-          note: `Live Resend dispatch delivered to ${cleanTo.join(', ')}${cleanCc.length > 0 ? ` with CC: ${cleanCc.join(', ')}` : ''}.`,
+          note,
+          details: note,
           sentAt: new Date().toISOString(),
-          sentAtPst: formatPstTimestamp(),
+          sentAtPst,
+          timestamp: sentAtPst,
           metadata: params.metadata,
         };
         aesasExecutionLogs.unshift(logEntry);
@@ -880,18 +898,24 @@ export const sendAesasEmail = async (params: {
         return { success: true, resendId: result.data.id, simulated: false };
       } else {
         const errMsg = result?.error?.message || 'Resend API rejected email dispatch.';
+        const sentAtPst = formatPstTimestamp();
+        const note = `Resend API error: ${errMsg}`;
         const logEntry = {
           id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           resendId: undefined,
           to: cleanTo.join(', '),
+          recipientEmail: cleanTo.join(', '),
           cc: cleanCc.join(', '),
           subject: params.subject,
           templateCode: params.templateCode,
           status: 'failed',
           simulated: false,
-          note: `Resend API error: ${errMsg}`,
+          note,
+          details: note,
+          error: errMsg,
           sentAt: new Date().toISOString(),
-          sentAtPst: formatPstTimestamp(),
+          sentAtPst,
+          timestamp: sentAtPst,
           metadata: params.metadata,
         };
         aesasExecutionLogs.unshift(logEntry);
@@ -899,18 +923,24 @@ export const sendAesasEmail = async (params: {
         return { success: false, simulated: false, error: errMsg };
       }
     } catch (err: any) {
+      const sentAtPst = formatPstTimestamp();
+      const note = `Resend request failed: ${err.message}`;
       const logEntry = {
         id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
         resendId: undefined,
         to: cleanTo.join(', '),
+        recipientEmail: cleanTo.join(', '),
         cc: cleanCc.join(', '),
         subject: params.subject,
         templateCode: params.templateCode,
         status: 'failed',
         simulated: false,
-        note: `Resend request failed: ${err.message}`,
+        note,
+        details: note,
+        error: err.message,
         sentAt: new Date().toISOString(),
-        sentAtPst: formatPstTimestamp(),
+        sentAtPst,
+        timestamp: sentAtPst,
         metadata: params.metadata,
       };
       aesasExecutionLogs.unshift(logEntry);
@@ -920,6 +950,7 @@ export const sendAesasEmail = async (params: {
   } else {
     const simulatedId = `sim_nokey_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const recipientsDisplay = cleanTo.join(', ');
+    const sentAtPst = formatPstTimestamp();
     const note =
       'RESEND_API_KEY not configured. Configure a live Resend API key in AESAS Email Alerts settings to send real external emails.';
 
@@ -927,14 +958,17 @@ export const sendAesasEmail = async (params: {
       id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       resendId: simulatedId,
       to: recipientsDisplay,
+      recipientEmail: recipientsDisplay,
       cc: cleanCc.join(', '),
       subject: params.subject,
       templateCode: params.templateCode,
       status: 'simulated',
       simulated: true,
       note,
+      details: note,
       sentAt: new Date().toISOString(),
-      sentAtPst: formatPstTimestamp(),
+      sentAtPst,
+      timestamp: sentAtPst,
       metadata: params.metadata,
     };
     aesasExecutionLogs.unshift(logEntry);
@@ -1093,7 +1127,7 @@ export const processAesasQueue = async (
     } else {
       failedCount++;
     }
-    results.push({ id: item.id, ...res });
+    results.push({ id: item.id, reminderId: item.id, ...res });
   }
 
   return { processedCount: results.length, sentCount, simulatedCount, failedCount, results };

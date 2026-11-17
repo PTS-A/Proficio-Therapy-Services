@@ -33,6 +33,7 @@ import {
   Unlock
 } from 'lucide-react';
 import { safeStorage } from '../../utils/safeStorage';
+import { safeFetchJson } from '../../utils/safeFetch';
 import { canUserEdit, canViewEntity, canViewProvider, isCredentialingStaffAccount } from '../../utils/rbac';
 import { saveDocument, deleteDocument } from '../../lib/databaseBridge';
 import { MultiSelectDropdown, MultiSelectOption } from '../common/MultiSelectDropdown';
@@ -233,14 +234,11 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
   useEffect(() => {
     if (!showReminderHistory) return;
-    fetch('/api/aesas/queue')
-      .then((r) => r.json())
-      .then((data) => {
-        if (Array.isArray(data?.logs)) {
-          setServerDispatchLogs(data.logs);
-        }
-      })
-      .catch(() => {});
+    safeFetchJson('/api/aesas/queue').then((res) => {
+      if (res.success && Array.isArray(res.data?.logs)) {
+        setServerDispatchLogs(res.data.logs);
+      }
+    });
   }, [showReminderHistory]);
 
   // Options for multi-select filters
@@ -718,7 +716,13 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     e.preventDefault();
     if (!reminderModal) return;
 
-    setReminderModal((prev) => (prev ? { ...prev, isSending: true } : null));
+    const cleanRecipient = (reminderModal.recipientEmail || '').trim();
+    if (!cleanRecipient || !cleanRecipient.includes('@')) {
+      addToast('Please enter a valid recipient email address before setting a reminder.', 'error');
+      return;
+    }
+
+    setReminderModal((prev) => (prev ? { ...prev, recipientEmail: cleanRecipient, isSending: true } : null));
 
     try {
       const scheduledDateKey = toComparableDateKey(reminderModal.reminderDate);
@@ -731,12 +735,12 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
       );
 
       if (isFutureSchedule) {
-        const resp = await fetch('/api/aesas/queue', {
+        const queueRes = await safeFetchJson('/api/aesas/queue', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             templateCode: 'pending_reminder',
-            recipientEmail: reminderModal.recipientEmail,
+            recipientEmail: cleanRecipient,
             subject: reminderModal.subject,
             customBody: reminderModal.body,
             scheduledDate: reminderModal.reminderDate,
@@ -752,9 +756,8 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
           }),
         });
 
-        const resData = await resp.json().catch(() => ({ success: false, error: 'Invalid server response' }));
-        if (!resp.ok || resData.success === false) {
-          throw new Error(resData.error || 'Failed to schedule reminder in AESAS queue');
+        if (!queueRes.success || queueRes.data?.success === false) {
+          throw new Error(queueRes.error || queueRes.data?.error || 'Failed to schedule reminder in AESAS queue');
         }
 
         const newLog: MatrixReminderLog = {
@@ -763,7 +766,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
           providerName: `${reminderModal.provider.firstName} ${reminderModal.provider.lastName}`,
           payerId: reminderModal.payer.id,
           payerName: reminderModal.payer.name,
-          recipientEmail: reminderModal.recipientEmail,
+          recipientEmail: cleanRecipient,
           reminderDate: reminderModal.reminderDate,
           reminderTime: targetTime,
           sentAt: new Date().toISOString(),
@@ -774,7 +777,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
         setSuccessInfo({
           title: 'AESAS Automated Reminder Scheduled (PST)',
-          message: `Reminder queued for ${reminderModal.recipientEmail} on ${reminderModal.reminderDate} at ${targetTime} PST.`,
+          message: `Reminder queued for ${cleanRecipient} on ${reminderModal.reminderDate} at ${targetTime} PST.`,
         });
         setShowSuccessModal(true);
         setReminderModal(null);
@@ -782,11 +785,11 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         return;
       }
 
-      const resp = await fetch('/api/aesas/send', {
+      const sendRes = await safeFetchJson('/api/aesas/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          to: reminderModal.recipientEmail,
+          to: cleanRecipient,
           subject: reminderModal.subject,
           body: reminderModal.body,
           templateCode: 'matrix_reminder',
@@ -800,8 +803,8 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         }),
       });
 
-      const resData = await resp.json().catch(() => ({ success: false, error: 'Invalid server response' }));
-      const isOk = Boolean(resp.ok && resData.success);
+      const resData = sendRes.data || {};
+      const isOk = Boolean(sendRes.success && resData.success !== false);
       const isSimulated = Boolean(isOk && resData.simulated);
 
       const newLog: MatrixReminderLog = {
@@ -810,27 +813,27 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         providerName: `${reminderModal.provider.firstName} ${reminderModal.provider.lastName}`,
         payerId: reminderModal.payer.id,
         payerName: reminderModal.payer.name,
-        recipientEmail: reminderModal.recipientEmail,
+        recipientEmail: cleanRecipient,
         reminderDate: reminderModal.reminderDate,
         reminderTime: targetTime,
         sentAt: new Date().toISOString(),
         sentBy: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
         status: !isOk ? 'Failed' : isSimulated ? 'Simulated' : 'Sent',
         messageId: resData.resendId,
-        failureReason: resData.error,
+        failureReason: sendRes.error || resData.error,
       };
 
       setReminderLogs((prev) => [newLog, ...prev]);
 
       if (!isOk) {
-        throw new Error(resData.error || 'Failed to send reminder email via Resend');
+        throw new Error(sendRes.error || resData.error || 'Failed to send reminder email via Resend');
       }
 
       setSuccessInfo({
         title: isSimulated ? 'Reminder Logged (Simulation Mode)' : 'AESAS Reminder Dispatched Live',
         message: isSimulated
-          ? `Simulated dispatch recorded for ${reminderModal.recipientEmail}. Configure your Resend API key in AESAS Alerts for live mail delivery.`
-          : `Email reminder successfully dispatched via Resend to ${reminderModal.recipientEmail}.`,
+          ? `Simulated dispatch recorded for ${cleanRecipient}. Configure your Resend API key in AESAS Alerts for live mail delivery.`
+          : `Email reminder successfully dispatched via Resend to ${cleanRecipient}.`,
       });
       setShowSuccessModal(true);
       setReminderModal(null);
@@ -849,7 +852,10 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
   const handleClearReminderHistory = async () => {
     setIsClearingHistory(true);
     try {
-      await fetch('/api/aesas/logs', { method: 'DELETE' });
+      const clearRes = await safeFetchJson('/api/aesas/logs', { method: 'DELETE' });
+      if (!clearRes.success) {
+        throw new Error(clearRes.error || 'Failed to clear server dispatch logs');
+      }
       setReminderLogs([]);
       setServerDispatchLogs([]);
       safeStorage.removeItem('cred_manage_reminder_logs');
@@ -2160,11 +2166,15 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                           </span>
                         </div>
                         <div className="text-slate-600 text-[11px]">
-                          To: <strong className="text-slate-800">{sl.recipientEmail}</strong>
+                          To: <strong className="text-slate-800">{sl.recipientEmail || sl.to || '—'}</strong>
                         </div>
-                        {sl.error && <div className="text-[10px] text-rose-600">{sl.error}</div>}
+                        {(sl.error || sl.note) && (
+                          <div className={`text-[10px] ${sl.status === 'failed' || sl.error ? 'text-rose-600' : 'text-slate-500'}`}>
+                            {sl.error || sl.note}
+                          </div>
+                        )}
                         <div className="text-slate-400 text-[10px]">
-                          AESAS Dispatch &bull; {sl.timestamp}
+                          AESAS Dispatch &bull; {sl.timestamp || sl.sentAtPst || formatDateTimeMMDDYYYY(sl.sentAt, '—')}
                         </div>
                       </div>
                     ))}

@@ -5,8 +5,8 @@
  */
 
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { safeStorage } from '../utils/safeStorage';
-import { formatDateMMDDYYYY, toComparableDateKey } from '../utils/dateFormat';
+import { safeStorage } from '../utils/safeStorage.ts';
+import { formatDateMMDDYYYY, toComparableDateKey } from '../utils/dateFormat.ts';
 
 // Safe env getter that works in both Vite (ESM) and Node/server (CJS) without triggering esbuild import.meta warnings
 function getSafeEnv(key: string): string | undefined {

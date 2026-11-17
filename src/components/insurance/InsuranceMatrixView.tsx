@@ -24,6 +24,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { safeStorage } from '../../utils/safeStorage';
+import { safeFetchJson } from '../../utils/safeFetch';
 import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
 import { formatDateMMDDYYYY, formatDateTimeMMDDYYYY, isValidMMDDYYYY } from '../../utils/dateFormat';
 
@@ -370,14 +371,22 @@ export const InsuranceMatrixView: React.FC = () => {
     e.preventDefault();
     if (!reminderModal) return;
 
-    setReminderModal((prev) => (prev ? { ...prev, isSending: true } : null));
+    const cleanRecipient = (reminderModal.recipientEmail || '').trim();
+    if (!cleanRecipient || !cleanRecipient.includes('@')) {
+      setReminderModal((prev) =>
+        prev ? { ...prev, isSending: false, resultMessage: 'Please enter a valid recipient email address.' } : null
+      );
+      return;
+    }
+
+    setReminderModal((prev) => (prev ? { ...prev, recipientEmail: cleanRecipient, isSending: true, resultMessage: undefined } : null));
 
     try {
-      const resp = await fetch('/api/aesas/send', {
+      const sendRes = await safeFetchJson('/api/aesas/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          to: reminderModal.recipientEmail,
+          to: cleanRecipient,
           subject: reminderModal.subject,
           body: reminderModal.body,
           templateCode: 'matrix_reminder',
@@ -389,9 +398,8 @@ export const InsuranceMatrixView: React.FC = () => {
         }),
       });
 
-      const resData = await resp.json().catch(() => ({ success: false, error: 'Invalid server response' }));
-
-      const isSent = Boolean(resp.ok && resData.success);
+      const resData = sendRes.data || {};
+      const isSent = Boolean(sendRes.success && resData.success !== false);
       const isSimulated = Boolean(isSent && resData.simulated);
 
       const newLog: MatrixReminderLog = {
@@ -400,12 +408,12 @@ export const InsuranceMatrixView: React.FC = () => {
         providerName: `${reminderModal.provider.firstName} ${reminderModal.provider.lastName}`,
         payerId: reminderModal.payer.id,
         payerName: reminderModal.payer.name,
-        recipientEmail: reminderModal.recipientEmail,
+        recipientEmail: cleanRecipient,
         sentAt: new Date().toISOString(),
         sentBy: currentAccount?.name || currentUser.name || 'Credentialing User',
         status: !isSent ? 'Failed' : isSimulated ? 'Simulated' : 'Sent',
         messageId: resData.resendId,
-        failureReason: resData.error,
+        failureReason: sendRes.error || resData.error,
       };
 
       setReminderLogs((prev) => [newLog, ...prev]);
@@ -413,13 +421,13 @@ export const InsuranceMatrixView: React.FC = () => {
       if (isSent) {
         showToast(
           isSimulated
-            ? `Reminder logged in simulation mode for ${reminderModal.recipientEmail}. Set Resend API Key in AESAS Alerts for live email delivery.`
-            : `Email reminder successfully dispatched via Resend to ${reminderModal.recipientEmail}.`,
+            ? `Reminder logged in simulation mode for ${cleanRecipient}. Set Resend API Key in AESAS Alerts for live email delivery.`
+            : `Email reminder successfully dispatched via Resend to ${cleanRecipient}.`,
           isSimulated ? 'info' : 'success'
         );
         setReminderModal(null);
       } else {
-        setReminderModal((prev) => prev ? { ...prev, isSending: false, resultMessage: resData.error || 'Failed to dispatch email.' } : null);
+        setReminderModal((prev) => prev ? { ...prev, isSending: false, resultMessage: sendRes.error || resData.error || 'Failed to dispatch email.' } : null);
       }
     } catch (err: any) {
       setReminderModal((prev) => prev ? { ...prev, isSending: false, resultMessage: err.message || 'Network error dispatching email.' } : null);
@@ -428,7 +436,7 @@ export const InsuranceMatrixView: React.FC = () => {
 
   const handleClearReminderLogs = async () => {
     try {
-      await fetch('/api/aesas/logs', { method: 'DELETE' }).catch(() => {});
+      await safeFetchJson('/api/aesas/logs', { method: 'DELETE' });
       setReminderLogs([]);
       safeStorage.removeItem('cred_matrix_reminder_logs');
       showToast('Reminder dispatch history cleared.', 'info');

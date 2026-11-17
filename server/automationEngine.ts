@@ -14,8 +14,8 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { Resend } from 'resend';
 import fs from 'fs';
 import path from 'path';
-import { getResendApiKey, getAesasConfig } from './aesasEngine';
-import { SYSTEM_TIMEZONE, diffCalendarDaysFromPstToday, formatPstMMDDYYYY } from './pstTime';
+import { getResendApiKey, getAesasConfig } from './aesasEngine.ts';
+import { SYSTEM_TIMEZONE, diffCalendarDaysFromPstToday, formatPstMMDDYYYY } from './pstTime.ts';
 
 export interface AutomationRule {
   id: string;
@@ -1047,7 +1047,14 @@ export async function evaluateAndExecuteDeadlines(options: {
     }
   }
 
-  console.log(`[Automation Engine] Deadline check complete: ${report.remindersEvaluated} evaluated, ${report.emailsSent} sent, ${report.emailsSimulated} simulated, ${report.failures} failed, ${report.duplicatesPrevented} duplicates prevented.`);
+  if (report.remindersEvaluated === 0 && report.failures === 0) {
+    console.log(`[Automation Engine] Deadline check complete: ${report.totalRecordsChecked} records checked, no due reminders.`);
+  } else {
+    const failureNote = report.failures > 0 ? `, ${report.failures} failed` : '';
+    console.log(
+      `[Automation Engine] Deadline check complete: ${report.remindersEvaluated} evaluated, ${report.emailsSent} sent, ${report.emailsSimulated} simulated${failureNote}, ${report.duplicatesPrevented} duplicates prevented.`
+    );
+  }
   return report;
 }
 

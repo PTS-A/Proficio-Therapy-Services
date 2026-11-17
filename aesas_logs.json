@@ -1,1 +1,26 @@
-[]
+[
+  {
+    "id": "log-1794912712265-13my",
+    "resendId": "01a1e922-75c0-76e6-9c89-6ea2f52cd23f",
+    "to": "joel.reji@ageslearningsolutions.com",
+    "cc": "",
+    "subject": "ACTION REQUIRED: Pending Insurance Enrollment Reminder — Clinician Staff (Insurance Panel)",
+    "templateCode": "pending_reminder",
+    "status": "sent",
+    "simulated": false,
+    "note": "Live Resend dispatch delivered to joel.reji@ageslearningsolutions.com.",
+    "sentAt": "2026-11-17T10:51:52.266Z",
+    "sentAtPst": "11-17-2026 02:51 AM PST"
+  },
+  {
+    "id": "log-1794912634063-k72x",
+    "to": "(missing)",
+    "cc": "",
+    "subject": "test",
+    "status": "failed",
+    "simulated": false,
+    "note": "No valid recipient email address specified.",
+    "sentAt": "2026-11-17T10:50:34.063Z",
+    "sentAtPst": "11-17-2026 02:50 AM PST"
+  }
+]

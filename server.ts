@@ -4,7 +4,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
-import { formatPstTimestamp, getPstNowParts, parseCalendarDate, SYSTEM_TIMEZONE } from './server/pstTime';
+import { formatPstTimestamp, getPstNowParts, parseCalendarDate, SYSTEM_TIMEZONE } from './server/pstTime.ts';
 
 // Custom Production SSO Redirection Configuration & Approved Whitelist Domain
 export const CUSTOM_PRODUCTION_SSO_DOMAIN =
@@ -1534,7 +1534,7 @@ async function startServer() {
       const email = req.body?.email || req.query?.email;
       const googleProfile = req.body?.googleProfile || {};
       const sessionId = req.body?.sessionId || req.query?.sessionId;
-      const { verifyEmployeeAuthorization } = await import('./server/authGate');
+      const { verifyEmployeeAuthorization } = await import('./server/authGate.ts');
       
       const result = await verifyEmployeeAuthorization(String(email || ''), googleProfile);
 
@@ -1723,7 +1723,7 @@ async function startServer() {
   // List all access requests (for Super Administrator)
   app.get('/api/access-requests', async (req, res) => {
     try {
-      const { fetchAllAccessRequests } = await import('./server/accessRequests');
+      const { fetchAllAccessRequests } = await import('./server/accessRequests.ts');
       const requests = await fetchAllAccessRequests();
       res.json({ success: true, requests });
     } catch (err: any) {
@@ -1735,7 +1735,7 @@ async function startServer() {
   // Submit new access request (Unregistered user)
   app.post('/api/access-requests', async (req, res) => {
     try {
-      const { submitNewAccessRequest } = await import('./server/accessRequests');
+      const { submitNewAccessRequest } = await import('./server/accessRequests.ts');
       const request = await submitNewAccessRequest(req.body);
       res.status(201).json({ success: true, request });
     } catch (err: any) {
@@ -1747,7 +1747,7 @@ async function startServer() {
   // Approve access request and onboard user (Superadmin only)
   app.post('/api/access-requests/approve', async (req, res) => {
     try {
-      const { approveAndOnboardAccessRequest } = await import('./server/accessRequests');
+      const { approveAndOnboardAccessRequest } = await import('./server/accessRequests.ts');
       const { requestId, details } = req.body;
       if (!requestId || !details) {
         return res.status(400).json({ success: false, error: 'requestId and details are required' });
@@ -1763,7 +1763,7 @@ async function startServer() {
   // Deny access request (Superadmin only)
   app.post('/api/access-requests/deny', async (req, res) => {
     try {
-      const { denyAccessRequest } = await import('./server/accessRequests');
+      const { denyAccessRequest } = await import('./server/accessRequests.ts');
       const { requestId, denialReason, reviewedBy } = req.body;
       if (!requestId) {
         return res.status(400).json({ success: false, error: 'requestId is required' });
@@ -1783,7 +1783,7 @@ async function startServer() {
   // Fetch all staff change requests
   app.get('/api/clinical-staff/change-requests', async (req, res) => {
     try {
-      const { fetchAllChangeRequests } = await import('./server/clinicalStaff');
+      const { fetchAllChangeRequests } = await import('./server/clinicalStaff.ts');
       const requests = await fetchAllChangeRequests();
       res.json({ success: true, requests });
     } catch (err: any) {
@@ -1794,7 +1794,7 @@ async function startServer() {
   // Submit a new profile update request from Clinical Staff
   app.post('/api/clinical-staff/change-requests', async (req, res) => {
     try {
-      const { fetchAllChangeRequests, persistChangeRequests } = await import('./server/clinicalStaff');
+      const { fetchAllChangeRequests, persistChangeRequests } = await import('./server/clinicalStaff.ts');
       const requests = await fetchAllChangeRequests();
       const body = req.body;
 
@@ -1822,7 +1822,7 @@ async function startServer() {
   // Review (Approve / Deny) a clinical staff change request
   app.post('/api/clinical-staff/change-requests/review', async (req, res) => {
     try {
-      const { fetchAllChangeRequests, persistChangeRequests } = await import('./server/clinicalStaff');
+      const { fetchAllChangeRequests, persistChangeRequests } = await import('./server/clinicalStaff.ts');
       const { requestId, action, reviewNotes, reviewedBy } = req.body;
 
       if (!requestId || !action) {
@@ -1851,7 +1851,7 @@ async function startServer() {
   // Fetch comments for entities
   app.get('/api/clinical-staff/comments', async (req, res) => {
     try {
-      const { fetchAllComments } = await import('./server/clinicalStaff');
+      const { fetchAllComments } = await import('./server/clinicalStaff.ts');
       const comments = await fetchAllComments();
       const entityId = req.query.entityId as string;
       const filtered = entityId ? comments.filter((c) => c.entityId === entityId) : comments;
@@ -1864,7 +1864,7 @@ async function startServer() {
   // Add comment for an entity
   app.post('/api/clinical-staff/comments', async (req, res) => {
     try {
-      const { fetchAllComments, persistComments } = await import('./server/clinicalStaff');
+      const { fetchAllComments, persistComments } = await import('./server/clinicalStaff.ts');
       const comments = await fetchAllComments();
       const body = req.body;
 
@@ -1896,7 +1896,7 @@ async function startServer() {
   // Get Resend status and scheduler overview
   app.get('/api/automations/status', async (req, res) => {
     try {
-      const { getResendStatus, getAutomationDefinitions, getAutomationExecutions } = await import('./server/automationEngine');
+      const { getResendStatus, getAutomationDefinitions, getAutomationExecutions } = await import('./server/automationEngine.ts');
       const resendStatus = getResendStatus();
       const rules = await getAutomationDefinitions();
       const recentExecs = await getAutomationExecutions(20);
@@ -1916,7 +1916,7 @@ async function startServer() {
   // Get all automation rules
   app.get('/api/automations/definitions', async (req, res) => {
     try {
-      const { getAutomationDefinitions } = await import('./server/automationEngine');
+      const { getAutomationDefinitions } = await import('./server/automationEngine.ts');
       const rules = await getAutomationDefinitions();
       res.json({ rules });
     } catch (err: any) {
@@ -1927,7 +1927,7 @@ async function startServer() {
   // Save or update an automation rule
   app.post('/api/automations/definitions', async (req, res) => {
     try {
-      const { saveAutomationDefinition } = await import('./server/automationEngine');
+      const { saveAutomationDefinition } = await import('./server/automationEngine.ts');
       const saved = await saveAutomationDefinition(req.body || {});
       res.json({ success: true, rule: saved });
     } catch (err: any) {
@@ -1938,7 +1938,7 @@ async function startServer() {
   // Delete an automation rule
   app.delete('/api/automations/definitions/:id', async (req, res) => {
     try {
-      const { deleteAutomationDefinition } = await import('./server/automationEngine');
+      const { deleteAutomationDefinition } = await import('./server/automationEngine.ts');
       await deleteAutomationDefinition(req.params.id);
       res.json({ success: true });
     } catch (err: any) {
@@ -1950,7 +1950,7 @@ async function startServer() {
   app.get('/api/automations/executions', async (req, res) => {
     try {
       const limit = parseInt(req.query.limit as string, 10) || 100;
-      const { getAutomationExecutions } = await import('./server/automationEngine');
+      const { getAutomationExecutions } = await import('./server/automationEngine.ts');
       const executions = await getAutomationExecutions(limit);
       res.json({ executions });
     } catch (err: any) {
@@ -1961,7 +1961,7 @@ async function startServer() {
   // Clear execution logs
   app.delete('/api/automations/executions', async (_req, res) => {
     try {
-      const { clearAutomationExecutions } = await import('./server/automationEngine');
+      const { clearAutomationExecutions } = await import('./server/automationEngine.ts');
       await clearAutomationExecutions();
       res.json({ success: true, message: 'Automation execution history cleared.' });
     } catch (err: any) {
@@ -1973,7 +1973,7 @@ async function startServer() {
   app.post('/api/automations/run-check', async (req, res) => {
     try {
       const { dryRun = false, forceDaysBefore } = req.body || {};
-      const { evaluateAndExecuteDeadlines } = await import('./server/automationEngine');
+      const { evaluateAndExecuteDeadlines } = await import('./server/automationEngine.ts');
       
       const report = await evaluateAndExecuteDeadlines({
         dryRun: Boolean(dryRun),
@@ -1995,7 +1995,7 @@ async function startServer() {
         return res.status(400).json({ error: 'ruleId, recordId, and targetEmail are required.' });
       }
 
-      const { sendTestReminder } = await import('./server/automationEngine');
+      const { sendTestReminder } = await import('./server/automationEngine.ts');
       const result = await sendTestReminder(ruleId, recordId, targetEmail);
       res.json(result);
     } catch (err: any) {
@@ -2008,195 +2008,200 @@ async function startServer() {
   // =========================================================================
   
   // Get AESAS config and Resend status
-  app.get('/api/aesas/config', async (req, res) => {
+  app.get(['/api/aesas/config', '/api/aesas/config/'], async (req, res) => {
     try {
-      const { getAesasConfig } = await import('./server/aesasEngine');
+      const { getAesasConfig } = await import('./server/aesasEngine.ts');
       res.json(getAesasConfig());
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to load AESAS config' });
     }
   });
 
   // Get AESAS system status and Resend telemetry
-  app.get('/api/aesas/status', async (req, res) => {
+  app.get(['/api/aesas/status', '/api/aesas/status/'], async (req, res) => {
     try {
-      const { getAesasStatus } = await import('./server/aesasEngine');
+      const { getAesasStatus } = await import('./server/aesasEngine.ts');
       res.json(getAesasStatus());
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to load AESAS status' });
     }
   });
 
   // Process AESAS queue now (all queued, or onlyDue if requested)
-  app.post('/api/aesas/process', async (req, res) => {
+  app.post(['/api/aesas/process', '/api/aesas/process/'], async (req, res) => {
     try {
-      const { processAesasQueue } = await import('./server/aesasEngine');
+      const { processAesasQueue } = await import('./server/aesasEngine.ts');
       const result = await processAesasQueue({ onlyDue: Boolean(req.body?.onlyDue) });
-      res.json(result);
+      res.json({ success: true, ...result });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to process AESAS queue' });
     }
   });
 
   // Trigger test email send via Resend API
-  app.post('/api/aesas/test-send', async (req, res) => {
+  app.post(['/api/aesas/test-send', '/api/aesas/test-send/'], async (req, res) => {
     try {
-      const { sendAesasTest } = await import('./server/aesasEngine');
+      const { sendAesasTest } = await import('./server/aesasEngine.ts');
       const result = await sendAesasTest(req.body || {});
       res.json(result);
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Test send failed' });
     }
   });
 
   // Update AESAS config
-  app.put('/api/aesas/config', async (req, res) => {
+  app.put(['/api/aesas/config', '/api/aesas/config/'], async (req, res) => {
     try {
-      const { updateAesasConfig } = await import('./server/aesasEngine');
+      const { updateAesasConfig } = await import('./server/aesasEngine.ts');
       const updated = updateAesasConfig(req.body || {});
       res.json({ success: true, config: updated });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to update AESAS config' });
     }
   });
 
   // Get programmed CC roster
-  app.get('/api/aesas/cc-roster', async (req, res) => {
+  app.get(['/api/aesas/cc-roster', '/api/aesas/cc-roster/'], async (req, res) => {
     try {
-      const { getProgrammedCcRoster } = await import('./server/aesasEngine');
+      const { getProgrammedCcRoster } = await import('./server/aesasEngine.ts');
       res.json({ success: true, ccRoster: getProgrammedCcRoster() });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to load CC roster' });
     }
   });
 
   // Update programmed CC roster
-  app.put('/api/aesas/cc-roster', async (req, res) => {
+  app.put(['/api/aesas/cc-roster', '/api/aesas/cc-roster/'], async (req, res) => {
     try {
-      const { updateProgrammedCcRoster } = await import('./server/aesasEngine');
+      const { updateProgrammedCcRoster } = await import('./server/aesasEngine.ts');
       const ccRoster = req.body?.ccRoster || [];
       const updated = updateProgrammedCcRoster(ccRoster);
       res.json({ success: true, ccRoster: updated });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to update CC roster' });
     }
   });
 
   // Get all AESAS templates
-  app.get('/api/aesas/templates', async (req, res) => {
+  app.get(['/api/aesas/templates', '/api/aesas/templates/'], async (req, res) => {
     try {
-      const { getAesasTemplates } = await import('./server/aesasEngine');
+      const { getAesasTemplates } = await import('./server/aesasEngine.ts');
       res.json({ templates: getAesasTemplates() });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to load templates' });
     }
   });
 
   // Update an AESAS template
-  app.put('/api/aesas/templates/:id', async (req, res) => {
+  app.put(['/api/aesas/templates/:id', '/api/aesas/templates/:id/'], async (req, res) => {
     try {
-      const { updateAesasTemplate } = await import('./server/aesasEngine');
+      const { updateAesasTemplate } = await import('./server/aesasEngine.ts');
       const updated = updateAesasTemplate(req.params.id, req.body || {});
-      if (!updated) return res.status(404).json({ error: 'Template not found' });
+      if (!updated) return res.status(404).json({ success: false, error: 'Template not found' });
       res.json({ success: true, template: updated });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to update template' });
     }
   });
 
   // Reset an AESAS template to factory default
-  app.post('/api/aesas/templates/:id/reset', async (req, res) => {
+  app.post(['/api/aesas/templates/:id/reset', '/api/aesas/templates/:id/reset/'], async (req, res) => {
     try {
-      const { resetAesasTemplate } = await import('./server/aesasEngine');
+      const { resetAesasTemplate } = await import('./server/aesasEngine.ts');
       const reset = resetAesasTemplate(req.params.id);
-      if (!reset) return res.status(404).json({ error: 'Template not found' });
+      if (!reset) return res.status(404).json({ success: false, error: 'Template not found' });
       res.json({ success: true, template: reset });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to reset template' });
     }
   });
 
   // Get AESAS reminder queue and logs
-  app.get('/api/aesas/queue', async (req, res) => {
+  app.get(['/api/aesas/queue', '/api/aesas/queue/'], async (req, res) => {
     try {
-      const { getAesasQueue, getAesasLogs } = await import('./server/aesasEngine');
-      res.json({ queue: getAesasQueue(), logs: getAesasLogs() });
+      const { getAesasQueue, getAesasLogs } = await import('./server/aesasEngine.ts');
+      res.json({ success: true, queue: getAesasQueue(), logs: getAesasLogs() });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to fetch AESAS queue' });
     }
   });
 
   // Schedule a new AESAS reminder
-  app.post('/api/aesas/queue', async (req, res) => {
+  app.post(['/api/aesas/queue', '/api/aesas/queue/'], async (req, res) => {
     try {
-      const { addAesasReminder } = await import('./server/aesasEngine');
-      const item = addAesasReminder(req.body || {});
+      const body = req.body || {};
+      const email = String(body.recipientEmail || '').trim();
+      if (!email || !email.includes('@')) {
+        return res.status(400).json({ success: false, error: 'A valid recipient email address is required to schedule a reminder.' });
+      }
+      const { addAesasReminder } = await import('./server/aesasEngine.ts');
+      const item = addAesasReminder(body);
       res.json({ success: true, reminder: item });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(400).json({ success: false, error: err?.message || 'Failed to schedule AESAS reminder' });
     }
   });
 
   // Update or log explanation on a reminder
-  app.put('/api/aesas/queue/:id', async (req, res) => {
+  app.put(['/api/aesas/queue/:id', '/api/aesas/queue/:id/'], async (req, res) => {
     try {
-      const { updateAesasReminder } = await import('./server/aesasEngine');
+      const { updateAesasReminder } = await import('./server/aesasEngine.ts');
       const item = updateAesasReminder(req.params.id, req.body || {});
-      if (!item) return res.status(404).json({ error: 'Reminder not found' });
+      if (!item) return res.status(404).json({ success: false, error: 'Reminder not found' });
       res.json({ success: true, reminder: item });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to update reminder' });
     }
   });
 
   // Clear entire AESAS queue
-  app.delete('/api/aesas/queue', async (req, res) => {
+  app.delete(['/api/aesas/queue', '/api/aesas/queue/'], async (req, res) => {
     try {
-      const { clearAesasQueue } = await import('./server/aesasEngine');
+      const { clearAesasQueue } = await import('./server/aesasEngine.ts');
       clearAesasQueue();
       res.json({ success: true, message: 'All scheduled emails cleared from AESAS queue.' });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to clear AESAS queue' });
     }
   });
 
   // Clear AESAS Reminder Dispatch History logs
-  app.delete('/api/aesas/logs', async (_req, res) => {
+  app.delete(['/api/aesas/logs', '/api/aesas/logs/'], async (_req, res) => {
     try {
-      const { clearAesasLogs } = await import('./server/aesasEngine');
+      const { clearAesasLogs } = await import('./server/aesasEngine.ts');
       clearAesasLogs();
       res.json({ success: true, message: 'AESAS reminder dispatch history cleared.' });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to clear dispatch history' });
     }
   });
 
   // Delete / cancel an AESAS reminder
-  app.delete('/api/aesas/queue/:id', async (req, res) => {
+  app.delete(['/api/aesas/queue/:id', '/api/aesas/queue/:id/'], async (req, res) => {
     try {
-      const { deleteAesasReminder } = await import('./server/aesasEngine');
+      const { deleteAesasReminder } = await import('./server/aesasEngine.ts');
       const removed = deleteAesasReminder(req.params.id);
       res.json({ success: removed });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to delete reminder' });
     }
   });
 
   // Trigger an AESAS reminder immediately
-  app.post('/api/aesas/queue/:id/trigger', async (req, res) => {
+  app.post(['/api/aesas/queue/:id/trigger', '/api/aesas/queue/:id/trigger/'], async (req, res) => {
     try {
-      const { triggerAesasReminderNow } = await import('./server/aesasEngine');
+      const { triggerAesasReminderNow } = await import('./server/aesasEngine.ts');
       const result = await triggerAesasReminderNow(req.params.id);
       res.json(result);
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, error: err?.message || 'Failed to trigger reminder' });
     }
   });
 
   // Directly send email through AESAS Resend engine
   app.post(['/api/aesas/send', '/api/aesas/send/'], async (req, res) => {
     try {
-      const { sendAesasEmail } = await import('./server/aesasEngine');
+      const { sendAesasEmail } = await import('./server/aesasEngine.ts');
       const result = await sendAesasEmail(req.body || {});
       return res.status(200).json(result || { success: true });
     } catch (err: any) {
@@ -2207,8 +2212,8 @@ async function startServer() {
   // Dispatch system error resolution report email
   app.post(['/api/system/send-error-report', '/api/system/send-error-report/'], async (req, res) => {
     try {
-      const { sendAesasEmail } = await import('./server/aesasEngine');
-      const { fetchCollection } = await import('./src/lib/supabase');
+      const { sendAesasEmail } = await import('./server/aesasEngine.ts');
+      const { fetchCollection } = await import('./src/lib/supabase.ts');
       let targetRecipient = req.body?.recipientEmail;
 
       if (!targetRecipient) {
@@ -2248,7 +2253,7 @@ async function startServer() {
   // Dispatch employee onboarding credentials email via AESAS Resend engine
   app.post(['/api/aesas/onboard', '/api/aesas/onboard/'], async (req, res) => {
     try {
-      const { sendAesasOnboardingEmail } = await import('./server/aesasEngine');
+      const { sendAesasOnboardingEmail } = await import('./server/aesasEngine.ts');
       const configuredPortalUrl = process.env.APP_URL || process.env.PORTAL_URL || process.env.CUSTOM_PRODUCTION_SSO_DOMAIN;
       let portalUrl = configuredPortalUrl;
 
@@ -2281,7 +2286,7 @@ async function startServer() {
   // AESAS Expirations: Send Monthly Expiration Digest (1st of Month - All Employees & System Admin)
   app.post(['/api/aesas/expirations/digest', '/api/aesas/expirations/digest/'], async (req, res) => {
     try {
-      const { sendAesasMonthlyExpirationDigest } = await import('./server/aesasEngine');
+      const { sendAesasMonthlyExpirationDigest } = await import('./server/aesasEngine.ts');
       const result = await sendAesasMonthlyExpirationDigest({
         recipientEmail: req.body?.recipientEmail,
         employeeEmails: req.body?.employeeEmails,
@@ -2297,7 +2302,7 @@ async function startServer() {
   // AESAS Expirations: Send Expiration Alert to Credentialing Head, System Admin & Clinician
   app.post(['/api/aesas/expirations/alert', '/api/aesas/expirations/alert/'], async (req, res) => {
     try {
-      const { sendAesasIndividualExpirationAlert } = await import('./server/aesasEngine');
+      const { sendAesasIndividualExpirationAlert } = await import('./server/aesasEngine.ts');
       const item = req.body?.item || req.body;
       const result = await sendAesasIndividualExpirationAlert(item);
       return res.status(200).json(result || { success: true });
@@ -2310,7 +2315,7 @@ async function startServer() {
   // AESAS Expirations: Evaluate & Run Expiration Cycles (1st of month digest + 7-day daily countdowns)
   app.post(['/api/aesas/expirations/evaluate', '/api/aesas/expirations/evaluate/'], async (req, res) => {
     try {
-      const { runAesasExpirationCycles } = await import('./server/aesasEngine');
+      const { runAesasExpirationCycles } = await import('./server/aesasEngine.ts');
       const result = await runAesasExpirationCycles({
         forceMonthlyDigest: req.body?.forceMonthlyDigest,
         employeeEmails: req.body?.employeeEmails,
@@ -2327,13 +2332,13 @@ async function startServer() {
   app.post('/api/intake/analyze', async (req, res) => {
     try {
       const { filename, fileType, textContent, base64Data } = req.body || {};
-      const { analyzeDocumentWithAi } = await import('./server/intakeEngine');
+      const { analyzeDocumentWithAi } = await import('./server/intakeEngine.ts');
       const analysis = await analyzeDocumentWithAi(filename || 'document.pdf', fileType || 'application/pdf', textContent || '', base64Data);
       res.json({ success: true, analysis });
     } catch (err: any) {
       console.error('[API Intake] Analyze error:', err);
       // Fallback response guarantees client never breaks
-      const { analyzeDocumentLocally } = await import('./server/intakeEngine');
+      const { analyzeDocumentLocally } = await import('./server/intakeEngine.ts');
       const fallback = analyzeDocumentLocally(req.body?.filename || 'document.pdf', req.body?.textContent || '');
       res.json({ success: true, analysis: fallback });
     }
@@ -2342,7 +2347,7 @@ async function startServer() {
   app.post('/api/intake/interpret-prompt', async (req, res) => {
     try {
       const { prompt, currentExtracted } = req.body || {};
-      const { interpretUserPrompt } = await import('./server/intakeEngine');
+      const { interpretUserPrompt } = await import('./server/intakeEngine.ts');
       const interpretation = await interpretUserPrompt(prompt || '', currentExtracted || {});
       res.json({ success: true, interpretation });
     } catch (err: any) {
@@ -2358,7 +2363,7 @@ async function startServer() {
   // Get Google Sheets configuration (from system_config table)
   app.get(['/api/reports/config', '/api/reports/config/'], async (req, res) => {
     try {
-      const { getReportConfig } = await import('./server/reportEngine');
+      const { getReportConfig } = await import('./server/reportEngine.ts');
       const config = await getReportConfig();
       res.json({ success: true, config });
     } catch (err: any) {
@@ -2369,7 +2374,7 @@ async function startServer() {
   // Update Google Sheets configuration
   app.put(['/api/reports/config', '/api/reports/config/'], async (req, res) => {
     try {
-      const { saveReportConfig } = await import('./server/reportEngine');
+      const { saveReportConfig } = await import('./server/reportEngine.ts');
       const updated = await saveReportConfig(req.body || {});
       res.json({ success: true, config: updated });
     } catch (err: any) {
@@ -2380,7 +2385,7 @@ async function startServer() {
   // Get all saved report snapshots
   app.get(['/api/reports/snapshots', '/api/reports/snapshots/'], async (req, res) => {
     try {
-      const { getReportSnapshots } = await import('./server/reportEngine');
+      const { getReportSnapshots } = await import('./server/reportEngine.ts');
       const snapshots = await getReportSnapshots();
       res.json({ success: true, snapshots });
     } catch (err: any) {
@@ -2391,7 +2396,7 @@ async function startServer() {
   // Save or update an immutable report snapshot
   app.post(['/api/reports/snapshots', '/api/reports/snapshots/'], async (req, res) => {
     try {
-      const { saveReportSnapshot } = await import('./server/reportEngine');
+      const { saveReportSnapshot } = await import('./server/reportEngine.ts');
       const saved = await saveReportSnapshot(req.body);
       res.json({ success: true, snapshot: saved });
     } catch (err: any) {
@@ -2402,7 +2407,7 @@ async function startServer() {
   // Clear saved report snapshots
   app.delete(['/api/reports/snapshots', '/api/reports/snapshots/'], async (req, res) => {
     try {
-      const { clearReportSnapshots } = await import('./server/reportEngine');
+      const { clearReportSnapshots } = await import('./server/reportEngine.ts');
       await clearReportSnapshots();
       res.json({ success: true });
     } catch (err: any) {
@@ -2413,7 +2418,7 @@ async function startServer() {
   // Get shared active Weekly & Monthly reports state (visible to all users with Reports tab)
   app.get(['/api/reports/active-state', '/api/reports/active-state/'], async (_req, res) => {
     try {
-      const { getSharedReportsState } = await import('./server/reportEngine');
+      const { getSharedReportsState } = await import('./server/reportEngine.ts');
       const state = await getSharedReportsState();
       res.json({ success: true, state });
     } catch (err: any) {
@@ -2428,7 +2433,7 @@ async function startServer() {
       if (reportType !== 'weekly' && reportType !== 'monthly') {
         return res.status(400).json({ success: false, error: 'reportType must be weekly or monthly' });
       }
-      const { saveSharedReportDataset } = await import('./server/reportEngine');
+      const { saveSharedReportDataset } = await import('./server/reportEngine.ts');
       const state = await saveSharedReportDataset(reportType, dataset || null);
       res.json({ success: true, state });
     } catch (err: any) {
@@ -2441,7 +2446,7 @@ async function startServer() {
     try {
       const rt = (req.query.reportType as string) || 'all';
       const target = rt === 'weekly' || rt === 'monthly' ? rt : 'all';
-      const { flushSharedReportsState } = await import('./server/reportEngine');
+      const { flushSharedReportsState } = await import('./server/reportEngine.ts');
       const state = await flushSharedReportsState(target);
       res.json({ success: true, state });
     } catch (err: any) {
@@ -2452,7 +2457,7 @@ async function startServer() {
   // Direct Master Workbook Initialization Endpoint (0 popups, 0 credits)
   app.post(['/api/reports/initialize-workbook', '/api/reports/initialize-workbook/'], async (req, res) => {
     try {
-      const { initializeMasterWorkbook } = await import('./server/reportEngine');
+      const { initializeMasterWorkbook } = await import('./server/reportEngine.ts');
       const config = await initializeMasterWorkbook(req.body?.sheetUrlOrId, req.body?.userEmail);
       res.json({ success: true, config });
     } catch (err: any) {
@@ -2463,7 +2468,7 @@ async function startServer() {
   // Get current live Master Workbook synced data
   app.get(['/api/reports/sheet-data', '/api/reports/sheet-data/'], async (req, res) => {
     try {
-      const { getMasterWorkbookSyncData } = await import('./server/reportEngine');
+      const { getMasterWorkbookSyncData } = await import('./server/reportEngine.ts');
       const data = await getMasterWorkbookSyncData();
       res.json({ success: true, data });
     } catch (err: any) {
@@ -2474,7 +2479,7 @@ async function startServer() {
   // Two-way synchronization endpoint between application and workbook
   app.post(['/api/reports/sync-sheets', '/api/reports/sync-sheets/'], async (req, res) => {
     try {
-      const { saveMasterWorkbookSyncData, getMasterWorkbookSyncData } = await import('./server/reportEngine');
+      const { saveMasterWorkbookSyncData, getMasterWorkbookSyncData } = await import('./server/reportEngine.ts');
       const { records, direction, userEmail } = req.body || {};
 
       if (direction === 'export' && Array.isArray(records)) {
@@ -2516,7 +2521,7 @@ async function startServer() {
   app.post(['/api/reports/auto-sync-webhook', '/api/reports/auto-sync-webhook/'], async (req, res) => {
     try {
       const { reportType, webhookUrl: clientWebhookUrl, payload, records, userEmail } = req.body || {};
-      const { getReportConfig, saveReportConfig, saveMasterWorkbookSyncData, getMasterWorkbookSyncData } = await import('./server/reportEngine');
+      const { getReportConfig, saveReportConfig, saveMasterWorkbookSyncData, getMasterWorkbookSyncData } = await import('./server/reportEngine.ts');
       const config = await getReportConfig();
 
       const targetReportType = reportType === 'monthly' ? 'monthly' : 'weekly';
@@ -2647,7 +2652,7 @@ async function startServer() {
         bodyJson = JSON.parse(bodyText);
       } catch {}
 
-      const { saveReportConfig } = await import('./server/reportEngine');
+      const { saveReportConfig } = await import('./server/reportEngine.ts');
       if (reportType === 'monthly') {
         await saveReportConfig({ monthlyWebhookUrl: webhookUrl });
       } else {
@@ -2672,7 +2677,7 @@ async function startServer() {
   app.get(['/api/reports/download-workbook', '/api/reports/download-workbook/'], async (req, res) => {
     try {
       const ExcelJS = (await import('exceljs')).default || (await import('exceljs'));
-      const { getMasterWorkbookSyncData } = await import('./server/reportEngine');
+      const { getMasterWorkbookSyncData } = await import('./server/reportEngine.ts');
       const syncData = await getMasterWorkbookSyncData();
       const liveRecords = syncData.records || [];
 
@@ -2930,10 +2935,11 @@ async function startServer() {
   // Scheduled background runner for due AESAS reminders (every 60s in PST)
   setTimeout(async () => {
     try {
-      const { processAesasQueue } = await import('./server/aesasEngine');
+      const { processAesasQueue } = await import('./server/aesasEngine.ts');
       const res = await processAesasQueue({ onlyDue: true });
       if (res.processedCount > 0) {
-        console.log(`[AESAS Queue Runner] Dispatched ${res.processedCount} due reminders on startup (${res.sentCount} live, ${res.simulatedCount} simulated, ${res.failedCount} failed).`);
+        const failSuffix = res.failedCount > 0 ? `, ${res.failedCount} failed` : '';
+        console.log(`[AESAS Queue Runner] Dispatched ${res.processedCount} due reminders on startup (${res.sentCount} live, ${res.simulatedCount} simulated${failSuffix}).`);
       }
     } catch (err) {
       console.warn('[AESAS Queue Runner] Startup due check warning:', err);
@@ -2942,10 +2948,11 @@ async function startServer() {
 
   setInterval(async () => {
     try {
-      const { processAesasQueue } = await import('./server/aesasEngine');
+      const { processAesasQueue } = await import('./server/aesasEngine.ts');
       const res = await processAesasQueue({ onlyDue: true });
       if (res.processedCount > 0) {
-        console.log(`[AESAS Queue Runner] Dispatched ${res.processedCount} due PST reminder(s) (${res.sentCount} live, ${res.simulatedCount} simulated, ${res.failedCount} failed).`);
+        const failSuffix = res.failedCount > 0 ? `, ${res.failedCount} failed` : '';
+        console.log(`[AESAS Queue Runner] Dispatched ${res.processedCount} due PST reminder(s) (${res.sentCount} live, ${res.simulatedCount} simulated${failSuffix}).`);
       }
     } catch (err) {
       console.warn('[AESAS Queue Runner] Scheduled due check non-fatal warning:', err);
@@ -2957,7 +2964,7 @@ async function startServer() {
   setTimeout(async () => {
     try {
       console.log('[Background Automation] Running initial credential deadline check...');
-      const { evaluateAndExecuteDeadlines } = await import('./server/automationEngine');
+      const { evaluateAndExecuteDeadlines } = await import('./server/automationEngine.ts');
       await evaluateAndExecuteDeadlines({ dryRun: false });
     } catch (err) {
       console.warn('[Background Automation] Initial deadline check non-fatal warning:', err);
@@ -2965,7 +2972,7 @@ async function startServer() {
 
     try {
       console.log('[Report Snapshots] Running automated weekly/monthly snapshot cycles...');
-      const { runAutomatedSnapshotCycles } = await import('./server/reportEngine');
+      const { runAutomatedSnapshotCycles } = await import('./server/reportEngine.ts');
       await runAutomatedSnapshotCycles();
     } catch (err) {
       console.warn('[Report Snapshots] Automated snapshot cycle non-fatal warning:', err);
@@ -2973,7 +2980,7 @@ async function startServer() {
 
     try {
       console.log('[AESAS Expirations] Running initial expiration cycles check...');
-      const { runAesasExpirationCycles } = await import('./server/aesasEngine');
+      const { runAesasExpirationCycles } = await import('./server/aesasEngine.ts');
       await runAesasExpirationCycles();
     } catch (err) {
       console.warn('[AESAS Expirations] Initial cycle check non-fatal warning:', err);
@@ -2983,7 +2990,7 @@ async function startServer() {
   setInterval(async () => {
     try {
       console.log('[Background Automation] Running scheduled credential deadline check...');
-      const { evaluateAndExecuteDeadlines } = await import('./server/automationEngine');
+      const { evaluateAndExecuteDeadlines } = await import('./server/automationEngine.ts');
       await evaluateAndExecuteDeadlines({ dryRun: false });
     } catch (err) {
       console.warn('[Background Automation] Scheduled deadline check non-fatal warning:', err);
@@ -2991,7 +2998,7 @@ async function startServer() {
 
     try {
       console.log('[AESAS Expirations] Running scheduled daily/monthly expiration cycles...');
-      const { runAesasExpirationCycles } = await import('./server/aesasEngine');
+      const { runAesasExpirationCycles } = await import('./server/aesasEngine.ts');
       await runAesasExpirationCycles();
     } catch (err) {
       console.warn('[AESAS Expirations] Scheduled cycle non-fatal warning:', err);
@@ -2999,7 +3006,7 @@ async function startServer() {
 
     try {
       console.log('[Report Snapshots] Running scheduled automated weekly/monthly snapshot check...');
-      const { runAutomatedSnapshotCycles } = await import('./server/reportEngine');
+      const { runAutomatedSnapshotCycles } = await import('./server/reportEngine.ts');
       await runAutomatedSnapshotCycles();
     } catch (err) {
       console.warn('[Report Snapshots] Scheduled snapshot cycle non-fatal warning:', err);
@@ -3009,6 +3016,22 @@ async function startServer() {
   // API 404 Fallback: Guarantee all unhandled /api/* requests return valid JSON instead of dropping or HTML
   app.all('/api/*', (req, res) => {
     res.status(404).json({ success: false, error: `API route ${req.method} ${req.path} not found` });
+  });
+
+  // Global Express JSON Error Handler for /api/* (e.g. malformed JSON body, payload limits, thrown middleware errors)
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith('/api/') || req.originalUrl?.startsWith('/api/')) {
+      const status = err?.status || err?.statusCode || (err?.type === 'entity.parse.failed' ? 400 : 500);
+      const message =
+        err?.type === 'entity.parse.failed'
+          ? 'Invalid JSON payload in request body'
+          : err?.message || 'Internal server error';
+      if (!res.headersSent) {
+        return res.status(status).json({ success: false, error: message });
+      }
+      return;
+    }
+    next(err);
   });
 
   // Vite middleware for development / Static file serving for production

@@ -391,7 +391,7 @@ export async function runAutomatedSnapshotCycles(): Promise<{ weeklyArchived: bo
       getPstTodayMMDDYYYY,
       addDaysPstMMDDYYYY,
       toPstComparableDateKey,
-    } = await import('./pstTime');
+    } = await import('./pstTime.ts');
     const pstNow = getPstNowParts();
     const currentYear = pstNow.year;
     const currentMonthStr = String(pstNow.month).padStart(2, '0');

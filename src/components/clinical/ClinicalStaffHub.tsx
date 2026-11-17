@@ -52,6 +52,7 @@ import {
   toComparableDateKey, 
   dateToComparableKey 
 } from '../../utils/dateFormat';
+import { safeFetchJson } from '../../utils/safeFetch';
 
 interface ClinicalStaffHubProps {
   onSelectProviderId?: (providerId: string) => void;
@@ -492,9 +493,15 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
       return;
     }
 
+    const recipientEmail = (inputs.email || currentAccount?.email || '').trim();
+    if (!recipientEmail || !recipientEmail.includes('@')) {
+      addToast('Please enter a valid recipient email address for the reminder.', 'error');
+      return;
+    }
+
     setPendingReminderInputs((prev) => ({
       ...prev,
-      [inputKey]: { ...inputs, isSaving: true },
+      [inputKey]: { ...inputs, email: recipientEmail, isSaving: true },
     }));
 
     try {
@@ -508,7 +515,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
             approvalStatus: 'Pending' as const,
             reminderDate: inputs.date,
             reminderTime: inputs.time,
-            reminderEmail: inputs.email || currentAccount?.email || 'credentialing@proficiotherapy.com',
+            reminderEmail: recipientEmail,
             responsiblePerson: currentAccount?.name || 'Credentialing Specialist',
           };
         }
@@ -529,7 +536,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
       // 2. Register in AESAS Queue & check if due immediately in PST
       const aesasPayload = {
         templateCode: 'pending_reminder',
-        recipientEmail: inputs.email || currentAccount?.email || '',
+        recipientEmail,
         subject: `ACTION REQUIRED: Pending Insurance Enrollment Reminder — ${provider.firstName} ${provider.lastName} (${payer.name})`,
         scheduledDate: inputs.date,
         scheduledTime: inputs.time,
@@ -544,25 +551,26 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
         autoRepeatDaily: false,
       };
 
-      const queueResp = await fetch('/api/aesas/queue', {
+      const queueResp = await safeFetchJson('/api/aesas/queue', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(aesasPayload),
       });
-      const queueData = await queueResp.json().catch(() => ({ success: false, error: 'Invalid server response' }));
-      if (!queueResp.ok || !queueData?.success) {
-        throw new Error(queueData?.error || 'Failed to register alert in AESAS queue');
+      const queueData = queueResp.data;
+      if (!queueResp.success || !queueData?.reminder) {
+        throw new Error(queueResp.error || queueData?.error || 'Failed to register alert in AESAS queue');
       }
 
       // Immediately run due-only processor in case scheduled date/time in PST is now or earlier
-      const procResp = await fetch('/api/aesas/process', {
+      const procResp = await safeFetchJson('/api/aesas/process', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ onlyDue: true }),
       });
-      const procData = await procResp.json().catch(() => ({}));
+      const procData = procResp.data;
+      const reminderId = queueData.reminder?.id;
       const sentItem = Array.isArray(procData?.results)
-        ? procData.results.find((r: any) => r.reminderId === queueData.reminder?.id)
+        ? procData.results.find((r: any) => (r.id && r.id === reminderId) || (r.reminderId && r.reminderId === reminderId))
         : null;
 
       if (sentItem) {

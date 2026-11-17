@@ -889,14 +889,16 @@ export const AesasAlertsView: React.FC = () => {
                     onClick={async () => {
                       if (window.confirm('Clear all emails from the CC distribution roster?')) {
                         setCcRoster([]);
-                        try {
-                          await fetch('/api/aesas/cc-roster', {
-                            method: 'PUT',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ ccRoster: [] }),
-                          });
+                        const res = await safeFetchJson('/api/aesas/cc-roster', {
+                          method: 'PUT',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ ccRoster: [] }),
+                        });
+                        if (res.success) {
                           addToast('All CC recipients cleared.', 'info');
-                        } catch {}
+                        } else {
+                          addToast(res.error || 'Failed to clear CC recipients', 'error');
+                        }
                       }
                     }}
                     className="text-[11px] text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
@@ -1205,24 +1207,24 @@ export const AesasAlertsView: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                dispatchLogs.map((log) => (
+                dispatchLogs.map((log: any) => (
                   <tr key={log.id} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-3 px-4 text-slate-600 whitespace-nowrap font-mono text-[11px]">
-                      {log.timestamp}
+                      {log.timestamp || log.sentAtPst || log.sentAt || '—'}
                     </td>
                     <td className="py-3 px-4 font-mono text-[11px] text-[#2B4C9D] font-bold">
                       {log.templateCode}
                     </td>
                     <td className="py-3 px-4 font-mono text-[11px] text-slate-700">
-                      {log.recipientEmail}
+                      {log.recipientEmail || log.to || '—'}
                     </td>
                     <td className="py-3 px-4">
                       <div className="font-semibold text-slate-900 truncate max-w-[300px]" title={log.subject}>
                         {log.subject}
                       </div>
-                      {(log.error || log.details) && (
+                      {(log.error || log.details || log.note) && (
                         <div className={`text-[10px] mt-0.5 ${log.error ? 'text-rose-600' : 'text-slate-500'}`}>
-                          {log.error || log.details}
+                          {log.error || log.details || log.note}
                         </div>
                       )}
                     </td>

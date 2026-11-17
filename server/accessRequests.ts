@@ -284,7 +284,7 @@ export async function approveAndOnboardAccessRequest(
 
   // 5. Automatically dispatch AESAS onboarding email with initial credentials
   try {
-    const { sendAesasOnboardingEmail } = await import('./aesasEngine');
+    const { sendAesasOnboardingEmail } = await import('./aesasEngine.ts');
     await sendAesasOnboardingEmail({
       employeeName: cleanName,
       employeeEmail: cleanEmail,

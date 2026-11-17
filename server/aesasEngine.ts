@@ -14,6 +14,8 @@ import {
   formatPstTimestamp,
   formatPstMonthYear,
   normalizeHHMM,
+  pstDateTimeToUtcIso,
+  isPstDateTimeDueNowOrPast,
 } from './pstTime.ts';
 import { getReadableDataPath, getWritableDataPath, getBundledAssetPath } from './runtimeStorage.ts';
 
@@ -49,6 +51,9 @@ export interface AesasReminderItem {
   lastDeliverySimulated?: boolean;
   error?: string;
   resendId?: string;
+  resendScheduled?: boolean;
+  scheduledResendId?: string;
+  confirmationResendId?: string;
   consecutiveDays: number;
   autoRepeatDaily?: boolean;
   responsiblePerson?: string;
@@ -779,8 +784,9 @@ export const sendAesasEmail = async (params: {
   cc?: string;
   body: string;
   templateCode: string;
+  scheduledAt?: string;
   metadata?: Record<string, any>;
-}): Promise<{ success: boolean; resendId?: string; simulated: boolean; error?: string }> => {
+}): Promise<{ success: boolean; resendId?: string; simulated: boolean; scheduled?: boolean; error?: string }> => {
   const apiKey = getResendApiKey();
   const isResendConfigured = Boolean(apiKey && apiKey.startsWith('re_'));
   const rawFrom = aesasConfig.fromEmail || process.env.RESEND_FROM_EMAIL;
@@ -794,6 +800,15 @@ export const sendAesasEmail = async (params: {
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter((s) => s && s.includes('@'));
+
+  // Only pass scheduledAt to Resend if it is a valid future UTC ISO timestamp (> 15s ahead)
+  let validScheduledAt: string | undefined;
+  if (params.scheduledAt) {
+    const parsedMs = Date.parse(params.scheduledAt);
+    if (Number.isFinite(parsedMs) && parsedMs > Date.now() + 15_000) {
+      validScheduledAt = new Date(parsedMs).toISOString();
+    }
+  }
 
   if (cleanTo.length === 0) {
     const errMsg = 'No valid recipient email address specified.';
@@ -851,36 +866,41 @@ export const sendAesasEmail = async (params: {
   if (isResendConfigured) {
     try {
       const resend = new Resend(apiKey);
-      let result = await safeResendSend(resend, {
+      const basePayload: any = {
         from: fromAddress,
         to: cleanTo,
         cc: cleanCc.length > 0 ? cleanCc : undefined,
         subject: params.subject,
         text: params.body,
         html: formattedHtml,
-      });
+        ...(validScheduledAt ? { scheduledAt: validScheduledAt } : {}),
+      };
+
+      let result = await safeResendSend(resend, basePayload);
 
       // If the custom domain is not yet verified in Resend, automatically retry with verified sandbox sender
-      if (
-        result?.error &&
-        (result.error.message?.toLowerCase().includes('domain') ||
-          result.error.message?.toLowerCase().includes('verify') ||
-          result.error.message?.toLowerCase().includes('validation_error'))
-      ) {
-        console.log('[AESAS Engine] Sender domain unverified; retrying with standard onboarding@resend.dev sender...');
+      const errMsgLower = String(result?.error?.message || '').toLowerCase();
+      const isSenderDomainError =
+        Boolean(result?.error) &&
+        !errMsgLower.includes('invalid `to`') &&
+        (errMsgLower.includes('domain') ||
+          errMsgLower.includes('verify') ||
+          errMsgLower.includes('not verified'));
+
+      if (isSenderDomainError) {
+        console.log('[AESAS Engine] Sender domain unverified; retrying with onboarding@resend.dev sender...');
         result = await safeResendSend(resend, {
+          ...basePayload,
           from: 'Proficio & AGES Credentialing <onboarding@resend.dev>',
-          to: cleanTo,
-          cc: cleanCc.length > 0 ? cleanCc : undefined,
-          subject: params.subject,
-          text: params.body,
-          html: formattedHtml,
         });
       }
 
       if (result?.data && result.data.id) {
         const sentAtPst = formatPstTimestamp();
-        const note = `Live Resend dispatch delivered to ${cleanTo.join(', ')}${cleanCc.length > 0 ? ` with CC: ${cleanCc.join(', ')}` : ''}.`;
+        const scheduledPstLabel = validScheduledAt ? formatPstTimestamp(new Date(validScheduledAt)) : '';
+        const note = validScheduledAt
+          ? `Created & scheduled in Resend for ${scheduledPstLabel} -> ${cleanTo.join(', ')}${cleanCc.length > 0 ? ` (CC: ${cleanCc.join(', ')})` : ''}.`
+          : `Live Resend dispatch delivered to ${cleanTo.join(', ')}${cleanCc.length > 0 ? ` with CC: ${cleanCc.join(', ')}` : ''}.`;
         const logEntry = {
           id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           resendId: result.data.id,
@@ -889,7 +909,8 @@ export const sendAesasEmail = async (params: {
           cc: cleanCc.join(', '),
           subject: params.subject,
           templateCode: params.templateCode,
-          status: 'sent',
+          status: validScheduledAt ? 'scheduled' : 'sent',
+          scheduledAt: validScheduledAt,
           simulated: false,
           note,
           details: note,
@@ -900,8 +921,8 @@ export const sendAesasEmail = async (params: {
         };
         aesasExecutionLogs.unshift(logEntry);
         persistAesasLogs();
-        console.log(`[AESAS Engine] Successfully sent live email via Resend to ${cleanTo.join(', ')}. ID: ${result.data.id}`);
-        return { success: true, resendId: result.data.id, simulated: false };
+        console.log(`[AESAS Engine] ${validScheduledAt ? 'Scheduled' : 'Sent'} email via Resend to ${cleanTo.join(', ')}. ID: ${result.data.id}`);
+        return { success: true, resendId: result.data.id, simulated: false, scheduled: Boolean(validScheduledAt) };
       } else {
         const errMsg = result?.error?.message || 'Resend API rejected email dispatch.';
         const sentAtPst = formatPstTimestamp();
@@ -926,7 +947,7 @@ export const sendAesasEmail = async (params: {
         };
         aesasExecutionLogs.unshift(logEntry);
         persistAesasLogs();
-        return { success: false, simulated: false, error: errMsg };
+        return { success: false, simulated: false, scheduled: Boolean(validScheduledAt), error: errMsg };
       }
     } catch (err: any) {
       const sentAtPst = formatPstTimestamp();
@@ -951,14 +972,14 @@ export const sendAesasEmail = async (params: {
       };
       aesasExecutionLogs.unshift(logEntry);
       persistAesasLogs();
-      return { success: false, simulated: false, error: err.message };
+      return { success: false, simulated: false, scheduled: Boolean(validScheduledAt), error: err.message };
     }
   } else {
     const simulatedId = `sim_nokey_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const recipientsDisplay = cleanTo.join(', ');
     const sentAtPst = formatPstTimestamp();
     const note =
-      'RESEND_API_KEY not configured. Configure a live Resend API key in AESAS Email Alerts settings to send real external emails.';
+      'RESEND_API_KEY not configured on server. Add RESEND_API_KEY in Vercel/server environment variables or AESAS Resend Config to send real emails.';
 
     const logEntry = {
       id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -979,7 +1000,7 @@ export const sendAesasEmail = async (params: {
     };
     aesasExecutionLogs.unshift(logEntry);
     persistAesasLogs();
-    return { success: true, resendId: simulatedId, simulated: true, error: note };
+    return { success: true, resendId: simulatedId, simulated: true, scheduled: Boolean(validScheduledAt), error: note };
   }
 };
 
@@ -991,15 +1012,11 @@ function renderAesasTemplateTokens(text: string, vars: Record<string, string>): 
   return out;
 }
 
-export const triggerAesasReminderNow = async (
-  reminderId: string,
-  options?: { manual?: boolean }
-): Promise<{ success: boolean; resendId?: string; simulated: boolean; error?: string }> => {
-  const item = aesasQueue.find((r) => r.id === reminderId);
-  if (!item) {
-    return { success: false, error: 'Scheduled reminder not found', simulated: false };
-  }
-
+function renderReminderMessage(item: AesasReminderItem): {
+  renderedSubject: string;
+  renderedBody: string;
+  cc: string;
+} {
   const template = aesasTemplates.find((t) => t.code === item.templateCode) || aesasTemplates[1];
   const entityLabel =
     item.entityId === 'ent-1'
@@ -1037,12 +1054,27 @@ export const triggerAesasReminderNow = async (
     recred_cycle_stage: 'Scheduled Reminder',
   };
 
-  const renderedSubject = renderAesasTemplateTokens(item.subject || template.subject, vars);
-  const renderedBody = renderAesasTemplateTokens(item.customBody || template.body, vars);
+  return {
+    renderedSubject: renderAesasTemplateTokens(item.subject || template.subject, vars),
+    renderedBody: renderAesasTemplateTokens(item.customBody || template.body, vars),
+    cc: item.cc || template.cc || aesasConfig.globalCcRoster.join(', '),
+  };
+}
+
+export const triggerAesasReminderNow = async (
+  reminderId: string,
+  options?: { manual?: boolean }
+): Promise<{ success: boolean; resendId?: string; simulated: boolean; error?: string }> => {
+  const item = aesasQueue.find((r) => r.id === reminderId);
+  if (!item) {
+    return { success: false, error: 'Scheduled reminder not found', simulated: false };
+  }
+
+  const { renderedSubject, renderedBody, cc } = renderReminderMessage(item);
 
   const result = await sendAesasEmail({
     to: item.recipientEmail,
-    cc: item.cc || template.cc || aesasConfig.globalCcRoster.join(', '),
+    cc,
     subject: renderedSubject,
     body: renderedBody,
     templateCode: item.templateCode,
@@ -1080,10 +1112,167 @@ export const triggerAesasReminderNow = async (
   return result;
 };
 
+/**
+ * Creates a reminder AND immediately interacts with Resend:
+ * - Due now or past (within 60s PST): dispatches immediately via Resend.
+ * - Future PST date/time: immediately sends a Resend confirmation email so the user gets
+ *   instant inbox delivery + immediate Resend Dashboard visibility, AND natively schedules
+ *   the future reminder inside Resend via `scheduledAt` (up to 30 days ahead) so Resend
+ *   delivers on time even on stateless Vercel serverless deployments.
+ */
+export const createAndDispatchAesasReminder = async (
+  reminder: Omit<AesasReminderItem, 'id' | 'createdAt' | 'consecutiveDays' | 'status'>
+): Promise<{
+  success: boolean;
+  reminder: AesasReminderItem;
+  mode: 'immediate' | 'scheduled_with_confirmation' | 'failed';
+  simulated: boolean;
+  resendId?: string;
+  confirmationSent: boolean;
+  confirmationResendId?: string;
+  resendScheduled: boolean;
+  scheduledResendId?: string;
+  scheduledAtUtc?: string | null;
+  error?: string;
+}> => {
+  const item = addAesasReminder(reminder);
+  const targetUtcIso = pstDateTimeToUtcIso(item.scheduledDate, item.scheduledTime);
+  const targetMs = targetUtcIso ? Date.parse(targetUtcIso) : NaN;
+  const nowMs = Date.now();
+  const isDueNow = isPstDateTimeDueNowOrPast(item.scheduledDate, item.scheduledTime, 60);
+
+  if (isDueNow || !Number.isFinite(targetMs)) {
+    const imm = await triggerAesasReminderNow(item.id, { manual: true });
+    return {
+      success: imm.success,
+      reminder: item,
+      mode: imm.success ? 'immediate' : 'failed',
+      simulated: imm.simulated,
+      resendId: imm.resendId,
+      confirmationSent: Boolean(imm.success && !imm.simulated),
+      confirmationResendId: imm.resendId,
+      resendScheduled: false,
+      scheduledAtUtc: targetUtcIso,
+      error: imm.error,
+    };
+  }
+
+  const { renderedSubject, renderedBody, cc } = renderReminderMessage(item);
+  const formattedPstSchedule = `${formatPstMMDDYYYY(item.scheduledDate, item.scheduledDate)} at ${normalizeHHMM(item.scheduledTime)} PST`;
+
+  // 1. Schedule natively in Resend via scheduledAt when within Resend's 30-day window
+  const maxResendScheduleMs = 30 * 24 * 60 * 60 * 1000;
+  let schedRes: { success: boolean; resendId?: string; simulated: boolean; scheduled?: boolean; error?: string } | null = null;
+  if (targetUtcIso && targetMs - nowMs <= maxResendScheduleMs) {
+    schedRes = await sendAesasEmail({
+      to: item.recipientEmail,
+      cc,
+      subject: renderedSubject,
+      body: renderedBody,
+      templateCode: item.templateCode,
+      scheduledAt: targetUtcIso,
+      metadata: {
+        action: 'SCHEDULED_REMINDER',
+        reminderId: item.id,
+        employeeId: item.employeeId,
+        payerId: item.payerId,
+        scheduledDate: item.scheduledDate,
+        scheduledTime: item.scheduledTime,
+      },
+    });
+  }
+
+  // 2. Always send an immediate confirmation email via Resend so user sees it right away in inbox & Resend Dashboard
+  const confirmationSubject = `[Reminder Set: ${formattedPstSchedule}] ${renderedSubject}`;
+  const confirmationBody = [
+    `CREDENTIALING REMINDER SCHEDULED (${formattedPstSchedule})`,
+    '',
+    `Your AESAS reminder has been registered and scheduled for automatic delivery on ${formattedPstSchedule}.`,
+    '',
+    `• Clinician / Employee: ${item.employeeName || 'Clinician'}`,
+    `• Insurance Payer: ${item.payerName || 'Insurance Panel'}`,
+    `• Recipient Email: ${item.recipientEmail}`,
+    `• Scheduled Delivery (PST): ${formattedPstSchedule}`,
+    schedRes?.success && !schedRes.simulated && schedRes.resendId
+      ? `• Resend Scheduled Delivery ID: ${schedRes.resendId}`
+      : '• Delivery Engine: Scheduled via AESAS Queue',
+    '',
+    '--- Scheduled Reminder Message ---',
+    renderedBody,
+  ].join('\n');
+
+  const confRes = await sendAesasEmail({
+    to: item.recipientEmail,
+    cc,
+    subject: confirmationSubject,
+    body: confirmationBody,
+    templateCode: item.templateCode,
+    metadata: {
+      action: 'REMINDER_CONFIRMATION',
+      reminderId: item.id,
+      employeeId: item.employeeId,
+      payerId: item.payerId,
+      scheduledDate: item.scheduledDate,
+      scheduledTime: item.scheduledTime,
+    },
+  });
+
+  const confirmationSent = Boolean(confRes.success && !confRes.simulated);
+  const resendScheduled = Boolean(schedRes?.success && !schedRes.simulated);
+  const isSimulated = Boolean(confRes.simulated || schedRes?.simulated);
+
+  item.confirmationResendId = confRes.resendId;
+  item.scheduledResendId = schedRes?.resendId;
+  item.resendScheduled = resendScheduled;
+  item.resendId = schedRes?.resendId || confRes.resendId;
+  item.lastDeliverySimulated = isSimulated;
+
+  if (!confRes.success && !schedRes?.success) {
+    const errMsg = confRes.error || schedRes?.error || 'Resend API failed to create reminder email.';
+    item.status = 'failed';
+    item.error = errMsg;
+    persistAesasQueue();
+    return {
+      success: false,
+      reminder: item,
+      mode: 'failed',
+      simulated: false,
+      confirmationSent: false,
+      resendScheduled: false,
+      scheduledAtUtc: targetUtcIso,
+      error: errMsg,
+    };
+  }
+
+  item.status = 'scheduled';
+  item.error = isSimulated ? confRes.error || schedRes?.error : undefined;
+  persistAesasQueue();
+
+  return {
+    success: true,
+    reminder: item,
+    mode: 'scheduled_with_confirmation',
+    simulated: isSimulated,
+    resendId: confRes.resendId || schedRes?.resendId,
+    confirmationSent,
+    confirmationResendId: confRes.resendId,
+    resendScheduled,
+    scheduledResendId: schedRes?.resendId,
+    scheduledAtUtc: targetUtcIso,
+    error: isSimulated
+      ? confRes.error || schedRes?.error
+      : !confirmationSent
+      ? confRes.error
+      : schedRes && !schedRes.success
+      ? schedRes.error
+      : undefined,
+  };
+};
+
 export const getAesasStatus = () => {
   const apiKey = getResendApiKey();
   const isResendConfigured = Boolean(apiKey && apiKey.startsWith('re_'));
-  const totalSent = aesasExecutionLogs.filter((l) => l.status === 'sent' || l.status === 'simulated').length;
+  const totalSent = aesasExecutionLogs.filter((l) => l.status === 'sent' || l.status === 'scheduled' || l.status === 'simulated').length;
   const totalFailed = aesasExecutionLogs.filter((l) => l.status === 'failed').length;
 
   return {
@@ -1101,6 +1290,8 @@ export const getAesasStatus = () => {
 };
 
 function isAesasReminderDueInPst(item: AesasReminderItem): boolean {
+  // Already natively scheduled in Resend Dashboard — do not duplicate from local interval
+  if (item.resendScheduled && !item.autoRepeatDaily) return false;
   const todayPst = getPstTodayKey();
   if (item.lastSentPstDate === todayPst) return false;
   const schedDateKey = toPstComparableDateKey(item.scheduledDate);

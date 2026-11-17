@@ -220,3 +220,43 @@ export function normalizeHHMM(timeStr?: string): string {
   const min = Math.max(0, Math.min(59, m));
   return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
 }
+
+/**
+ * Converts a calendar date (MM-DD-YYYY or YYYY-MM-DD) and wall-clock time (HH:mm)
+ * interpreted in America/Los_Angeles (PST/PDT) into an ISO-8601 UTC string.
+ * Runs two fixed-point iterations to resolve PST (-08:00) vs PDT (-07:00) DST boundaries.
+ */
+export function pstDateTimeToUtcIso(dateStr: string, timeHHMM?: string): string | null {
+  const cal = parseCalendarDate(dateStr);
+  if (!cal) return null;
+  const norm = normalizeHHMM(timeHHMM);
+  const [hourStr, minStr] = norm.split(':');
+  const hour = parseInt(hourStr || '9', 10);
+  const minute = parseInt(minStr || '0', 10);
+
+  const targetWallUtcMs = Date.UTC(cal.year, cal.month - 1, cal.day, hour, minute, 0);
+  let guessMs = targetWallUtcMs + 8 * 3600 * 1000;
+
+  for (let i = 0; i < 2; i++) {
+    const p = getPstNowParts(new Date(guessMs));
+    const actualWallUtcMs = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, 0);
+    const diffMs = targetWallUtcMs - actualWallUtcMs;
+    if (diffMs === 0) break;
+    guessMs += diffMs;
+  }
+
+  return new Date(guessMs).toISOString();
+}
+
+export function isPstDateTimeDueNowOrPast(
+  dateStr: string,
+  timeHHMM?: string,
+  graceSeconds = 60
+): boolean {
+  const utcIso = pstDateTimeToUtcIso(dateStr, timeHHMM);
+  if (!utcIso) return true;
+  const targetMs = Date.parse(utcIso);
+  if (!Number.isFinite(targetMs)) return true;
+  return targetMs <= Date.now() + graceSeconds * 1000;
+}
+

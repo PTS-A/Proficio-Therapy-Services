@@ -38,7 +38,7 @@ import { canUserEdit, canViewEntity, canViewProvider, isCredentialingStaffAccoun
 import { saveDocument, deleteDocument } from '../../lib/databaseBridge';
 import { MultiSelectDropdown, MultiSelectOption } from '../common/MultiSelectDropdown';
 import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
-import { formatDateMMDDYYYY, formatDateTimeMMDDYYYY, getTodayMMDDYYYY, getNowDateTimeMMDDYYYY, getNowPstTimeHHMM, toComparableDateKey } from '../../utils/dateFormat';
+import { formatDateMMDDYYYY, formatDateTimeMMDDYYYY, getNowDateTimeMMDDYYYY, toComparableDateKey } from '../../utils/dateFormat';
 import { AnimatedSuccessModal } from '../common/AnimatedSuccessModal';
 import { CatalightLockModal } from './CatalightLockModal';
 import { 
@@ -711,7 +711,7 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     });
   };
 
-  // Schedule or Send Reminder via AESAS Engine (PST)
+  // Schedule or Send Reminder via AESAS + Resend Engine (PST)
   const handleSendReminder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reminderModal) return;
@@ -725,90 +725,35 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     setReminderModal((prev) => (prev ? { ...prev, recipientEmail: cleanRecipient, isSending: true } : null));
 
     try {
-      const scheduledDateKey = toComparableDateKey(reminderModal.reminderDate);
-      const todayPstKey = toComparableDateKey(getTodayMMDDYYYY());
-      const nowPstTime = getNowPstTimeHHMM();
       const targetTime = reminderModal.reminderTime || '09:00';
-      const isFutureSchedule = Boolean(
-        scheduledDateKey &&
-          (scheduledDateKey > todayPstKey || (scheduledDateKey === todayPstKey && targetTime > nowPstTime))
-      );
-
-      if (isFutureSchedule) {
-        const queueRes = await safeFetchJson('/api/aesas/queue', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            templateCode: 'pending_reminder',
-            recipientEmail: cleanRecipient,
-            subject: reminderModal.subject,
-            customBody: reminderModal.body,
-            scheduledDate: reminderModal.reminderDate,
-            scheduledTime: targetTime,
-            employeeId: reminderModal.provider.id,
-            employeeName: `${reminderModal.provider.firstName} ${reminderModal.provider.lastName}`,
-            payerId: reminderModal.payer.id,
-            payerName: reminderModal.payer.name,
-            entityId: reminderModal.provider.primaryEntityId || 'ent-1',
-            responsiblePerson: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
-            createdBy: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
-            autoRepeatDaily: false,
-          }),
-        });
-
-        if (!queueRes.success || queueRes.data?.success === false) {
-          throw new Error(queueRes.error || queueRes.data?.error || 'Failed to schedule reminder in AESAS queue');
-        }
-
-        const newLog: MatrixReminderLog = {
-          id: `rem-${Date.now()}`,
-          providerId: reminderModal.provider.id,
-          providerName: `${reminderModal.provider.firstName} ${reminderModal.provider.lastName}`,
-          payerId: reminderModal.payer.id,
-          payerName: reminderModal.payer.name,
-          recipientEmail: cleanRecipient,
-          reminderDate: reminderModal.reminderDate,
-          reminderTime: targetTime,
-          sentAt: new Date().toISOString(),
-          sentBy: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
-          status: 'Scheduled',
-        };
-        setReminderLogs((prev) => [newLog, ...prev]);
-
-        setSuccessInfo({
-          title: 'AESAS Automated Reminder Scheduled (PST)',
-          message: `Reminder queued for ${cleanRecipient} on ${reminderModal.reminderDate} at ${targetTime} PST.`,
-        });
-        setShowSuccessModal(true);
-        setReminderModal(null);
-        addToast(`Reminder scheduled in AESAS for ${reminderModal.reminderDate} at ${targetTime} PST.`, 'success');
-        return;
-      }
-
-      const sendRes = await safeFetchJson('/api/aesas/send', {
+      const queueRes = await safeFetchJson('/api/aesas/queue', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          to: cleanRecipient,
+          templateCode: 'pending_reminder',
+          recipientEmail: cleanRecipient,
           subject: reminderModal.subject,
-          body: reminderModal.body,
-          templateCode: 'matrix_reminder',
-          metadata: {
-            providerId: reminderModal.provider.id,
-            payerId: reminderModal.payer.id,
-            reminderDate: reminderModal.reminderDate,
-            reminderTime: targetTime,
-            initiatedBy: currentAccount?.name || currentUser.name,
-          },
+          customBody: reminderModal.body,
+          scheduledDate: reminderModal.reminderDate,
+          scheduledTime: targetTime,
+          employeeId: reminderModal.provider.id,
+          employeeName: `${reminderModal.provider.firstName} ${reminderModal.provider.lastName}`,
+          payerId: reminderModal.payer.id,
+          payerName: reminderModal.payer.name,
+          entityId: reminderModal.provider.primaryEntityId || 'ent-1',
+          responsiblePerson: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
+          createdBy: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
+          autoRepeatDaily: false,
         }),
       });
 
-      const resData = sendRes.data || {};
-      const isOk = Boolean(sendRes.success && resData.success !== false);
+      const resData = queueRes.data || {};
+      const isOk = Boolean(queueRes.success && resData.success !== false);
       const isSimulated = Boolean(isOk && resData.simulated);
+      const isImmediate = resData.mode === 'immediate';
 
       const newLog: MatrixReminderLog = {
-        id: `rem-${Date.now()}`,
+        id: resData.reminder?.id || `rem-${Date.now()}`,
         providerId: reminderModal.provider.id,
         providerName: `${reminderModal.provider.firstName} ${reminderModal.provider.lastName}`,
         payerId: reminderModal.payer.id,
@@ -818,30 +763,50 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         reminderTime: targetTime,
         sentAt: new Date().toISOString(),
         sentBy: currentAccount?.name || currentUser.name || 'Credentialing Specialist',
-        status: !isOk ? 'Failed' : isSimulated ? 'Simulated' : 'Sent',
-        messageId: resData.resendId,
-        failureReason: sendRes.error || resData.error,
+        status: !isOk ? 'Failed' : isSimulated ? 'Simulated' : isImmediate ? 'Sent' : 'Scheduled',
+        messageId: resData.scheduledResendId || resData.confirmationResendId || resData.resendId,
+        failureReason: !isOk || isSimulated ? (queueRes.error || resData.error) : undefined,
       };
-
       setReminderLogs((prev) => [newLog, ...prev]);
 
       if (!isOk) {
-        throw new Error(sendRes.error || resData.error || 'Failed to send reminder email via Resend');
+        throw new Error(queueRes.error || resData.error || 'Failed to dispatch reminder email via Resend');
       }
 
+      if (isSimulated) {
+        setSuccessInfo({
+          title: 'Email Key Missing on Server (Simulated)',
+          message:
+            resData.error ||
+            `Reminder saved locally for ${cleanRecipient}, but RESEND_API_KEY is not configured on this deployment so no real email was sent.`,
+        });
+        setShowSuccessModal(true);
+        setReminderModal(null);
+        addToast('RESEND_API_KEY not configured on server — logged in simulation mode.', 'error');
+        return;
+      }
+
+      const scheduleDeliveryNote = resData.resendScheduled
+        ? `Scheduled directly in Resend Dashboard (ID: ${resData.scheduledResendId}) for ${reminderModal.reminderDate} at ${targetTime} PST.`
+        : `Queued in AESAS for ${reminderModal.reminderDate} at ${targetTime} PST.`;
+
+      const confirmationNote = resData.confirmationSent
+        ? ` An immediate confirmation email was also sent to ${cleanRecipient} (ID: ${resData.confirmationResendId}).`
+        : '';
+
       setSuccessInfo({
-        title: isSimulated ? 'Reminder Logged (Simulation Mode)' : 'AESAS Reminder Dispatched Live',
-        message: isSimulated
-          ? `Simulated dispatch recorded for ${cleanRecipient}. Configure your Resend API key in AESAS Alerts for live mail delivery.`
-          : `Email reminder successfully dispatched via Resend to ${cleanRecipient}.`,
+        title: isImmediate ? 'AESAS Reminder Dispatched Live' : 'Reminder Confirmation Sent & Scheduled in Resend',
+        message: isImmediate
+          ? `Email reminder successfully dispatched via Resend to ${cleanRecipient}${resData.resendId ? ` (ID: ${resData.resendId})` : ''}.`
+          : `${scheduleDeliveryNote}${confirmationNote}`,
       });
       setShowSuccessModal(true);
       setReminderModal(null);
       addToast(
-        isSimulated
-          ? 'Simulated dispatch recorded (configure Resend API Key in AESAS Alerts for live email).'
-          : 'Automated reminder successfully dispatched via Resend.',
-        isSimulated ? 'info' : 'success'
+        isImmediate
+          ? `Reminder dispatched live via Resend to ${cleanRecipient}.`
+          : `Confirmation sent to ${cleanRecipient} & scheduled in Resend for ${reminderModal.reminderDate} ${targetTime} PST.`,
+        'success'
       );
     } catch (err: any) {
       addToast(err?.message || 'Failed to dispatch reminder', 'error');
@@ -2139,6 +2104,11 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                       <div className="text-slate-600 text-[11px]">
                         Recipient: <strong className="text-slate-800">{log.recipientEmail}</strong> &bull; Scheduled For: {log.reminderDate || 'Immediate'} at {log.reminderTime || '09:00'} PST
                       </div>
+                      {log.messageId && (
+                        <div className="text-[10px] font-mono text-slate-500">
+                          Resend ID: {log.messageId}
+                        </div>
+                      )}
                       {log.failureReason && (
                         <div className="text-[10px] text-rose-600">{log.failureReason}</div>
                       )}
@@ -2158,6 +2128,8 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                             sl.status === 'sent'
                               ? 'bg-emerald-100 text-emerald-800'
+                              : sl.status === 'scheduled'
+                              ? 'bg-amber-100 text-amber-800'
                               : sl.status === 'simulated'
                               ? 'bg-blue-100 text-blue-800'
                               : 'bg-rose-100 text-rose-800'
@@ -2168,6 +2140,11 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                         <div className="text-slate-600 text-[11px]">
                           To: <strong className="text-slate-800">{sl.recipientEmail || sl.to || '—'}</strong>
                         </div>
+                        {sl.resendId && (
+                          <div className="text-[10px] font-mono text-slate-500">
+                            Resend ID: {sl.resendId}
+                          </div>
+                        )}
                         {(sl.error || sl.note) && (
                           <div className={`text-[10px] ${sl.status === 'failed' || sl.error ? 'text-rose-600' : 'text-slate-500'}`}>
                             {sl.error || sl.note}

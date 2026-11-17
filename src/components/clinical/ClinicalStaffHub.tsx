@@ -556,36 +556,27 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(aesasPayload),
       });
-      const queueData = queueResp.data;
-      if (!queueResp.success || !queueData?.reminder) {
-        throw new Error(queueResp.error || queueData?.error || 'Failed to register alert in AESAS queue');
+      const queueData = queueResp.data || {};
+      if (!queueResp.success || queueData.success === false || !queueData.reminder) {
+        throw new Error(queueResp.error || queueData?.error || 'Failed to register alert in AESAS + Resend');
       }
 
-      // Immediately run due-only processor in case scheduled date/time in PST is now or earlier
-      const procResp = await safeFetchJson('/api/aesas/process', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ onlyDue: true }),
-      });
-      const procData = procResp.data;
-      const reminderId = queueData.reminder?.id;
-      const sentItem = Array.isArray(procData?.results)
-        ? procData.results.find((r: any) => (r.id && r.id === reminderId) || (r.reminderId && r.reminderId === reminderId))
-        : null;
-
-      if (sentItem) {
-        if (!sentItem.success) {
-          throw new Error(sentItem.error || 'Reminder was due now but failed to deliver via Resend');
-        }
+      if (queueData.simulated) {
         addToast(
-          sentItem.simulated
-            ? `Reminder due now was logged in simulation mode for ${aesasPayload.recipientEmail}. Set your Resend API Key in AESAS Alerts to send real email.`
-            : `AESAS Reminder dispatched live via Resend to ${aesasPayload.recipientEmail}.`,
-          sentItem.simulated ? 'info' : 'success'
+          queueData.error ||
+            `Reminder saved locally for ${aesasPayload.recipientEmail}, but RESEND_API_KEY is missing on server so no email was sent.`,
+          'error'
+        );
+      } else if (queueData.mode === 'immediate') {
+        addToast(
+          `AESAS Reminder dispatched live via Resend to ${aesasPayload.recipientEmail}${queueData.resendId ? ` (ID: ${queueData.resendId})` : ''}.`,
+          'success'
         );
       } else {
         addToast(
-          `AESAS Alert Scheduled: Reminder queued for ${inputs.date} at ${inputs.time} PST to ${aesasPayload.recipientEmail}.`,
+          queueData.resendScheduled
+            ? `Confirmation sent to ${aesasPayload.recipientEmail} & scheduled in Resend for ${inputs.date} ${inputs.time} PST.`
+            : `Confirmation sent via Resend to ${aesasPayload.recipientEmail}; alert queued for ${inputs.date} ${inputs.time} PST.`,
           'success'
         );
       }

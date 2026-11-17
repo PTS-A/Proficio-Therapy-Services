@@ -77,6 +77,9 @@ interface AesasQueueItem {
   lastAttemptAt?: string;
   lastSentPstDate?: string;
   lastDeliverySimulated?: boolean;
+  resendScheduled?: boolean;
+  scheduledResendId?: string;
+  confirmationResendId?: string;
   error?: string;
 }
 
@@ -86,7 +89,7 @@ interface AesasLogEntry {
   templateCode: string;
   recipientEmail: string;
   subject: string;
-  status: 'sent' | 'simulated' | 'failed';
+  status: 'sent' | 'scheduled' | 'simulated' | 'failed';
   resendId?: string;
   error?: string;
   details?: string;
@@ -1125,15 +1128,22 @@ export const AesasAlertsView: React.FC = () => {
                     </td>
 
                     <td className="py-3.5 px-4 text-center">
-                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold ${
-                        item.status === 'sent'
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : item.status === 'failed'
-                          ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                          : 'bg-amber-50 text-amber-700 border border-amber-200'
-                      }`}>
-                        {item.status.toUpperCase()}
-                      </span>
+                      <div className="flex flex-col items-center gap-1">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold ${
+                          item.status === 'sent'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : item.status === 'failed'
+                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                            : 'bg-amber-50 text-amber-700 border border-amber-200'
+                        }`}>
+                          {item.status.toUpperCase()}
+                        </span>
+                        {item.resendScheduled && (
+                          <span className="text-[9px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.2 rounded border border-blue-200">
+                            Resend Scheduled
+                          </span>
+                        )}
+                      </div>
                     </td>
 
                     <td className="py-3.5 px-4 text-right">
@@ -1232,6 +1242,8 @@ export const AesasAlertsView: React.FC = () => {
                       <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
                         log.status === 'sent'
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : log.status === 'scheduled'
+                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
                           : log.status === 'simulated'
                           ? 'bg-blue-50 text-blue-700 border border-blue-200'
                           : 'bg-rose-50 text-rose-700 border border-rose-200'

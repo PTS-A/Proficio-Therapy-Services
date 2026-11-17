@@ -58,6 +58,7 @@ import {
   clearAesasLogs,
   deleteAesasReminder,
   triggerAesasReminderNow,
+  createAndDispatchAesasReminder,
   sendAesasEmail,
   sendAesasOnboardingEmail,
   sendAesasMonthlyExpirationDigest,
@@ -2125,17 +2126,17 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.post(['/api/aesas/queue', '/api/aesas/queue/'], (req, res) => {
+  app.post(['/api/aesas/queue', '/api/aesas/queue/'], async (req, res) => {
     try {
       const body = req.body || {};
       const email = String(body.recipientEmail || '').trim();
       if (!email || !email.includes('@')) {
         return res.status(400).json({ success: false, error: 'A valid recipient email address is required to schedule a reminder.' });
       }
-      const item = addAesasReminder(body);
-      res.json({ success: true, reminder: item });
+      const dispatchResult = await createAndDispatchAesasReminder(body);
+      return res.status(200).json(dispatchResult);
     } catch (err: any) {
-      res.status(400).json({ success: false, error: err?.message || 'Failed to schedule AESAS reminder' });
+      return res.status(400).json({ success: false, error: err?.message || 'Failed to schedule AESAS reminder' });
     }
   });
 

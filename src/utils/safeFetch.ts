@@ -35,6 +35,16 @@ export async function safeParseResponse<T = any>(
   // Handle empty bodies (0 bytes, 204 No Content, empty 200)
   if (!text || !text.trim()) {
     if (!ok) {
+      if (status === 405) {
+        return {
+          success: false,
+          data: null,
+          error:
+            'HTTP 405: This URL is serving static files without the Express API server. Please open/refresh the live app preview or re-publish the app so the Node backend handles /api/aesas/* email requests.',
+          status,
+          ok,
+        };
+      }
       return {
         success: false,
         data: null,

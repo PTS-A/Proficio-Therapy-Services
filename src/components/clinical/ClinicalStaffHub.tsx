@@ -38,6 +38,7 @@ import { LegalEntity, Provider, Payer, ProviderPayerEnrollment } from '../../typ
 import { DeleteStaffSafetyModal } from '../modals/DeleteStaffSafetyModal';
 import { canUserEdit, canViewEntity, canViewProvider } from '../../utils/rbac';
 import { ManageInsurancesView } from '../insurance/ManageInsurancesView';
+import { AnimatedSuccessModal } from '../common/AnimatedSuccessModal';
 import { CatalightLockModal } from '../insurance/CatalightLockModal';
 import { 
   isCatalightPayer, 
@@ -111,6 +112,11 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
   }, [currentAccount, eligibleAccountRecipients]);
 
   const [showCatalightLockModal, setShowCatalightLockModal] = useState(false);
+  const [success360Modal, setSuccess360Modal] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+  }>({ isOpen: false, title: '', message: '' });
 
   // Deletion modal state
   const [deleteModalStaff, setDeleteModalStaff] = useState<Provider | null>(null);
@@ -828,6 +834,11 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
       if (selectedEntityId && edit360Form.primaryEntityId && edit360Form.primaryEntityId !== selectedEntityId) {
         setSelectedEntityId(edit360Form.primaryEntityId);
       }
+      setSuccess360Modal({
+        isOpen: true,
+        title: 'Employee 360 Saved',
+        message: `All profile updates for ${edit360Form.firstName} ${edit360Form.lastName} (${edit360Form.providerType}) have been saved to Supabase.`,
+      });
       addToast(`Employee 360 card successfully saved to Supabase for ${edit360Form.firstName} ${edit360Form.lastName}.`, 'success');
     } catch (err: any) {
       addToast(err.message || 'Failed to update Employee 360 card in Supabase', 'error');
@@ -2989,6 +3000,15 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
       <CatalightLockModal
         isOpen={showCatalightLockModal}
         onClose={() => setShowCatalightLockModal(false)}
+      />
+
+      {/* Animated Checkmark Confirmation Modal on Save */}
+      <AnimatedSuccessModal
+        isOpen={success360Modal.isOpen}
+        onClose={() => setSuccess360Modal((prev) => ({ ...prev, isOpen: false }))}
+        title={success360Modal.title}
+        message={success360Modal.message}
+        autoCloseMs={2600}
       />
     </div>
   );

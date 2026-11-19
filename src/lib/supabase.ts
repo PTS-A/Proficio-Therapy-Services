@@ -451,6 +451,14 @@ function toPostgresRow(collectionName: string, item: any): any {
   const validCols = new Set(TABLE_COLUMNS[tableName] || []);
   const mapped: Record<string, any> = {};
 
+  if (tableName === 'employees') {
+    mapped.raw_profile = item;
+  } else if (tableName === 'clinical_staff') {
+    mapped.raw_data = item;
+  } else if (tableName === 'credentialing_records') {
+    mapped.raw_record = item;
+  }
+
   const dateColumns = new Set([
     'license_expiration', 'start_date', 'caqh_reattestation_date', 'intake_date', 
     'submission_date', 'approval_date', 'effective_date', 'expiration_date', 
@@ -459,25 +467,34 @@ function toPostgresRow(collectionName: string, item: any): any {
     'date', 'next_follow_up_date'
   ]);
 
-  // Map each property to snake_case if valid in the target schema
+  const formatColVal = (snake: string, val: any) => {
+    if (!dateColumns.has(snake)) return val;
+    if (val === '' || val === null || val === undefined) return null;
+    const isoKey = toComparableDateKey(val);
+    return isoKey || null;
+  };
+
+  // Pass 1: Map snake_case properties first
   for (const [key, val] of Object.entries(item)) {
     if (tableName === 'providers' && (key === 'contractInfo' || key === 'contract_info')) {
       continue;
     }
     const snake = camelToSnake(key);
-    let finalVal = val;
-    if (dateColumns.has(snake)) {
-      if (val === '' || val === null || val === undefined) {
-        finalVal = null;
-      } else {
-        const isoKey = toComparableDateKey(val);
-        finalVal = isoKey || null;
-      }
+    if (key === snake && validCols.has(snake)) {
+      mapped[snake] = formatColVal(snake, val);
     }
-    if (validCols.has(snake)) {
-      mapped[snake] = finalVal;
-    } else if (validCols.has(key)) {
-      mapped[key] = finalVal;
+  }
+
+  // Pass 2: Map camelCase properties (authoritative UI state) so they ALWAYS win over stale snake_case clones
+  for (const [key, val] of Object.entries(item)) {
+    if (tableName === 'providers' && (key === 'contractInfo' || key === 'contract_info')) {
+      continue;
+    }
+    const snake = camelToSnake(key);
+    if (key !== snake && validCols.has(snake)) {
+      mapped[snake] = formatColVal(snake, val);
+    } else if (key !== snake && validCols.has(key)) {
+      mapped[key] = formatColVal(key, val);
     }
   }
 

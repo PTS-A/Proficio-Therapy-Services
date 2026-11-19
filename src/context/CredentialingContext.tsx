@@ -362,8 +362,8 @@ interface CredentialingContextType {
 
   // Provider CRUD
   addProvider: (providerData: Omit<Provider, 'id' | 'createdAt' | 'updatedAt' | 'documents'>) => Provider;
-  updateProvider: (id: string, updates: Partial<Provider>) => void;
-  updateProviderCredentialing: (id: string, updates: Partial<Provider>) => void;
+  updateProvider: (id: string, updates: Partial<Provider>) => Promise<void>;
+  updateProviderCredentialing: (id: string, updates: Partial<Provider>) => Promise<void>;
   deleteProvider: (id: string) => void;
   addProviderCommentLog: (providerId: string, log: Omit<ProviderCommentLog, 'id' | 'timestamp' | 'authorId' | 'authorName' | 'authorRole'>) => void;
   addProviderDocument: (providerId: string, doc: Omit<DocumentItem, 'id' | 'uploadDate'>) => void;
@@ -3664,16 +3664,16 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
     return newProvider;
   };
 
-  const updateProvider = (id: string, updates: Partial<Provider>) => {
+  const updateProvider = async (id: string, updates: Partial<Provider>): Promise<void> => {
     // Catalight Specialization Restriction check (dynamic Supabase lock config)
     const prov = providers.find((p) => p.id === id);
     if (prov) {
       const isEligible = isPermittedCatalightSpecialization(
         {
           specialization: (prov as any).specialization,
-          disciplines: prov.disciplines,
-          providerType: prov.providerType,
-          credentials: prov.credentials,
+          disciplines: updates.disciplines ?? prov.disciplines,
+          providerType: (updates.providerType ?? prov.providerType) as any,
+          credentials: updates.credentials ?? prov.credentials,
         },
         catalightLockConfig
       );
@@ -3706,18 +3706,19 @@ export const CredentialingProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     }
 
+    const nowIso = new Date().toISOString();
+    const updatedProvider: Provider = prov
+      ? { ...prov, ...updates, updatedAt: nowIso }
+      : ({ id, ...updates, updatedAt: nowIso } as Provider);
+
     setProviders((prev) => {
-      const next = prev.map((p) => {
-        if (p.id === id) {
-          const updated = { ...p, ...updates, updatedAt: getTodayMMDDYYYY() };
-          saveDocument('providers', id, updated).catch(console.error);
-          return updated;
-        }
-        return p;
-      });
+      const next = prev.map((p) => (p.id === id ? { ...p, ...updates, updatedAt: nowIso } : p));
       safeStorage.setItem('cred_providers', JSON.stringify(next));
+      safeStorage.setItem('pts_supabase_cache_providers', JSON.stringify(next));
       return next;
     });
+
+    await saveDocument('providers', id, updatedProvider);
 
 
     // If payer enrollments are updated, synchronize with records so dashboard counts update automatically

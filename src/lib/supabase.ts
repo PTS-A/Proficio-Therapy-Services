@@ -451,35 +451,6 @@ function toPostgresRow(collectionName: string, item: any): any {
   const validCols = new Set(TABLE_COLUMNS[tableName] || []);
   const mapped: Record<string, any> = {};
 
-  // Store complete objects in JSONB columns for 100% schema fidelity
-  if (tableName === 'employees') {
-    mapped.raw_profile = item;
-  } else if (tableName === 'clinical_staff') {
-    mapped.raw_data = item;
-  } else if (tableName === 'credentialing_records') {
-    mapped.raw_record = item;
-  } else if (tableName === 'providers') {
-    mapped.contract_info = {
-      ...(typeof item.contractInfo === 'object' ? item.contractInfo : {}),
-      additionalLocationIds: Array.isArray(item.additionalLocationIds) ? item.additionalLocationIds : [],
-      taxonomy: item.taxonomy || '',
-      specialty: item.specialty || '',
-      notes: item.notes || '',
-      region: item.region || (item.contractInfo?.region || ''),
-      bcbaCertificationNumber: item.bcbaCertificationNumber || (item.contractInfo?.bcbaCertificationNumber || ''),
-      bcbaEffectiveDate: item.bcbaEffectiveDate || (item.contractInfo?.bcbaEffectiveDate || ''),
-      bcbaExpiryDate: item.bcbaExpiryDate || (item.contractInfo?.bcbaExpiryDate || ''),
-      rbtCertificationNumber: item.rbtCertificationNumber || (item.contractInfo?.rbtCertificationNumber || ''),
-      rbtEffectiveDate: item.rbtEffectiveDate || (item.contractInfo?.rbtEffectiveDate || ''),
-      rbtExpiryDate: item.rbtExpiryDate || (item.contractInfo?.rbtExpiryDate || ''),
-      role: item.role || (item.contractInfo?.role || ''),
-      utStateLicense: item.utStateLicense || item.utahLicenseNumber || '',
-      utahLicenseNumber: item.utahLicenseNumber || item.utStateLicense || '',
-      isUtah: Boolean(item.isUtah || item.licenseState === 'UT' || item.utStateLicense || item.utahLicenseNumber),
-      primaryEntityId: item.primaryEntityId || 'ent-1',
-    };
-  }
-
   const dateColumns = new Set([
     'license_expiration', 'start_date', 'caqh_reattestation_date', 'intake_date', 
     'submission_date', 'approval_date', 'effective_date', 'expiration_date', 
@@ -490,6 +461,9 @@ function toPostgresRow(collectionName: string, item: any): any {
 
   // Map each property to snake_case if valid in the target schema
   for (const [key, val] of Object.entries(item)) {
+    if (tableName === 'providers' && (key === 'contractInfo' || key === 'contract_info')) {
+      continue;
+    }
     const snake = camelToSnake(key);
     let finalVal = val;
     if (dateColumns.has(snake)) {
@@ -510,6 +484,101 @@ function toPostgresRow(collectionName: string, item: any): any {
   // Ensure id is set
   if (item.id) {
     mapped.id = item.id;
+  }
+
+  if (tableName === 'providers') {
+    const existingContract =
+      typeof item.contractInfo === 'object' && item.contractInfo !== null ? item.contractInfo : {};
+    mapped.contract_info = {
+      ...existingContract,
+      additionalLocationIds: Array.isArray(item.additionalLocationIds)
+        ? item.additionalLocationIds
+        : existingContract.additionalLocationIds || [],
+      taxonomy: item.taxonomy !== undefined ? item.taxonomy : existingContract.taxonomy || '',
+      specialty: item.specialty !== undefined ? item.specialty : existingContract.specialty || '',
+      notes: item.notes !== undefined ? item.notes : existingContract.notes || '',
+      region: item.region !== undefined ? item.region : existingContract.region || '',
+      bcbaCertificationNumber:
+        item.bcbaCertificationNumber !== undefined
+          ? item.bcbaCertificationNumber
+          : existingContract.bcbaCertificationNumber || '',
+      bcbaEffectiveDate:
+        item.bcbaEffectiveDate !== undefined
+          ? item.bcbaEffectiveDate
+          : existingContract.bcbaEffectiveDate || '',
+      bcbaExpiryDate:
+        item.bcbaExpiryDate !== undefined ? item.bcbaExpiryDate : existingContract.bcbaExpiryDate || '',
+      rbtCertificationNumber:
+        item.rbtCertificationNumber !== undefined
+          ? item.rbtCertificationNumber
+          : existingContract.rbtCertificationNumber || '',
+      rbtEffectiveDate:
+        item.rbtEffectiveDate !== undefined
+          ? item.rbtEffectiveDate
+          : existingContract.rbtEffectiveDate || '',
+      rbtExpiryDate:
+        item.rbtExpiryDate !== undefined ? item.rbtExpiryDate : existingContract.rbtExpiryDate || '',
+      role: item.role !== undefined ? item.role : existingContract.role || '',
+      utStateLicense:
+        item.utStateLicense !== undefined
+          ? item.utStateLicense
+          : item.utahLicenseNumber ?? existingContract.utStateLicense ?? '',
+      utahLicenseNumber:
+        item.utahLicenseNumber !== undefined
+          ? item.utahLicenseNumber
+          : item.utStateLicense ?? existingContract.utahLicenseNumber ?? '',
+      isUtah: Boolean(item.isUtah || item.licenseState === 'UT' || item.utStateLicense || item.utahLicenseNumber),
+      primaryEntityId: item.primaryEntityId || existingContract.primaryEntityId || 'ent-1',
+      primaryLocationId:
+        item.primaryLocationId !== undefined
+          ? item.primaryLocationId
+          : existingContract.primaryLocationId || '',
+      dba: item.dba !== undefined ? item.dba : existingContract.dba || '',
+      employmentStatus:
+        item.employmentStatus !== undefined
+          ? item.employmentStatus
+          : existingContract.employmentStatus || 'Active',
+      contractStatus:
+        item.contractStatus !== undefined
+          ? item.contractStatus
+          : existingContract.contractStatus || '',
+      startDate: item.startDate !== undefined ? item.startDate : existingContract.startDate || '',
+      serviceTypes: Array.isArray(item.serviceTypes)
+        ? item.serviceTypes
+        : existingContract.serviceTypes || ['In-Clinic', 'In-Home'],
+      lastAttestationDate:
+        item.lastAttestationDate !== undefined
+          ? item.lastAttestationDate
+          : existingContract.lastAttestationDate || '',
+      nextAttestationDate:
+        item.nextAttestationDate !== undefined
+          ? item.nextAttestationDate
+          : existingContract.nextAttestationDate || '',
+      contactAddress:
+        item.contactAddress !== undefined
+          ? item.contactAddress
+          : existingContract.contactAddress || '',
+      documentLinks: Array.isArray(item.documentLinks)
+        ? item.documentLinks
+        : existingContract.documentLinks || [],
+      commentLogs: Array.isArray(item.commentLogs)
+        ? item.commentLogs
+        : existingContract.commentLogs || [],
+      npiRequired: item.npiRequired !== undefined ? item.npiRequired : existingContract.npiRequired,
+      npiVerified: item.npiVerified !== undefined ? item.npiVerified : existingContract.npiVerified,
+    };
+
+    if (mapped.employee_id === '' || mapped.employee_id === undefined) {
+      mapped.employee_id = null;
+    }
+    if (mapped.npi === '' || mapped.npi === undefined) {
+      mapped.npi = null;
+    }
+    // Always write valid ISO-8601 TIMESTAMPTZ for Postgres
+    mapped.updated_at = new Date().toISOString();
+    if (mapped.created_at && !/^\d{4}-\d{2}-\d{2}T/.test(String(mapped.created_at))) {
+      delete mapped.created_at;
+    }
   }
 
   // User and Employee field mapping
@@ -631,32 +700,47 @@ function fromPostgresRow(collectionName: string, row: any): any {
   }
 
   // Provider additional location ids and custom fields unpack
+  if (tableName === 'providers') {
+    result.npi = row.npi ?? result.npi ?? '';
+  }
   if (tableName === 'providers' && row.contract_info && typeof row.contract_info === 'object') {
-    if (row.contract_info.additionalLocationIds) {
-      result.additionalLocationIds = row.contract_info.additionalLocationIds;
+    const ci = row.contract_info;
+    if (ci.additionalLocationIds) result.additionalLocationIds = ci.additionalLocationIds;
+    if (ci.region !== undefined) result.region = ci.region;
+    if (ci.bcbaCertificationNumber !== undefined) result.bcbaCertificationNumber = ci.bcbaCertificationNumber;
+    if (ci.bcbaEffectiveDate !== undefined) result.bcbaEffectiveDate = ci.bcbaEffectiveDate;
+    if (ci.bcbaExpiryDate !== undefined) result.bcbaExpiryDate = ci.bcbaExpiryDate;
+    if (ci.rbtCertificationNumber !== undefined) result.rbtCertificationNumber = ci.rbtCertificationNumber;
+    if (ci.rbtEffectiveDate !== undefined) result.rbtEffectiveDate = ci.rbtEffectiveDate;
+    if (ci.rbtExpiryDate !== undefined) result.rbtExpiryDate = ci.rbtExpiryDate;
+    if (ci.role !== undefined) result.role = ci.role;
+    if (ci.utStateLicense !== undefined) result.utStateLicense = ci.utStateLicense;
+    if (ci.utahLicenseNumber !== undefined) {
+      result.utahLicenseNumber = ci.utahLicenseNumber;
+      if (!result.utStateLicense) result.utStateLicense = ci.utahLicenseNumber;
     }
-    if (row.contract_info.region) result.region = row.contract_info.region;
-    if (row.contract_info.bcbaCertificationNumber) result.bcbaCertificationNumber = row.contract_info.bcbaCertificationNumber;
-    if (row.contract_info.bcbaEffectiveDate) result.bcbaEffectiveDate = row.contract_info.bcbaEffectiveDate;
-    if (row.contract_info.bcbaExpiryDate) result.bcbaExpiryDate = row.contract_info.bcbaExpiryDate;
-    if (row.contract_info.rbtCertificationNumber) result.rbtCertificationNumber = row.contract_info.rbtCertificationNumber;
-    if (row.contract_info.rbtEffectiveDate) result.rbtEffectiveDate = row.contract_info.rbtEffectiveDate;
-    if (row.contract_info.rbtExpiryDate) result.rbtExpiryDate = row.contract_info.rbtExpiryDate;
-    if (row.contract_info.role) result.role = row.contract_info.role;
-    if (row.contract_info.utStateLicense) result.utStateLicense = row.contract_info.utStateLicense;
-    if (row.contract_info.utahLicenseNumber) {
-      result.utahLicenseNumber = row.contract_info.utahLicenseNumber;
-      if (!result.utStateLicense) result.utStateLicense = row.contract_info.utahLicenseNumber;
-    }
-    if (row.contract_info.isUtah !== undefined) {
-      result.isUtah = row.contract_info.isUtah;
+    if (ci.isUtah !== undefined) {
+      result.isUtah = ci.isUtah;
     } else if (result.licenseState === 'UT' || Boolean(result.utStateLicense)) {
       result.isUtah = true;
     }
-    if (row.contract_info.primaryEntityId) result.primaryEntityId = row.contract_info.primaryEntityId;
-    if (row.contract_info.taxonomy && !result.taxonomy) result.taxonomy = row.contract_info.taxonomy;
-    if (row.contract_info.specialty && !result.specialty) result.specialty = row.contract_info.specialty;
-    if (row.contract_info.notes && !result.notes) result.notes = row.contract_info.notes;
+    if (ci.primaryEntityId) result.primaryEntityId = ci.primaryEntityId;
+    if (ci.primaryLocationId !== undefined) result.primaryLocationId = ci.primaryLocationId;
+    if (ci.dba !== undefined) result.dba = ci.dba;
+    if (ci.employmentStatus !== undefined) result.employmentStatus = ci.employmentStatus;
+    if (ci.contractStatus !== undefined) result.contractStatus = ci.contractStatus;
+    if (ci.startDate !== undefined) result.startDate = ci.startDate;
+    if (Array.isArray(ci.serviceTypes)) result.serviceTypes = ci.serviceTypes;
+    if (ci.lastAttestationDate !== undefined) result.lastAttestationDate = ci.lastAttestationDate;
+    if (ci.nextAttestationDate !== undefined) result.nextAttestationDate = ci.nextAttestationDate;
+    if (ci.contactAddress !== undefined) result.contactAddress = ci.contactAddress;
+    if (Array.isArray(ci.documentLinks)) result.documentLinks = ci.documentLinks;
+    if (Array.isArray(ci.commentLogs)) result.commentLogs = ci.commentLogs;
+    if (ci.npiRequired !== undefined) result.npiRequired = ci.npiRequired;
+    if (ci.npiVerified !== undefined) result.npiVerified = ci.npiVerified;
+    if (ci.taxonomy !== undefined) result.taxonomy = ci.taxonomy;
+    if (ci.specialty !== undefined) result.specialty = ci.specialty;
+    if (ci.notes !== undefined) result.notes = ci.notes;
   }
 
   if (tableName === 'providers' || tableName === 'clinical_staff') {
@@ -986,6 +1070,7 @@ export async function saveDocument(collectionName: string, docId: string, data: 
         hasErrors: true,
         errorMessage: err?.message || 'Database write error',
       });
+      throw err;
     }
   }
 }

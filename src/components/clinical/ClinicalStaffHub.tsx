@@ -236,6 +236,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
   );
 
   const isProviderRbt = (p: Provider) => {
+    if (p.providerType && p.providerType !== 'RBT') return false;
     return (
       p.providerType === 'RBT' ||
       (p.disciplines && p.disciplines.includes('RBT')) ||
@@ -774,12 +775,25 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     setIsSaving360(true);
     try {
       const existingEntityIds = selectedProfileEmployee.entityIds || [];
-      const updatedEntityIds = Array.from(new Set([edit360Form.primaryEntityId, ...existingEntityIds])).filter(Boolean);
+      const prevPrimaryEnt = selectedProfileEmployee.primaryEntityId;
+      const baseEntityIds =
+        edit360Form.primaryEntityId && prevPrimaryEnt && edit360Form.primaryEntityId !== prevPrimaryEnt
+          ? existingEntityIds.filter((eid) => eid !== prevPrimaryEnt)
+          : existingEntityIds;
+      const updatedEntityIds = Array.from(new Set([edit360Form.primaryEntityId, ...baseEntityIds])).filter(Boolean);
+
       const existingLocationIds = selectedProfileEmployee.locationIds || [];
-      const updatedLocationIds = Array.from(new Set([edit360Form.primaryLocationId, ...existingLocationIds])).filter(Boolean);
+      const prevPrimaryLoc = selectedProfileEmployee.primaryLocationId;
+      const baseLocationIds =
+        edit360Form.primaryLocationId && prevPrimaryLoc && edit360Form.primaryLocationId !== prevPrimaryLoc
+          ? existingLocationIds.filter((lid) => lid !== prevPrimaryLoc)
+          : existingLocationIds;
+      const updatedLocationIds = Array.from(new Set([edit360Form.primaryLocationId, ...baseLocationIds])).filter(Boolean);
 
       const payload: Partial<Provider> = {
         ...edit360Form,
+        providerType: edit360Form.providerType as any,
+        disciplines: edit360Form.disciplines as any,
         entityIds: updatedEntityIds,
         locationIds: updatedLocationIds,
         contractInfo: {
@@ -788,18 +802,35 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
           rbtEffectiveDate: edit360Form.rbtEffectiveDate,
           rbtExpiryDate: edit360Form.rbtExpiryDate,
           role: edit360Form.role,
+          dba: edit360Form.dba,
+          employmentStatus: edit360Form.employmentStatus,
+          contractStatus: edit360Form.contractStatus,
+          startDate: edit360Form.startDate,
+          primaryLocationId: edit360Form.primaryLocationId,
+          primaryEntityId: edit360Form.primaryEntityId,
+          serviceTypes: edit360Form.serviceTypes,
+          lastAttestationDate: edit360Form.lastAttestationDate,
+          nextAttestationDate: edit360Form.nextAttestationDate,
+          contactAddress: edit360Form.contactAddress,
+          region: edit360Form.region,
+          taxonomy: edit360Form.taxonomy,
+          specialty: edit360Form.specialty,
+          notes: edit360Form.notes,
         },
       };
 
       await updateProviderCredentialing(selectedProfileEmployee.id, payload);
-      const updated = {
+      const updated: Provider = {
         ...selectedProfileEmployee,
         ...payload,
       };
       setSelectedProfileEmployee(updated);
-      addToast(`Employee 360 card successfully updated for ${edit360Form.firstName} ${edit360Form.lastName}.`, 'success');
+      if (selectedEntityId && edit360Form.primaryEntityId && edit360Form.primaryEntityId !== selectedEntityId) {
+        setSelectedEntityId(edit360Form.primaryEntityId);
+      }
+      addToast(`Employee 360 card successfully saved to Supabase for ${edit360Form.firstName} ${edit360Form.lastName}.`, 'success');
     } catch (err: any) {
-      addToast(err.message || 'Failed to update Employee 360 card', 'error');
+      addToast(err.message || 'Failed to update Employee 360 card in Supabase', 'error');
     } finally {
       setIsSaving360(false);
     }
@@ -1581,7 +1612,8 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                               </div>
                             ) : (
                               <p className="text-[11px] text-slate-500 font-medium">
-                                {prov.credentials || 'Clinician'} &bull; {prov.disciplines?.[0] || (prov as any).discipline || 'Clinical Staff'}
+                                <span className="font-bold text-[#2B4C9D]">{prov.providerType || 'Clinician'}</span>
+                                {prov.credentials ? ` (${prov.credentials})` : ''} &bull; {prov.disciplines?.[0] || (prov as any).discipline || 'Clinical Staff'}
                               </p>
                             )}
                           </div>
@@ -1721,7 +1753,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    {selectedProfileEmployee.providerType} &bull; {selectedProfileEmployee.disciplines?.join(', ') || (selectedProfileEmployee as any).discipline || 'Clinical Staff'} &bull; <span className="font-semibold text-slate-700">{activeEntity?.dba || 'Proficio Therapy'}</span>
+                    {selectedProfileEmployee.providerType} &bull; {selectedProfileEmployee.disciplines?.join(', ') || (selectedProfileEmployee as any).discipline || 'Clinical Staff'} &bull; <span className="font-semibold text-slate-700">{entities.find((e) => e.id === selectedProfileEmployee.primaryEntityId)?.dba || activeEntity?.dba || 'Proficio Therapy'}</span>
                   </p>
                 </div>
               </div>

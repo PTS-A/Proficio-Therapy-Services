@@ -1,121 +1,25 @@
 [
   {
-    "id": "log-1794913654607-n6cm",
-    "to": "(missing)",
-    "recipientEmail": "(missing)",
-    "cc": "",
-    "subject": "[AESAS EXPIRATION ALERT: undefined DAYS LEFT] undefined — undefined",
-    "templateCode": "recredentialing",
-    "status": "failed",
-    "simulated": false,
-    "note": "No valid recipient email address specified.",
-    "details": "No valid recipient email address specified.",
-    "error": "No valid recipient email address specified.",
-    "sentAt": "2026-11-17T11:07:34.607Z",
-    "sentAtPst": "11-17-2026 03:07 AM PST",
-    "timestamp": "11-17-2026 03:07 AM PST",
-    "metadata": {
-      "action": "INDIVIDUAL_EXPIRATION_ALERT",
-      "credentialingHeadNotified": [],
-      "systemAdminNotified": []
-    }
-  },
-  {
-    "id": "log-1794913654579-m5kg",
-    "to": "admin@ageslearningsolutions.com, admin@example.com, leadership@proficiotherapy.com, manager@proficiotherapy.com, superadmin@proficiotherapy.com, billing@proficiotherapy.com, clinical@proficiotherapy.com, hroperations@proficiotherapy.com, provider@proficiotherapy.com, specialist@proficiotherapy.com, maya.patel@proficiotherapy.com, lucas.moreno@childsplaytherapy.com, kaitlyn.zimmerman@ageslearningsolutions.com, jordan.taylor@proficiotherapy.com, derrick.sterling@childsplaytherapy.com, marcus.vance@ageslearning.com, david.chen@ageslearningsolutions.com, ot.therapist@ageslearningsolutions.com, jordan.mathews@ageslearningsolutions.com, sheelm.ot@proficiotherapy.com, aiswarya@ageslearningsolutions.com, namitha@ageslearningsolutions.com, pradeep@ageslearningsolutions.com, leadershiptest@example.com, joel.reji@ageslearningsolutions.com, sanjay.tom@ageslearningsolutions.com, credentialing@ageslearningsolutions.com, specialist@ageslearningsolutions.com, erica.bustos@ageslearningsolutions.com, laurens.slp@proficiotherapy.com, alyssa.barker@childsplaytherapyservices.com, info@proficiotherapy.com, info@childsplaytherapyservices.com",
-    "recipientEmail": "admin@ageslearningsolutions.com, admin@example.com, leadership@proficiotherapy.com, manager@proficiotherapy.com, superadmin@proficiotherapy.com, billing@proficiotherapy.com, clinical@proficiotherapy.com, hroperations@proficiotherapy.com, provider@proficiotherapy.com, specialist@proficiotherapy.com, maya.patel@proficiotherapy.com, lucas.moreno@childsplaytherapy.com, kaitlyn.zimmerman@ageslearningsolutions.com, jordan.taylor@proficiotherapy.com, derrick.sterling@childsplaytherapy.com, marcus.vance@ageslearning.com, david.chen@ageslearningsolutions.com, ot.therapist@ageslearningsolutions.com, jordan.mathews@ageslearningsolutions.com, sheelm.ot@proficiotherapy.com, aiswarya@ageslearningsolutions.com, namitha@ageslearningsolutions.com, pradeep@ageslearningsolutions.com, leadershiptest@example.com, joel.reji@ageslearningsolutions.com, sanjay.tom@ageslearningsolutions.com, credentialing@ageslearningsolutions.com, specialist@ageslearningsolutions.com, erica.bustos@ageslearningsolutions.com, laurens.slp@proficiotherapy.com, alyssa.barker@childsplaytherapyservices.com, info@proficiotherapy.com, info@childsplaytherapyservices.com",
-    "cc": "",
-    "subject": "AESAS Monthly Credential Expirations Digest — November 2026 (0 Upcoming — Broadcast: All Employees & System Admin)",
-    "templateCode": "recredentialing",
-    "status": "failed",
-    "simulated": false,
-    "note": "Resend API error: Invalid `to` field. Please use our testing email address instead of domains like `example.com`. See our documentation for more information.",
-    "details": "Resend API error: Invalid `to` field. Please use our testing email address instead of domains like `example.com`. See our documentation for more information.",
-    "error": "Invalid `to` field. Please use our testing email address instead of domains like `example.com`. See our documentation for more information.",
-    "sentAt": "2026-11-17T11:07:34.579Z",
-    "sentAtPst": "11-17-2026 03:07 AM PST",
-    "timestamp": "11-17-2026 03:07 AM PST",
-    "metadata": {
-      "action": "MONTHLY_EXPIRATION_DIGEST",
-      "month": "November 2026",
-      "totalExpiring": 0,
-      "allEmployeesCount": 33
-    }
-  },
-  {
-    "id": "log-1794913653273-kvdc",
-    "to": "(missing)",
-    "recipientEmail": "(missing)",
-    "cc": "",
-    "subject": "Welcome to Proficio & AGES Credentialing Hub — Your Access Credentials & Setup Notice",
-    "templateCode": "onboarding",
-    "status": "failed",
-    "simulated": false,
-    "note": "No valid recipient email address specified.",
-    "details": "No valid recipient email address specified.",
-    "error": "No valid recipient email address specified.",
-    "sentAt": "2026-11-17T11:07:33.273Z",
-    "sentAtPst": "11-17-2026 03:07 AM PST",
-    "timestamp": "11-17-2026 03:07 AM PST",
-    "metadata": {
-      "action": "NEW_EMPLOYEE_ONBOARDING",
-      "employeeName": "New Staff Member",
-      "roleTitle": "Credentialing Specialist",
-      "entityName": "AGES Learning Solutions / Proficio Therapy Services"
-    }
-  },
-  {
-    "id": "log-1794913653253-r724",
-    "to": "(missing)",
-    "recipientEmail": "(missing)",
-    "cc": "",
-    "subject": "AESAS Resend API Operational Health Verification — TEST DISPATCH",
-    "templateCode": "test",
-    "status": "failed",
-    "simulated": false,
-    "note": "No valid recipient email address specified.",
-    "details": "No valid recipient email address specified.",
-    "error": "No valid recipient email address specified.",
-    "sentAt": "2026-11-17T11:07:33.253Z",
-    "sentAtPst": "11-17-2026 03:07 AM PST",
-    "timestamp": "11-17-2026 03:07 AM PST"
-  },
-  {
-    "id": "log-1794913653232-r1ko",
-    "to": "(missing)",
-    "recipientEmail": "(missing)",
-    "cc": "",
-    "status": "failed",
-    "simulated": false,
-    "note": "No valid recipient email address specified.",
-    "details": "No valid recipient email address specified.",
-    "error": "No valid recipient email address specified.",
-    "sentAt": "2026-11-17T11:07:33.232Z",
-    "sentAtPst": "11-17-2026 03:07 AM PST",
-    "timestamp": "11-17-2026 03:07 AM PST"
-  },
-  {
-    "id": "log-1794912712265-13my",
-    "resendId": "01a1e922-75c0-76e6-9c89-6ea2f52cd23f",
+    "id": "log-1795024316833-tn4w",
+    "resendId": "01a1efc9-6904-7a58-af3b-255ce38bc5c1",
     "to": "joel.reji@ageslearningsolutions.com",
+    "recipientEmail": "joel.reji@ageslearningsolutions.com",
     "cc": "",
-    "subject": "ACTION REQUIRED: Pending Insurance Enrollment Reminder — Clinician Staff (Insurance Panel)",
+    "subject": "Exact Scheduled Time Verification",
     "templateCode": "pending_reminder",
-    "status": "sent",
+    "status": "scheduled",
+    "scheduledAt": "2026-11-25T17:00:00.000Z",
     "simulated": false,
-    "note": "Live Resend dispatch delivered to joel.reji@ageslearningsolutions.com.",
-    "sentAt": "2026-11-17T10:51:52.266Z",
-    "sentAtPst": "11-17-2026 02:51 AM PST"
-  },
-  {
-    "id": "log-1794912634063-k72x",
-    "to": "(missing)",
-    "cc": "",
-    "subject": "test",
-    "status": "failed",
-    "simulated": false,
-    "note": "No valid recipient email address specified.",
-    "sentAt": "2026-11-17T10:50:34.063Z",
-    "sentAtPst": "11-17-2026 02:50 AM PST"
+    "note": "Created & scheduled in Resend for 11-25-2026 09:00 AM PST -> joel.reji@ageslearningsolutions.com.",
+    "details": "Created & scheduled in Resend for 11-25-2026 09:00 AM PST -> joel.reji@ageslearningsolutions.com.",
+    "sentAt": "2026-11-18T17:51:56.833Z",
+    "sentAtPst": "11-18-2026 09:51 AM PST",
+    "timestamp": "11-18-2026 09:51 AM PST",
+    "metadata": {
+      "action": "SCHEDULED_REMINDER",
+      "reminderId": "rem-1795024316143-0g23",
+      "scheduledDate": "11-25-2026",
+      "scheduledTime": "09:00"
+    }
   }
 ]

@@ -64,10 +64,36 @@ export const InsuranceMatrixView: React.FC = () => {
     locations, 
     currentUser, 
     currentAccount,
+    accounts,
     updateProvider,
     updateCredentialingRecord,
     showToast
   } = useCredentialing();
+
+  const clinicalStaffEmailSet = React.useMemo(() => {
+    const s = new Set<string>();
+    (providers || []).forEach((p) => {
+      const e = (p?.email || '').trim().toLowerCase();
+      if (e) s.add(e);
+    });
+    return s;
+  }, [providers]);
+
+  const eligibleAccountRecipients = React.useMemo(() => {
+    const seen = new Set<string>();
+    const list: { email: string; name: string; role: string }[] = [];
+    (accounts || []).forEach((a) => {
+      const email = (a?.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@') || email.endsWith('@example.com')) return;
+      if (a.status === 'Inactive' || a.systemRole === 'Provider') return;
+      if (clinicalStaffEmailSet.has(email)) return;
+      if (!seen.has(email)) {
+        seen.add(email);
+        list.push({ email, name: a.name || email, role: a.systemRole || 'Employee' });
+      }
+    });
+    return list;
+  }, [accounts, clinicalStaffEmailSet]);
 
   // Discipline selection: ABA, Speech, OT
   const [selectedDiscipline, setSelectedDiscipline] = useState<'ABA' | 'Speech' | 'OT'>('ABA');
@@ -347,13 +373,12 @@ export const InsuranceMatrixView: React.FC = () => {
     setRecredModalStaff(null);
   };
 
-  // Open Email Reminder Modal
+  // Open Email Reminder Modal (strictly defaults to system-account employee, NEVER clinical staff)
   const handleOpenReminderModal = (provider: Provider, payer: Payer) => {
-    const recipient = payer.contactEmail || 
-      (payer.contacts && payer.contacts[0]?.email) || 
-      provider.email || 
-      currentAccount?.email || 
-      currentUser?.email || 
+    const currentAccEmail = (currentAccount?.email || '').trim().toLowerCase();
+    const recipient =
+      (currentAccEmail && eligibleAccountRecipients.some((a) => a.email === currentAccEmail) ? currentAccEmail : '') ||
+      eligibleAccountRecipients[0]?.email ||
       '';
 
     setReminderModal({
@@ -361,7 +386,7 @@ export const InsuranceMatrixView: React.FC = () => {
       payer,
       recipientEmail: recipient,
       subject: `Credentialing Status Follow-Up: ${provider.firstName} ${provider.lastName} (${provider.providerType}) - ${payer.name}`,
-      body: `Dear Credentialing Relations Team at ${payer.name},\n\nWe are following up regarding the in-progress credentialing application and panel enrollment for rendering clinician ${provider.firstName} ${provider.lastName}, ${provider.credentials} (NPI: ${provider.npi || 'Pending'}).\n\nPlease confirm if any additional documentation or signatures are required to finalize network approval and effective status.\n\nThank you,\n${currentAccount?.name || currentUser.name || 'AGES & Proficio Credentialing Operations'}\ncredentialing@ageslearningsolutions.com`,
+      body: `Dear Credentialing Team,\n\nWe are following up regarding the in-progress credentialing application and panel enrollment for rendering clinician ${provider.firstName} ${provider.lastName}, ${provider.credentials} (NPI: ${provider.npi || 'Pending'}) with ${payer.name}.\n\nPlease confirm if any additional documentation or signatures are required to finalize network approval and effective status.\n\nThank you,\n${currentAccount?.name || currentUser.name || 'AGES & Proficio Credentialing Operations'}\ncredentialing@ageslearningsolutions.com`,
       isSending: false,
     });
   };
@@ -371,10 +396,22 @@ export const InsuranceMatrixView: React.FC = () => {
     e.preventDefault();
     if (!reminderModal) return;
 
-    const cleanRecipient = (reminderModal.recipientEmail || '').trim();
+    const cleanRecipient = (reminderModal.recipientEmail || '').trim().toLowerCase();
     if (!cleanRecipient || !cleanRecipient.includes('@')) {
       setReminderModal((prev) =>
-        prev ? { ...prev, isSending: false, resultMessage: 'Please enter a valid recipient email address.' } : null
+        prev ? { ...prev, isSending: false, resultMessage: 'Please select a system-account employee email address.' } : null
+      );
+      return;
+    }
+    if (clinicalStaffEmailSet.has(cleanRecipient) || !eligibleAccountRecipients.some((a) => a.email === cleanRecipient)) {
+      setReminderModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              isSending: false,
+              resultMessage: 'Blocked: Emails can ONLY be sent to employees with active system accounts (never to clinical staff).',
+            }
+          : null
       );
       return;
     }
@@ -957,15 +994,24 @@ export const InsuranceMatrixView: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  Recipient Email Address *
+                  Recipient System-Account Employee *
                 </label>
-                <input
-                  type="email"
+                <select
                   value={reminderModal.recipientEmail}
                   onChange={(e) => setReminderModal({ ...reminderModal, recipientEmail: e.target.value })}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#2B4C9D] font-mono"
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#2B4C9D]"
                   required
-                />
+                >
+                  <option value="">Select employee with system account...</option>
+                  {eligibleAccountRecipients.map((acc) => (
+                    <option key={acc.email} value={acc.email}>
+                      {acc.name} ({acc.email}) — {acc.role}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Restricted strictly to employees with active system accounts (never clinical staff).
+                </p>
               </div>
 
               <div>

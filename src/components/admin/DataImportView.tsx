@@ -718,7 +718,7 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
       { field: 'Credentials', type: 'String', req: 'Required', description: 'Professional degree & license credentials', example: 'MS, CCC-SLP' },
       { field: 'Disciplines', type: 'String', req: 'Required', description: 'Clinical disciplines (ABA, Speech, OT, PT, Mental Health)', example: 'Speech' },
       { field: 'Provider Type', type: 'String', req: 'Required', description: 'Role classification (BCBA, SLP, OTR/L, PT, LMFT, LCSW, RBT)', example: 'SLP' },
-      { field: 'NPI', type: 'String (10)', req: 'Required', description: 'Individual Type 1 National Provider Identifier', example: '1849204918' },
+      { field: 'NPI', type: 'String (10)', req: 'Optional', description: 'Individual Type 1 National Provider Identifier (Optional)', example: '1849204918' },
       { field: 'CAQH ID', type: 'String (8)', req: 'Required', description: 'CAQH ProView profile ID number', example: '14920481' },
       { field: 'CAQH Status', type: 'Enum', req: 'Optional', description: 'Attested, Initial, Re-attestation Due, Expired', example: 'Attested' },
       { field: 'PAVE Status', type: 'Enum', req: 'Optional', description: 'Approved, In Review, Needs Attestation, Expired', example: 'Approved' },
@@ -747,7 +747,7 @@ export const DataImportView: React.FC<DataImportViewProps> = ({
     ],
     applications: [
       { field: 'Application ID', type: 'String', req: 'Optional', description: 'Unique tracking ID (auto-generated if empty)', example: 'APP-2026-0891' },
-      { field: 'Provider NPI', type: 'String (10)', req: 'Required', description: 'NPI-1 of the clinician to link with application', example: '1849204918' },
+      { field: 'Provider NPI', type: 'String (10)', req: 'Optional', description: 'NPI-1 of the clinician to link with application (Optional)', example: '1849204918' },
       { field: 'Provider Name', type: 'String', req: 'Optional', description: 'Clinician full name for fallback mapping', example: 'Rachel Green, MS, CCC-SLP' },
       { field: 'Payer Name', type: 'String', req: 'Required', description: 'Contracted health plan name', example: 'Blue Shield of California' },
       { field: 'Discipline', type: 'String', req: 'Required', description: 'Clinical discipline (ABA, Speech, OT, PT)', example: 'Speech' },

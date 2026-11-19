@@ -389,8 +389,8 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
 
   const handleSaveProvider = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.firstName || !formData.lastName || !formData.npi) {
-      alert('Please fill in Provider First Name, Last Name, and 10-Digit NPI.');
+    if (!formData.firstName || !formData.lastName) {
+      alert('Please fill in Provider First Name and Last Name.');
       return;
     }
 
@@ -1785,15 +1785,14 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
-                      <label className="font-semibold text-slate-700">10-Digit NPI *</label>
+                      <label className="font-semibold text-slate-700">10-Digit NPI (Optional)</label>
                       <input
                         type="text"
                         maxLength={10}
-                        placeholder="10 digit Individual NPI"
+                        placeholder="Optional 10-digit Individual NPI"
                         value={formData.npi}
                         onChange={(e) => setFormData({ ...formData, npi: e.target.value })}
                         className="w-full mt-1 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-bold"
-                        required
                       />
                     </div>
 

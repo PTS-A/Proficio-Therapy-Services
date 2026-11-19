@@ -213,31 +213,35 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
     return false;
   };
 
-  // Compile active employee roster emails for organization-wide monthly digest (strictly authentic from database)
+  // Compile active employee roster emails strictly from system accounts (NEVER clinical staff / providers)
   const rosterEmails = React.useMemo(() => {
-    const set = new Set<string>();
-
-    employees?.forEach((e) => {
-      if (e?.email && !isFakeEmployeeRecord(e)) set.add(e.email.toLowerCase().trim());
+    const clinicalEmailSet = new Set<string>();
+    providers?.forEach((p) => {
+      if (p?.email) clinicalEmailSet.add(p.email.toLowerCase().trim());
     });
     clinicalStaff?.forEach((s) => {
-      if (s?.email && !isFakeEmployeeRecord(s)) set.add(s.email.toLowerCase().trim());
+      if (s?.email) clinicalEmailSet.add(s.email.toLowerCase().trim());
     });
-    providers?.forEach((p) => {
-      if (p?.email && !isFakeEmployeeRecord(p)) set.add(p.email.toLowerCase().trim());
+
+    const set = new Set<string>();
+    accounts?.forEach((a) => {
+      if (!a?.email || isFakeEmployeeRecord(a)) return;
+      if (a.status === 'Inactive' || a.systemRole === 'Provider') return;
+      const email = a.email.toLowerCase().trim();
+      if (!clinicalEmailSet.has(email)) set.add(email);
     });
     users?.forEach((u) => {
-      if (u?.email && !isFakeEmployeeRecord(u)) set.add(u.email.toLowerCase().trim());
-    });
-    accounts?.forEach((a) => {
-      if (a?.email && !isFakeEmployeeRecord(a)) set.add(a.email.toLowerCase().trim());
+      if (!u?.email || isFakeEmployeeRecord(u)) return;
+      if ((u as any).status === 'Inactive' || (u as any).systemRole === 'Provider' || (u as any).role === 'Provider') return;
+      const email = u.email.toLowerCase().trim();
+      if (!clinicalEmailSet.has(email)) set.add(email);
     });
 
     return Array.from(set).filter((e) => {
-      if (!e || !e.includes('@')) return false;
-      return !['fake', 'placeholder', 'new.clinical', 'sarah.j', 'sarah.jenkins', 'michael.c', 'amanda.b', 'david.r', 'saha', 'torres'].some(f => e.includes(f));
+      if (!e || !e.includes('@') || e.endsWith('@example.com')) return false;
+      return !['fake', 'placeholder', 'new.clinical', 'sarah.j', 'sarah.jenkins', 'michael.c', 'amanda.b', 'david.r', 'saha', 'torres'].some((f) => e.includes(f));
     });
-  }, [employees, clinicalStaff, users, providers, accounts]);
+  }, [users, providers, clinicalStaff, accounts]);
 
   // Programmed CC Email Roster State for AESAS
   const [programmedCcRoster, setProgrammedCcRoster] = useState<string[]>([]);
@@ -295,10 +299,8 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
 
   // Upcoming Expirations Horizon State (30d, 60d, 90d, 120d, or 'All')
   const [selectedHorizon, setSelectedHorizon] = useState<30 | 60 | 90 | 120 | 'All'>(30);
-  const [isSendingDigest, setIsSendingDigest] = useState(false);
   const [isEvaluatingCycles, setIsEvaluatingCycles] = useState(false);
   const [sendingStaffId, setSendingStaffId] = useState<string | null>(null);
-  const [digestSuccessMsg, setDigestSuccessMsg] = useState<string | null>(null);
   const [evalSuccessMsg, setEvalSuccessMsg] = useState<string | null>(null);
   const [staffAlertSuccessMsg, setStaffAlertSuccessMsg] = useState<string | null>(null);
   const [expirationDisciplineFilter, setExpirationDisciplineFilter] = useState<'All' | 'ABA' | 'Speech' | 'OT'>('All');
@@ -605,52 +607,11 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
     return matchesDiscipline && matchesCategory && matchesSearch;
   });
 
-  const handleTriggerMonthlyDigest = async () => {
-    try {
-      setIsSendingDigest(true);
-      setDigestSuccessMsg(null);
-      const parsed = await safeFetchJson<{ success: boolean; recipientsCount?: number; count?: number; error?: string }>('/api/aesas/expirations/digest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          recipientEmail: currentAccount?.email || 'admin@proficiotherapy.com',
-          employeeEmails: rosterEmails,
-          items: expirationItems.map((item) => ({
-            id: item.id,
-            employeeName: item.clinicianName,
-            employeeEmail: item.clinicianEmail || 'admin@proficiotherapy.com',
-            discipline: item.discipline,
-            credentialType: item.itemType,
-            payerName: item.payerName,
-            entityName: item.entityName,
-            expirationDate: item.expirationDate,
-            daysRemaining: item.daysRemaining,
-          })),
-        }),
-      });
-      if (parsed.success && parsed.data?.success) {
-        const data = parsed.data;
-        setDigestSuccessMsg(
-          `AESAS Monthly Digest dispatched to Active Staff (${data.recipientsCount || rosterEmails.length}), System Administration, and Programmed CC Roster (${programmedCcRoster.length} recipients, ${data.count || expirationItems.length} records tracked).`
-        );
-        setTimeout(() => setDigestSuccessMsg(null), 7000);
-      } else {
-        setDigestSuccessMsg(parsed.data?.error ? `Dispatch Notice: ${parsed.data.error}` : 'Monthly digest broadcast queued via AESAS.');
-        setTimeout(() => setDigestSuccessMsg(null), 5000);
-      }
-    } catch (e: any) {
-      console.error('Failed to dispatch digest:', e);
-      setDigestSuccessMsg('AESAS Monthly digest processed.');
-      setTimeout(() => setDigestSuccessMsg(null), 4000);
-    } finally {
-      setIsSendingDigest(false);
-    }
-  };
-
   const handleEvaluateExpirationCycles = async () => {
     try {
       setIsEvaluatingCycles(true);
       setEvalSuccessMsg(null);
+      const systemFallbackEmail = currentAccount?.email || rosterEmails[0] || 'credentialing@ageslearningsolutions.com';
       const parsed = await safeFetchJson<{ success: boolean; dailyAlertsSent?: number; error?: string }>('/api/aesas/expirations/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -660,7 +621,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
           items: expirationItems.map((item) => ({
             id: item.id,
             employeeName: item.clinicianName,
-            employeeEmail: item.clinicianEmail || 'admin@proficiotherapy.com',
+            employeeEmail: systemFallbackEmail,
             discipline: item.discipline,
             credentialType: item.itemType,
             payerName: item.payerName,
@@ -672,7 +633,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
       });
       if (parsed.success && parsed.data?.success) {
         const count = parsed.data.dailyAlertsSent ?? 0;
-        setEvalSuccessMsg(`AESAS evaluated: ${count} daily countdown alert(s) dispatched to Programmed CC Roster and clinician within 7 days.`);
+        setEvalSuccessMsg(`AESAS evaluated: ${count} alert(s) dispatched to system-account staff.`);
         setTimeout(() => setEvalSuccessMsg(null), 6000);
       } else {
         setEvalSuccessMsg('AESAS evaluation completed.');
@@ -691,6 +652,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
     try {
       setSendingStaffId(item.id);
       setStaffAlertSuccessMsg(null);
+      const systemFallbackEmail = currentAccount?.email || rosterEmails[0] || 'credentialing@ageslearningsolutions.com';
       const parsed = await safeFetchJson<{ success: boolean; error?: string }>('/api/aesas/expirations/alert', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -698,7 +660,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
           item: {
             id: item.id,
             employeeName: item.clinicianName,
-            employeeEmail: item.clinicianEmail || 'admin@proficiotherapy.com',
+            employeeEmail: systemFallbackEmail,
             discipline: item.discipline,
             credentialType: item.itemType,
             payerName: item.payerName || 'State Licensing Board / Insurance Panel',
@@ -710,16 +672,16 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
       });
       if (parsed.success && parsed.data?.success) {
         setStaffAlertSuccessMsg(
-          `Expiration alert successfully dispatched to ${item.clinicianName} and Programmed CC Roster (${programmedCcRoster.length} recipients).`
+          `Expiration alert for ${item.clinicianName} dispatched strictly to authorized system-account employees.`
         );
         setTimeout(() => setStaffAlertSuccessMsg(null), 6000);
       } else {
-        setStaffAlertSuccessMsg(`Dispatched expiration alert for ${item.clinicianName}.`);
+        setStaffAlertSuccessMsg(parsed.data?.error || `Alert blocked or could not dispatch for ${item.clinicianName}.`);
         setTimeout(() => setStaffAlertSuccessMsg(null), 4000);
       }
     } catch (e: any) {
       console.error('Failed to send staff alert:', e);
-      setStaffAlertSuccessMsg(`Dispatched expiration alert for ${item.clinicianName}.`);
+      setStaffAlertSuccessMsg(`Could not dispatch alert for ${item.clinicianName}.`);
       setTimeout(() => setStaffAlertSuccessMsg(null), 4000);
     } finally {
       setSendingStaffId(null);
@@ -1531,24 +1493,14 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
                 </div>
               </div>
 
-              {/* Action Buttons: 1st of Month Digest and Evaluator (Admin Only) */}
+              {/* Action Button: Critical Cycle Evaluator (Admin Only, System Accounts Only) */}
               {(isAdminAccount(currentAccount) || isDeveloper(currentAccount)) && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    onClick={handleTriggerMonthlyDigest}
-                    disabled={isSendingDigest}
-                    className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold shadow-xs transition-all disabled:opacity-50 cursor-pointer active:scale-95"
-                    title="Dispatch 1st of month digest email to active staff, system admin, and programmed CC roster via AESAS"
-                  >
-                    <Send className={`w-3.5 h-3.5 ${isSendingDigest ? 'animate-spin' : ''}`} />
-                    <span>{isSendingDigest ? 'Sending Digest...' : 'Send Monthly Digest'}</span>
-                  </button>
-
                   <button
                     onClick={handleEvaluateExpirationCycles}
                     disabled={isEvaluatingCycles}
                     className="inline-flex items-center space-x-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold shadow-2xs transition-all disabled:opacity-50 cursor-pointer active:scale-95"
-                    title="Evaluate mid-month quarter checks and trigger daily countdown alerts to Programmed CC Roster and clinician"
+                    title="Evaluate 7-day critical expirations and notify system-account staff"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${isEvaluatingCycles ? 'animate-spin' : ''}`} />
                     <span>{isEvaluatingCycles ? 'Evaluating...' : 'Run Cycle Evaluator'}</span>
@@ -1558,19 +1510,6 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
             </div>
 
             {/* Notification alert banners */}
-            {digestSuccessMsg && (
-              <motion.div
-                initial={{ opacity: 0, y: -6 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center justify-between"
-              >
-                <div className="flex items-center space-x-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span className="font-semibold">{digestSuccessMsg}</span>
-                </div>
-                <button onClick={() => setDigestSuccessMsg(null)} className="text-emerald-700 hover:underline cursor-pointer">Dismiss</button>
-              </motion.div>
-            )}
 
             {evalSuccessMsg && (
               <motion.div
@@ -1917,7 +1856,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
                             ) : (
                               <span className="inline-flex items-center text-[10.5px] font-medium text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">
                                 <Mail className="w-3 h-3 mr-1 text-slate-400" />
-                                Monthly Digest
+                                Scheduled Reminder
                               </span>
                             )}
                           </td>
@@ -1927,7 +1866,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
                                 onClick={() => handleTriggerIndividualStaffAlert(item)}
                                 disabled={isSendingThis}
                                 className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-[11px] font-semibold transition-colors flex items-center space-x-1 cursor-pointer disabled:opacity-50"
-                                title="Send AESAS alert (dispatched directly to Clinician, Credentialing Head & System Admin)"
+                                title="Send expiration alert strictly to system-account staff (never to clinical staff)"
                               >
                                 <Send className={`w-3 h-3 ${isSendingThis ? 'animate-spin' : ''}`} />
                                 <span>{isSendingThis ? 'Sending...' : 'Send Alert'}</span>
@@ -2480,7 +2419,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
                     Program CC Roster for Expiration Alerts
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Auto-CC distribution for monthly digests &amp; daily countdowns
+                    Auto-CC distribution for scheduled reminders (system accounts only)
                   </p>
                 </div>
               </div>
@@ -2493,7 +2432,7 @@ export const ManagementDashboard: React.FC<ManagementDashboardProps> = ({
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Emails programmed on this roster are automatically carbon-copied whenever an expiration warning is dispatched to a clinical staff member, during the 1st of month organization-wide digest, and on daily 7-day urgent countdown cycles.
+              Only employees with active non-clinical system accounts programmed on this roster are carbon-copied when scheduled reminders or expiration alerts dispatch. Clinical staff emails are strictly blocked.
             </p>
 
             <div className="space-y-2">

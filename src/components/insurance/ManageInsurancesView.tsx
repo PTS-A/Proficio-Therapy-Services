@@ -112,6 +112,31 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
 
   const [showCatalightLockModal, setShowCatalightLockModal] = useState(false);
 
+  const clinicalStaffEmailSet = React.useMemo(() => {
+    const s = new Set<string>();
+    (providers || []).forEach((p) => {
+      const e = (p?.email || '').trim().toLowerCase();
+      if (e) s.add(e);
+    });
+    return s;
+  }, [providers]);
+
+  const eligibleAccountRecipients = React.useMemo(() => {
+    const seen = new Set<string>();
+    const list: { email: string; name: string; role: string }[] = [];
+    (accounts || []).forEach((a) => {
+      const email = (a?.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@') || email.endsWith('@example.com')) return;
+      if (a.status === 'Inactive' || a.systemRole === 'Provider') return;
+      if (clinicalStaffEmailSet.has(email)) return;
+      if (!seen.has(email)) {
+        seen.add(email);
+        list.push({ email, name: a.name || email, role: a.systemRole || 'Employee' });
+      }
+    });
+    return list;
+  }, [accounts, clinicalStaffEmailSet]);
+
   // Comment edit state
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingCommentText, setEditingCommentText] = useState<string>('');
@@ -697,12 +722,17 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     addToast('Comment deleted successfully.', 'success');
   };
 
-  // Open Reminder Modal
+  // Open Reminder Modal (strictly defaults to active system-account employee, NEVER clinical staff)
   const handleOpenReminder = (provider: Provider, payer: Payer) => {
+    const currentAccEmail = (currentAccount?.email || '').trim().toLowerCase();
+    const defaultRecipient =
+      (currentAccEmail && eligibleAccountRecipients.some((a) => a.email === currentAccEmail) ? currentAccEmail : '') ||
+      eligibleAccountRecipients[0]?.email ||
+      '';
     setReminderModal({
       provider,
       payer,
-      recipientEmail: provider.email || currentAccount?.email || currentUser?.email || '',
+      recipientEmail: defaultRecipient,
       reminderDate: formatDateMMDDYYYY(new Date(Date.now() + 7 * 86400000)),
       reminderTime: '09:00',
       subject: `Credentialing Follow-up Required: ${provider.firstName} ${provider.lastName} × ${payer.name}`,
@@ -716,9 +746,17 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
     e.preventDefault();
     if (!reminderModal) return;
 
-    const cleanRecipient = (reminderModal.recipientEmail || '').trim();
+    const cleanRecipient = (reminderModal.recipientEmail || '').trim().toLowerCase();
     if (!cleanRecipient || !cleanRecipient.includes('@')) {
-      addToast('Please enter a valid recipient email address before setting a reminder.', 'error');
+      addToast('Please select a system-account employee email before setting a reminder.', 'error');
+      return;
+    }
+    if (clinicalStaffEmailSet.has(cleanRecipient)) {
+      addToast('Mail blocked: Clinical staff added to the system cannot receive reminder emails.', 'error');
+      return;
+    }
+    if (!eligibleAccountRecipients.some((a) => a.email === cleanRecipient)) {
+      addToast('Mail blocked: Recipient must be an employee with an active system account.', 'error');
       return;
     }
 
@@ -787,25 +825,21 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
       }
 
       const scheduleDeliveryNote = resData.resendScheduled
-        ? `Scheduled directly in Resend Dashboard (ID: ${resData.scheduledResendId}) for ${reminderModal.reminderDate} at ${targetTime} PST.`
-        : `Queued in AESAS for ${reminderModal.reminderDate} at ${targetTime} PST.`;
-
-      const confirmationNote = resData.confirmationSent
-        ? ` An immediate confirmation email was also sent to ${cleanRecipient} (ID: ${resData.confirmationResendId}).`
-        : '';
+        ? `Scheduled in Resend Dashboard (ID: ${resData.scheduledResendId}) to deliver ONLY on ${reminderModal.reminderDate} at ${targetTime} PST to ${cleanRecipient}.`
+        : `Queued in AESAS to deliver ONLY on ${reminderModal.reminderDate} at ${targetTime} PST to ${cleanRecipient}.`;
 
       setSuccessInfo({
-        title: isImmediate ? 'AESAS Reminder Dispatched Live' : 'Reminder Confirmation Sent & Scheduled in Resend',
+        title: isImmediate ? 'AESAS Reminder Dispatched Live' : 'Reminder Scheduled for Exact PST Date & Time',
         message: isImmediate
           ? `Email reminder successfully dispatched via Resend to ${cleanRecipient}${resData.resendId ? ` (ID: ${resData.resendId})` : ''}.`
-          : `${scheduleDeliveryNote}${confirmationNote}`,
+          : scheduleDeliveryNote,
       });
       setShowSuccessModal(true);
       setReminderModal(null);
       addToast(
         isImmediate
           ? `Reminder dispatched live via Resend to ${cleanRecipient}.`
-          : `Confirmation sent to ${cleanRecipient} & scheduled in Resend for ${reminderModal.reminderDate} ${targetTime} PST.`,
+          : `Reminder scheduled for ${reminderModal.reminderDate} at ${targetTime} PST (${cleanRecipient}).`,
         'success'
       );
     } catch (err: any) {
@@ -1904,15 +1938,24 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
             <form onSubmit={handleSendReminder} className="space-y-3 text-xs">
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Recipient Email:
+                  Recipient Email (System-Account Employees Only):
                 </label>
-                <input
-                  type="email"
+                <select
                   required
                   value={reminderModal.recipientEmail}
                   onChange={(e) => setReminderModal((prev) => (prev ? { ...prev, recipientEmail: e.target.value } : null))}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500 text-slate-800"
-                />
+                >
+                  <option value="">Select employee with system account...</option>
+                  {eligibleAccountRecipients.map((acc) => (
+                    <option key={acc.email} value={acc.email}>
+                      {acc.name} ({acc.email}) — {acc.role}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Mail is sent ONLY at the scheduled PST date &amp; time and only to employees with system accounts (never to clinical staff).
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

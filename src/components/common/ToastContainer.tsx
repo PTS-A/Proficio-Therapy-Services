@@ -40,15 +40,17 @@ const ToastItem: React.FC<ToastItemProps> = ({ toast, onDismiss }) => {
         return {
           icon: (
             <div className="relative flex items-center justify-center w-6 h-6 shrink-0">
-              <svg className="w-6 h-6 text-emerald-400 animate-in zoom-in-50 duration-300" viewBox="0 0 24 24" fill="none">
-                <circle cx="12" cy="12" r="10" className="stroke-emerald-500/30 fill-emerald-500/20" strokeWidth="2" />
+              <span className="absolute inset-0 rounded-full bg-emerald-400/30 animate-success-ring pointer-events-none" />
+              <svg className="relative w-6 h-6 text-emerald-400 animate-success-circle" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="10" className="stroke-emerald-500/40 fill-emerald-500/20" strokeWidth="2" />
                 <path
                   d="M7 12.5L10.5 16L17 9"
                   stroke="currentColor"
                   strokeWidth="2.5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  className="animate-in fade-in duration-500"
+                  pathLength={100}
+                  className="animate-success-tick"
                 />
               </svg>
             </div>
@@ -94,7 +96,7 @@ const ToastItem: React.FC<ToastItemProps> = ({ toast, onDismiss }) => {
       role="alert"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      className={`pointer-events-auto w-full bg-slate-900/95 text-white rounded-xl shadow-2xl border ${theme.borderClass} overflow-hidden backdrop-blur-md transition-all duration-300 animate-in fade-in slide-in-from-right-6 duration-200`}
+      className={`pointer-events-auto w-full bg-slate-900/95 text-white rounded-xl shadow-2xl border ${theme.borderClass} overflow-hidden backdrop-blur-md transition-all duration-300 animate-toast-slide`}
     >
       <div className="p-3.5 sm:p-4 flex items-start space-x-3">
         <div className="pt-0.5">{theme.icon}</div>

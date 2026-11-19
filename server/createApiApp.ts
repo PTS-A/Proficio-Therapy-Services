@@ -61,9 +61,9 @@ import {
   createAndDispatchAesasReminder,
   sendAesasEmail,
   sendAesasOnboardingEmail,
-  sendAesasMonthlyExpirationDigest,
   sendAesasIndividualExpirationAlert,
   runAesasExpirationCycles,
+  loadSystemAccountAndClinicalEmailSets,
 } from './aesasEngine.ts';
 import {
   analyzeDocumentWithAi,
@@ -2080,11 +2080,22 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.put(['/api/aesas/cc-roster', '/api/aesas/cc-roster/'], (req, res) => {
+  app.put(['/api/aesas/cc-roster', '/api/aesas/cc-roster/'], async (req, res) => {
     try {
-      const ccRoster = req.body?.ccRoster || [];
-      const updated = updateProgrammedCcRoster(ccRoster);
-      res.json({ success: true, ccRoster: updated });
+      const ccRoster = Array.isArray(req.body?.ccRoster) ? req.body.ccRoster : [];
+      const { systemAccountEmails, clinicalStaffEmails } = await loadSystemAccountAndClinicalEmailSets();
+      const filteredRoster = ccRoster
+        .map((e: any) => String(e || '').trim().toLowerCase())
+        .filter((e: string) => e && e.includes('@') && !clinicalStaffEmails.has(e) && systemAccountEmails.has(e));
+      const blockedCount = ccRoster.length - filteredRoster.length;
+      const updated = updateProgrammedCcRoster(filteredRoster);
+      if (blockedCount > 0 && updated.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'Only employees with active non-clinical system accounts can be added to the CC roster (clinical staff emails are blocked).',
+        });
+      }
+      res.json({ success: true, ccRoster: updated, blockedCount });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err?.message || 'Failed to update CC roster' });
     }
@@ -2215,7 +2226,7 @@ export function createApiApp(): express.Express {
       }
 
       const reportSubject = 'CRED SOFT System Diagnostics & Error Resolution Report';
-      const reportBody = `Hello,\n\nThe reported application and email system issues have been audited and resolved:\n\n1. SERVERLESS & API GATEWAY ROUTING:\n   - Status: Verified\n   - Action: Dedicated serverless /api gateway deployed with guaranteed JSON responses.\n\n2. REMINDER AND EMAIL DISPATCH SUBSYSTEM:\n   - Status: Verified\n   - Action: Live Resend dispatch with verified fallback sender (onboarding@resend.dev) when custom domain DNS verification is pending.\n\n3. SYSTEM HEALTH:\n   - Timezone: America/Los_Angeles (PST)\n   - Zero compilation and linting errors.\n\nThank you,\nProficio & AGES Credentialing Operations`;
+      const reportBody = `Hello,\n\nThe reported application and email system issues have been audited and resolved:\n\n1. SERVERLESS & API GATEWAY ROUTING:\n   - Status: Verified\n   - Action: Dedicated serverless /api gateway deployed with guaranteed JSON responses.\n\n2. REMINDER AND EMAIL DISPATCH SUBSYSTEM:\n   - Status: Verified\n   - Action: Live Resend dispatch with verified fallback sender (onboarding@resend.dev) when custom domain DNS verification is pending.\n\n3. SYSTEM HEALTH:\n   - Timezone: America/Los_Angeles (PST)\n   - Zero compilation and linting errors.\n\nThank you,\nCredora System Message`;
 
       const result = await sendAesasEmail({
         to: targetRecipient,
@@ -2270,18 +2281,12 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.post(['/api/aesas/expirations/digest', '/api/aesas/expirations/digest/'], async (req, res) => {
-    try {
-      const result = await sendAesasMonthlyExpirationDigest({
-        recipientEmail: req.body?.recipientEmail,
-        employeeEmails: req.body?.employeeEmails,
-        items: req.body?.items,
-      });
-      return res.status(200).json(result || { success: true });
-    } catch (err: any) {
-      console.error('[AESAS Expirations Digest Error]', err);
-      return res.status(500).json({ success: false, error: err?.message || 'Failed to dispatch digest' });
-    }
+  app.post(['/api/aesas/expirations/digest', '/api/aesas/expirations/digest/'], (_req, res) => {
+    return res.status(200).json({
+      success: false,
+      disabled: true,
+      error: 'Automated Monthly Digest has been removed. Reminders are sent only on the scheduled date and time to employees with system accounts.',
+    });
   });
 
   app.post(['/api/aesas/expirations/alert', '/api/aesas/expirations/alert/'], async (req, res) => {
@@ -2298,7 +2303,7 @@ export function createApiApp(): express.Express {
   app.post(['/api/aesas/expirations/evaluate', '/api/aesas/expirations/evaluate/'], async (req, res) => {
     try {
       const result = await runAesasExpirationCycles({
-        forceMonthlyDigest: req.body?.forceMonthlyDigest,
+        forceMonthlyDigest: false,
         employeeEmails: req.body?.employeeEmails,
         items: req.body?.items,
       });
@@ -2919,45 +2924,17 @@ export function startBackgroundRunners(): void {
     }
   }, 60 * 1000);
 
-  // Scheduled background runner for deadline checks, AESAS expiration cycles, and automated report snapshots
+  // Scheduled background runner for automated report snapshots only (no monthly or unscheduled bulk email blasts)
   setTimeout(async () => {
-    try {
-      console.log('[Background Automation] Running initial credential deadline check...');
-      await evaluateAndExecuteDeadlines({ dryRun: false });
-    } catch (err) {
-      console.warn('[Background Automation] Initial deadline check non-fatal warning:', err);
-    }
-
     try {
       console.log('[Report Snapshots] Running automated weekly/monthly snapshot cycles...');
       await runAutomatedSnapshotCycles();
     } catch (err) {
       console.warn('[Report Snapshots] Automated snapshot cycle non-fatal warning:', err);
     }
-
-    try {
-      console.log('[AESAS Expirations] Running initial expiration cycles check...');
-      await runAesasExpirationCycles();
-    } catch (err) {
-      console.warn('[AESAS Expirations] Initial cycle check non-fatal warning:', err);
-    }
   }, 30000);
 
   setInterval(async () => {
-    try {
-      console.log('[Background Automation] Running scheduled credential deadline check...');
-      await evaluateAndExecuteDeadlines({ dryRun: false });
-    } catch (err) {
-      console.warn('[Background Automation] Scheduled deadline check non-fatal warning:', err);
-    }
-
-    try {
-      console.log('[AESAS Expirations] Running scheduled daily/monthly expiration cycles...');
-      await runAesasExpirationCycles();
-    } catch (err) {
-      console.warn('[AESAS Expirations] Scheduled cycle non-fatal warning:', err);
-    }
-
     try {
       console.log('[Report Snapshots] Running scheduled automated weekly/monthly snapshot check...');
       await runAutomatedSnapshotCycles();

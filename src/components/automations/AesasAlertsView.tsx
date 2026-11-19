@@ -96,8 +96,33 @@ interface AesasLogEntry {
 }
 
 export const AesasAlertsView: React.FC = () => {
-  const { currentAccount, addToast } = useCredentialing();
+  const { currentAccount, accounts, providers, addToast } = useCredentialing();
   const isDevOrAdmin = isDeveloper(currentAccount) || isAdminAccount(currentAccount);
+
+  const clinicalStaffEmailSet = React.useMemo(() => {
+    const s = new Set<string>();
+    (providers || []).forEach((p) => {
+      const e = (p?.email || '').trim().toLowerCase();
+      if (e) s.add(e);
+    });
+    return s;
+  }, [providers]);
+
+  const eligibleAccountRecipients = React.useMemo(() => {
+    const seen = new Set<string>();
+    const list: { email: string; name: string; role: string }[] = [];
+    (accounts || []).forEach((a) => {
+      const email = (a?.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@') || email.endsWith('@example.com')) return;
+      if (a.status === 'Inactive' || a.systemRole === 'Provider') return;
+      if (clinicalStaffEmailSet.has(email)) return;
+      if (!seen.has(email)) {
+        seen.add(email);
+        list.push({ email, name: a.name || email, role: a.systemRole || 'Employee' });
+      }
+    });
+    return list;
+  }, [accounts, clinicalStaffEmailSet]);
 
   const [status, setStatus] = useState<AesasStatus | null>(null);
   const [templates, setTemplates] = useState<AesasTemplate[]>([]);
@@ -463,34 +488,20 @@ export const AesasAlertsView: React.FC = () => {
     }
   };
 
-  // Dispatch 1st of month expiration digest
-  const handleTriggerMonthlyDigest = async () => {
-    setIsProcessing(true);
-    try {
-      const parsed = await safeFetchJson<{ success: boolean; simulated?: boolean; error?: string }>('/api/aesas/expirations/digest', { method: 'POST' });
-      if (parsed.success && parsed.data?.success) {
-        addToast(
-          parsed.data.simulated
-            ? 'Monthly Digest logged in simulation mode (configure Resend API Key for live email delivery).'
-            : 'AESAS Monthly Expirations Digest dispatched to all active staff and programmed CC roster via Resend!',
-          parsed.data.simulated ? 'info' : 'success'
-        );
-        await loadData();
-      } else {
-        addToast(parsed.error || parsed.data?.error || 'Failed to dispatch digest', 'error');
-      }
-    } catch (err: any) {
-      addToast(err.message || 'Failed to dispatch digest', 'error');
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
   // Send Test Email
   const handleSendTestEmail = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!testRecipientEmail.trim()) {
-      addToast('Please enter a recipient email.', 'error');
+    const cleanEmail = testRecipientEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      addToast('Please select a system-account employee email.', 'error');
+      return;
+    }
+    if (clinicalStaffEmailSet.has(cleanEmail)) {
+      addToast('Mail blocked: Clinical staff emails cannot receive mail. Select an employee with a system account.', 'error');
+      return;
+    }
+    if (!eligibleAccountRecipients.some((a) => a.email === cleanEmail)) {
+      addToast('Mail blocked: Recipient must be an employee with an active non-clinical system account.', 'error');
       return;
     }
 
@@ -498,7 +509,7 @@ export const AesasAlertsView: React.FC = () => {
     try {
       const payload = {
         templateCode: testTemplateCode,
-        recipientEmail: testRecipientEmail.trim(),
+        recipientEmail: cleanEmail,
         employeeName: testEmployeeName.trim(),
         payerName: testPayerName.trim(),
         responsiblePerson: currentAccount?.name || 'Credentialing Specialist',
@@ -617,16 +628,6 @@ export const AesasAlertsView: React.FC = () => {
               </button>
 
               <button
-                onClick={handleTriggerMonthlyDigest}
-                disabled={isProcessing}
-                className="px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center space-x-1.5"
-                title="Dispatches the 1st of month expiration digest via AESAS"
-              >
-                <Mail className="w-3.5 h-3.5" />
-                <span>Send Monthly Digest</span>
-              </button>
-
-              <button
                 onClick={handleProcessQueue}
                 disabled={isProcessing}
                 className="px-4 py-2.5 bg-[#2B4C9D] hover:bg-[#1f3775] text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center space-x-1.5"
@@ -672,7 +673,7 @@ export const AesasAlertsView: React.FC = () => {
                 type="text"
                 value={fromEmailInput}
                 onChange={(e) => setFromEmailInput(e.target.value)}
-                placeholder="AESAS <mail@credentialing.ageslearningsolutions.com>"
+                placeholder="Credora System Message <mail@credentialing.ageslearningsolutions.com>"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
               />
             </div>
@@ -782,16 +783,24 @@ export const AesasAlertsView: React.FC = () => {
 
             <div>
               <label className="block font-bold text-slate-700 mb-1">
-                Recipient Specialist / Clinician Email:
+                Recipient System-Account Employee:
               </label>
-              <input
-                type="email"
+              <select
                 required
                 value={testRecipientEmail}
                 onChange={(e) => setTestRecipientEmail(e.target.value)}
-                placeholder="your.email@domain.com"
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
-              />
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20 font-medium"
+              >
+                <option value="">Select employee with system account...</option>
+                {eligibleAccountRecipients.map((acc) => (
+                  <option key={acc.email} value={acc.email}>
+                    {acc.name} ({acc.email}) — {acc.role}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[10px] text-slate-400 mt-1">
+                Restricted strictly to employees with active system accounts (never sent to clinical staff).
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -855,7 +864,7 @@ export const AesasAlertsView: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-500">
-              These verified email addresses are automatically carbon-copied on all AESAS monthly expiration digests, daily 7-day countdown notices, and individual re-credentialing alerts.
+              Only employees with active non-clinical system accounts may be added here to receive carbon copies on scheduled reminders. Clinical staff emails are blocked.
             </p>
 
             {ccRoster.length === 0 ? (
@@ -1465,7 +1474,7 @@ export const AesasAlertsView: React.FC = () => {
                         <div className="p-4 bg-slate-100/80 border-b border-slate-200 space-y-1.5">
                           <div className="flex items-center justify-between text-slate-800">
                             <div>
-                              <strong className="text-slate-900">From:</strong> AGES &amp; Proficio Credentialing &lt;mail@credentialing.ageslearningsolutions.com&gt;
+                              <strong className="text-slate-900">From:</strong> Credora System Message &lt;mail@credentialing.ageslearningsolutions.com&gt;
                             </div>
                             <span className="text-[10px] text-slate-400">Via Resend API</span>
                           </div>

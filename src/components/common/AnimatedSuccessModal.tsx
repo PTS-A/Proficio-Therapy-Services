@@ -30,9 +30,9 @@ export const AnimatedSuccessModal: React.FC<AnimatedSuccessModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs animate-in fade-in duration-200"
+      className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs animate-modal-fade"
     >
-      <div className="bg-white rounded-3xl max-w-sm w-full p-6 text-center shadow-2xl border border-slate-200 relative animate-in zoom-in-95 duration-200 space-y-4">
+      <div className="bg-white rounded-3xl max-w-sm w-full p-6 text-center shadow-2xl border border-slate-200 relative animate-modal-zoom space-y-4">
         <button
           type="button"
           onClick={onClose}
@@ -43,18 +43,25 @@ export const AnimatedSuccessModal: React.FC<AnimatedSuccessModalProps> = ({
         </button>
 
         {/* Animated Checkmark Circle */}
-        <div className="w-16 h-16 mx-auto rounded-full bg-emerald-50 border-2 border-emerald-200 flex items-center justify-center text-emerald-600 shadow-inner">
-          <svg
-            className="w-9 h-9 animate-in zoom-in-75 duration-300"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M5 13l4 4L19 7" />
-          </svg>
+        <div className="relative w-16 h-16 mx-auto flex items-center justify-center">
+          <div className="absolute inset-0 rounded-full bg-emerald-400/25 animate-success-ring pointer-events-none" />
+          <div className="relative w-16 h-16 rounded-full bg-emerald-50 border-2 border-emerald-200 flex items-center justify-center text-emerald-600 shadow-inner animate-success-circle">
+            <svg
+              className="w-9 h-9"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path
+                d="M5 13l4 4L19 7"
+                pathLength={100}
+                className="animate-success-tick"
+              />
+            </svg>
+          </div>
         </div>
 
         <div className="space-y-1">

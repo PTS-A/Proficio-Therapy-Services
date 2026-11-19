@@ -114,6 +114,19 @@ export function getResendApiKey(): string {
 
 const initialDiskConfig = readDiskConfig();
 
+export function normalizeCredoraSender(raw?: string): string {
+  const defaultSender = 'Credora System Message <mail@credentialing.ageslearningsolutions.com>';
+  if (!raw || !raw.trim()) return defaultSender;
+  const trimmed = raw.trim();
+  if (/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(trimmed)) {
+    return `Credora System Message <${trimmed}>`;
+  }
+  return trimmed.replace(
+    /^(?:AGES\s*&\s*Proficio|Proficio\s*&\s*AGES)\s+Credentialing(?:\s+Hub)?\s*(<[^>]+>)$/i,
+    'Credora System Message $1'
+  );
+}
+
 let aesasConfig: AesasGlobalConfig = {
   globalSentToEmail: initialDiskConfig.globalSentToEmail || '',
   globalCcRoster: (() => {
@@ -130,10 +143,7 @@ let aesasConfig: AesasGlobalConfig = {
     }
     return [];
   })(),
-  fromEmail:
-    initialDiskConfig.fromEmail ||
-    process.env.RESEND_FROM_EMAIL ||
-    'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>',
+  fromEmail: normalizeCredoraSender(initialDiskConfig.fromEmail || process.env.RESEND_FROM_EMAIL),
   lastMonthlyDigestPstDate: initialDiskConfig.lastMonthlyDigestPstDate || '',
 };
 
@@ -163,7 +173,7 @@ export const DEFAULT_AESAS_TEMPLATES: AesasTemplate[] = [
     code: 'onboarding',
     to: '{employee_email}',
     cc: '',
-    subject: 'Welcome to Proficio & AGES Credentialing Hub — Your Access Credentials & Setup Notice',
+    subject: 'Welcome to Credora System Message — Your Access Credentials & Setup Notice',
     body: `Dear {employee_name},
 
 Welcome to the AGES Learning Solutions & Proficio Speech Therapy Group Credentialing Network.
@@ -222,29 +232,28 @@ Proficio Therapy Services Automated Email Alert System (AESAS)`,
     to: '{recipient_email}',
     cc: '',
     subject: 'EXPIRATION ALERT: {employee_name} — {payer_name} Deadline Notice',
-    body: `Dear Credentialing Head, System Administrator, and Clinical Staff,
+    body: `Dear Credentialing Lead & System Administrator,
 
-This is an automated AESAS re-credentialing and expiration compliance alert:
+This is an AESAS re-credentialing and expiration compliance alert regarding:
 
 • Clinician / Employee: {employee_name}
 • License / NPI: {npi_number}
 • Insurance Payer / Panel: {payer_name}
 • Entity Affiliation: {entity_name}
 • Effective Expiration Date: {expiration_date}
-• Cycle Stage: {recred_cycle_stage} (Advance / 30-Day / 7-Day / Daily Countdown)
+• Cycle Stage: {recred_cycle_stage}
 
 ACTION REQUIRED:
-Please ensure all updated CAQH attestations, current malpractice COI, and updated state licenses are transmitted to {payer_name} to avoid payer claim interruption or de-credentialing.
+Please ensure all updated CAQH attestations, current malpractice COI, and updated state licenses are collected and transmitted to {payer_name} to avoid payer claim interruption or de-credentialing.
 
 RECIPIENT ROUTING:
-Dispatched simultaneously to:
-• Credentialing Head (Centralized Credentialing Lead)
+Dispatched strictly to authorized system-account employees:
+• Credentialing Lead / Specialist
 • System Administrator
-• Clinician Staff & Credentialing Operations
 
 Dispatched by: Automated Email Sending Alert System (AESAS)
 Proficio Therapy Services & AGES Learning Solutions`,
-    description: 'Dispatched to Credentialing Head, System Admin, and affected clinical staff. Schedules for 1st of month (all employees & admin), 7 days before expiry, and every day countdown before expiration.',
+    description: 'Dispatched strictly to system-account employees (Credentialing Leads, Specialists, and System Administrators) at scheduled dates/times. Never sent to clinical staff.',
     updatedAt: new Date().toISOString(),
   },
   {
@@ -370,7 +379,7 @@ export const updateAesasConfig = (
     }
   }
   if (typeof updates.fromEmail === 'string' && updates.fromEmail.trim()) {
-    aesasConfig.fromEmail = updates.fromEmail.trim();
+    aesasConfig.fromEmail = normalizeCredoraSender(updates.fromEmail.trim());
     diskPatch.fromEmail = aesasConfig.fromEmail;
   }
   if (typeof updates.globalSentToEmail === 'string') {
@@ -433,6 +442,7 @@ export const addAesasReminder = (
     subject: String(reminder?.subject || `Credentialing Follow-Up Reminder — ${reminder?.employeeName || 'Clinician'}`).trim(),
     scheduledDate: normalizedDate || rawDate,
     scheduledTime: normalizedTime,
+    autoRepeatDaily: reminder?.autoRepeatDaily === true,
     status: 'scheduled',
     consecutiveDays: 0,
     createdAt: new Date().toISOString(),
@@ -664,54 +674,82 @@ export async function getRealClinicalStaffExpirations(): Promise<ExpirationAdvis
   return items.sort((a, b) => a.daysRemaining - b.daysRemaining);
 }
 
-/**
- * Resolves all active employee, provider, and administrative staff email addresses
- */
-export async function getAllEmployeeEmails(): Promise<string[]> {
-  const emailSet = new Set<string>();
+const SEED_SYSTEM_ACCOUNT_EMAILS = [
+  'admin@ageslearningsolutions.com',
+  'dev@proficiotherapy.com',
+  'joel.reji@ageslearningsolutions.com',
+  'credentialing@ageslearningsolutions.com',
+  'specialist@ageslearningsolutions.com',
+  'info@proficiotherapy.com',
+];
 
-  SYSTEM_ADMIN_EMAILS.forEach((e) => emailSet.add(e.toLowerCase()));
-  CREDENTIALING_HEAD_EMAILS.forEach((e) => emailSet.add(e.toLowerCase()));
+function isNonProviderSystemUser(u: any): boolean {
+  if (!u || !u.email || typeof u.email !== 'string' || !u.email.includes('@')) return false;
+  if (isFakeEmployeeRecord(u)) return false;
+  const email = u.email.toLowerCase().trim();
+  if (email.endsWith('@example.com')) return false;
+  const status = String(u.status || 'Active').toLowerCase().trim();
+  if (status === 'inactive' || status === 'disabled' || status === 'suspended') return false;
+  const sysRole = String(u.systemRole || u.system_role || u.role || '').toLowerCase().trim();
+  if (sysRole === 'provider' || sysRole === 'clinician' || sysRole === 'clinical staff') return false;
+  return true;
+}
 
-  // 1. Read from data_export.json if available
+function isProviderRoleUser(u: any): boolean {
+  if (!u || !u.email || typeof u.email !== 'string') return false;
+  const sysRole = String(u.systemRole || u.system_role || u.role || '').toLowerCase().trim();
+  return sysRole === 'provider' || sysRole === 'clinician' || sysRole === 'clinical staff';
+}
+
+export async function loadSystemAccountAndClinicalEmailSets(): Promise<{
+  systemAccountEmails: Set<string>;
+  clinicalStaffEmails: Set<string>;
+}> {
+  const systemAccountEmails = new Set<string>(SEED_SYSTEM_ACCOUNT_EMAILS.map((e) => e.toLowerCase().trim()));
+  const clinicalStaffEmails = new Set<string>();
+
+  // 1. Read bundled data_export.json as baseline
   try {
     const exportFile = getBundledAssetPath('supabase', 'data_export.json');
     if (fs.existsSync(exportFile)) {
       const raw = JSON.parse(fs.readFileSync(exportFile, 'utf8'));
       if (Array.isArray(raw.users)) {
         raw.users.forEach((u: any) => {
-          if (u.email && u.email.includes('@') && !isFakeEmployeeRecord(u)) {
-            emailSet.add(u.email.toLowerCase().trim());
+          const email = String(u?.email || '').toLowerCase().trim();
+          if (!email || !email.includes('@')) return;
+          if (isProviderRoleUser(u)) {
+            clinicalStaffEmails.add(email);
+          } else if (isNonProviderSystemUser(u)) {
+            systemAccountEmails.add(email);
           }
         });
       }
+      const addClinicalList = (arr: any[]) => {
+        if (!Array.isArray(arr)) return;
+        arr.forEach((p: any) => {
+          const email = String(p?.email || '').toLowerCase().trim();
+          if (email && email.includes('@')) {
+            clinicalStaffEmails.add(email);
+          }
+        });
+      };
+      addClinicalList(raw.providers);
+      addClinicalList(raw.clinical_staff);
+      addClinicalList(raw.demo_providers);
       if (Array.isArray(raw.employees)) {
         raw.employees.forEach((e: any) => {
-          if (e.email && e.email.includes('@') && !isFakeEmployeeRecord(e)) {
-            emailSet.add(e.email.toLowerCase().trim());
-          }
-        });
-      }
-      if (Array.isArray(raw.providers)) {
-        raw.providers.forEach((p: any) => {
-          if (p.email && p.email.includes('@') && !isFakeEmployeeRecord(p)) {
-            emailSet.add(p.email.toLowerCase().trim());
-          }
-        });
-      }
-      if (Array.isArray(raw.demo_providers)) {
-        raw.demo_providers.forEach((p: any) => {
-          if (p.email && p.email.includes('@') && !isFakeEmployeeRecord(p)) {
-            emailSet.add(p.email.toLowerCase().trim());
+          const email = String(e?.email || '').toLowerCase().trim();
+          if (email && email.includes('@') && !systemAccountEmails.has(email)) {
+            clinicalStaffEmails.add(email);
           }
         });
       }
     }
   } catch (err) {
-    console.warn('[AESAS] Could not read data_export.json for employee emails:', err);
+    console.warn('[AESAS] Could not read data_export.json for account/clinical sets:', err);
   }
 
-  // 2. Query Supabase if active
+  // 2. Query live Supabase tables (users, providers, clinical_staff, employees)
   try {
     const rawUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || 'https://uqaiotacheqjvfbanxtp.supabase.co';
     const cleanUrl = rawUrl.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '');
@@ -719,33 +757,120 @@ export async function getAllEmployeeEmails(): Promise<string[]> {
     if (cleanUrl && key) {
       const { createClient } = await import('@supabase/supabase-js');
       const sb = createClient(cleanUrl, key);
-      const [{ data: emps }, { data: users }, { data: provs }] = await Promise.all([
-        sb.from('employees').select('email, name').limit(200),
-        sb.from('users').select('email, name').limit(200),
-        sb.from('providers').select('email, firstName, lastName').limit(200),
+      const [{ data: usersRows }, { data: provRows }, { data: clinRows }, { data: empRows }] = await Promise.all([
+        sb.from('users').select('*').limit(500),
+        sb.from('providers').select('*').limit(500),
+        sb.from('clinical_staff').select('*').limit(500),
+        sb.from('employees').select('*').limit(500),
       ]);
-      emps?.forEach((e: any) => { if (e?.email && e.email.includes('@') && !isFakeEmployeeRecord(e)) emailSet.add(e.email.toLowerCase().trim()); });
-      users?.forEach((u: any) => { if (u?.email && u.email.includes('@') && !isFakeEmployeeRecord(u)) emailSet.add(u.email.toLowerCase().trim()); });
-      provs?.forEach((p: any) => { if (p?.email && p.email.includes('@') && !isFakeEmployeeRecord(p)) emailSet.add(p.email.toLowerCase().trim()); });
+      const unwrap = (arr: any[] | null | undefined) =>
+        (arr || []).map((row: any) => (row?.data && typeof row.data === 'object' ? { ...row.data, id: row.id || row.data.id } : row));
+
+      unwrap(usersRows).forEach((u: any) => {
+        const email = String(u?.email || '').toLowerCase().trim();
+        if (!email || !email.includes('@')) return;
+        if (isProviderRoleUser(u)) {
+          clinicalStaffEmails.add(email);
+        } else if (isNonProviderSystemUser(u)) {
+          systemAccountEmails.add(email);
+        }
+      });
+      unwrap(provRows).forEach((p: any) => {
+        const email = String(p?.email || '').toLowerCase().trim();
+        if (email && email.includes('@')) clinicalStaffEmails.add(email);
+      });
+      unwrap(clinRows).forEach((c: any) => {
+        const email = String(c?.email || '').toLowerCase().trim();
+        if (email && email.includes('@')) clinicalStaffEmails.add(email);
+      });
+      unwrap(empRows).forEach((e: any) => {
+        const email = String(e?.email || '').toLowerCase().trim();
+        if (email && email.includes('@') && !systemAccountEmails.has(email)) {
+          clinicalStaffEmails.add(email);
+        }
+      });
     }
   } catch {}
 
-  // 3. Fallback active company staff roster (Strictly authentic staff)
-  const fallbackRoster = [
-    'credentialing@ageslearningsolutions.com',
-    'specialist@ageslearningsolutions.com',
-    'admin@ageslearningsolutions.com',
-    'erica.bustos@ageslearningsolutions.com',
-    'laurens.slp@proficiotherapy.com',
-    'alyssa.barker@childsplaytherapyservices.com',
-    'info@proficiotherapy.com',
-    'info@childsplaytherapyservices.com',
-  ];
-  fallbackRoster.forEach((e) => emailSet.add(e.toLowerCase()));
+  // Ensure zero clinical staff email can ever remain in systemAccountEmails
+  clinicalStaffEmails.forEach((clinEmail) => {
+    systemAccountEmails.delete(clinEmail);
+  });
 
-  return Array.from(emailSet).filter((e) => {
-    if (!e || !e.includes('@')) return false;
-    return !['fake', 'placeholder', 'new.clinical', 'sarah.j', 'sarah.jenkins', 'michael.c', 'amanda.b', 'david.r'].some(f => e.includes(f));
+  return { systemAccountEmails, clinicalStaffEmails };
+}
+
+export async function validateSystemAccountRecipients(
+  toList: string[],
+  ccList: string[],
+  options?: { allowNewOnboardingEmail?: boolean }
+): Promise<{
+  validTo: string[];
+  validCc: string[];
+  blockedReasons: string[];
+  error?: string;
+}> {
+  const { systemAccountEmails, clinicalStaffEmails } = await loadSystemAccountAndClinicalEmailSets();
+
+  const validTo: string[] = [];
+  const blockedReasons: string[] = [];
+
+  for (const raw of toList) {
+    const email = raw.trim().toLowerCase();
+    if (!email || !email.includes('@')) continue;
+    if (clinicalStaffEmails.has(email)) {
+      blockedReasons.push(`${email} belongs to Clinical Staff added to the system`);
+      continue;
+    }
+    if (!options?.allowNewOnboardingEmail && !systemAccountEmails.has(email)) {
+      blockedReasons.push(`${email} does not have an active employee system account`);
+      continue;
+    }
+    if (!validTo.includes(email)) {
+      validTo.push(email);
+    }
+  }
+
+  const validCc: string[] = [];
+  for (const raw of ccList) {
+    const email = raw.trim().toLowerCase();
+    if (!email || !email.includes('@')) continue;
+    if (clinicalStaffEmails.has(email)) continue;
+    if (!systemAccountEmails.has(email)) continue;
+    if (!validTo.includes(email) && !validCc.includes(email)) {
+      validCc.push(email);
+    }
+  }
+
+  if (blockedReasons.length > 0 && validTo.length === 0) {
+    return {
+      validTo: [],
+      validCc,
+      blockedReasons,
+      error: `Mail blocked: ${blockedReasons.join('; ')}. Outbound emails can ONLY be sent to employees with an active system account (never to clinical staff).`,
+    };
+  }
+
+  if (validTo.length === 0) {
+    return {
+      validTo: [],
+      validCc,
+      blockedReasons,
+      error: 'No eligible employee system-account recipient specified.',
+    };
+  }
+
+  return { validTo, validCc, blockedReasons };
+}
+
+/**
+ * Resolves ONLY employees with active non-Provider system accounts (NEVER clinical staff)
+ */
+export async function getAllEmployeeEmails(): Promise<string[]> {
+  const { systemAccountEmails } = await loadSystemAccountAndClinicalEmailSets();
+  return Array.from(systemAccountEmails).filter((e) => {
+    if (!e || !e.includes('@') || e.endsWith('@example.com')) return false;
+    return !['fake', 'placeholder', 'new.clinical', 'sarah.j', 'sarah.jenkins', 'michael.c', 'amanda.b', 'david.r'].some((f) => e.includes(f));
   });
 }
 
@@ -785,21 +910,33 @@ export const sendAesasEmail = async (params: {
   body: string;
   templateCode: string;
   scheduledAt?: string;
+  allowNewOnboardingEmail?: boolean;
   metadata?: Record<string, any>;
 }): Promise<{ success: boolean; resendId?: string; simulated: boolean; scheduled?: boolean; error?: string }> => {
   const apiKey = getResendApiKey();
   const isResendConfigured = Boolean(apiKey && apiKey.startsWith('re_'));
   const rawFrom = aesasConfig.fromEmail || process.env.RESEND_FROM_EMAIL;
 
-  const cleanTo = (params.to || '')
+  const rawTo = (params.to || '')
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter((s) => s && s.includes('@'));
 
-  const cleanCc = (params.cc || '')
+  const rawCc = (params.cc || '')
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter((s) => s && s.includes('@'));
+
+  // Automatically attach Programmed CC Roster to EVERY email EXCEPT employee onboarding
+  if (params.templateCode !== 'onboarding' && params.templateCode !== 'onboarding_welcome') {
+    const progCc = getProgrammedCcRoster();
+    progCc.forEach((ccEmail) => {
+      const formatted = ccEmail.trim().toLowerCase();
+      if (formatted && !rawCc.includes(formatted) && !rawTo.includes(formatted)) {
+        rawCc.push(formatted);
+      }
+    });
+  }
 
   // Only pass scheduledAt to Resend if it is a valid future UTC ISO timestamp (> 15s ahead)
   let validScheduledAt: string | undefined;
@@ -810,15 +947,20 @@ export const sendAesasEmail = async (params: {
     }
   }
 
-  if (cleanTo.length === 0) {
-    const errMsg = 'No valid recipient email address specified.';
+  // Strict guardrail: ONLY employees with active non-Provider system accounts may receive mail (NEVER clinical staff)
+  const recipientCheck = await validateSystemAccountRecipients(rawTo, rawCc, {
+    allowNewOnboardingEmail: Boolean(params.allowNewOnboardingEmail),
+  });
+
+  if (recipientCheck.error || recipientCheck.validTo.length === 0) {
+    const errMsg = recipientCheck.error || 'No valid system-account recipient email address specified.';
     const sentAtPst = formatPstTimestamp();
     const logEntry = {
       id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       resendId: undefined,
       to: params.to || '(missing)',
       recipientEmail: params.to || '(missing)',
-      cc: cleanCc.join(', '),
+      cc: '',
       subject: params.subject,
       templateCode: params.templateCode,
       status: 'failed',
@@ -833,35 +975,27 @@ export const sendAesasEmail = async (params: {
     };
     aesasExecutionLogs.unshift(logEntry);
     persistAesasLogs();
-    return { success: false, simulated: false, error: errMsg };
+    return { success: false, simulated: false, scheduled: Boolean(validScheduledAt), error: errMsg };
   }
 
-  // Automatically attach Programmed CC Roster to EVERY email EXCEPT employee onboarding
-  if (params.templateCode !== 'onboarding' && params.templateCode !== 'onboarding_welcome') {
-    const progCc = getProgrammedCcRoster();
-    progCc.forEach((ccEmail) => {
-      const formatted = ccEmail.trim().toLowerCase();
-      if (formatted && !cleanCc.includes(formatted) && !cleanTo.includes(formatted)) {
-        cleanCc.push(formatted);
-      }
-    });
-  }
+  const cleanTo = recipientCheck.validTo;
+  const cleanCc = recipientCheck.validCc;
 
   const formattedHtml = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff; color: #1e293b;">
       <div style="border-bottom: 2px solid #2B4C9D; padding-bottom: 16px; margin-bottom: 20px;">
-        <h2 style="color: #2B4C9D; margin: 0; font-size: 20px; font-weight: 700;">Proficio &amp; AGES Credentialing Hub</h2>
+        <h2 style="color: #2B4C9D; margin: 0; font-size: 20px; font-weight: 700;">Credora System Message</h2>
         <p style="color: #64748b; margin: 4px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em;">Automated Email Sending Alert System (AESAS) &bull; ${formatPstTimestamp()}</p>
       </div>
       <div style="font-size: 14px; line-height: 1.6; color: #334155; white-space: pre-wrap;">${params.body}</div>
       <div style="margin-top: 32px; padding-top: 16px; border-top: 1px solid #e2e8f0; font-size: 11px; color: #94a3b8;">
-        <p style="margin: 0;">Automated alert generated by Proficio Credentialing Operations. If you have questions regarding this notice, please contact your credentialing lead.</p>
+        <p style="margin: 0;">Automated alert generated by Credora System Message. If you have questions regarding this notice, please contact your credentialing lead.</p>
         <p style="margin: 4px 0 0;">Confidential healthcare administrative notice.</p>
       </div>
     </div>
   `;
 
-  const fromAddress = rawFrom || process.env.RESEND_FROM_EMAIL || 'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>';
+  const fromAddress = normalizeCredoraSender(rawFrom || process.env.RESEND_FROM_EMAIL);
 
   if (isResendConfigured) {
     try {
@@ -891,7 +1025,7 @@ export const sendAesasEmail = async (params: {
         console.log('[AESAS Engine] Sender domain unverified; retrying with onboarding@resend.dev sender...');
         result = await safeResendSend(resend, {
           ...basePayload,
-          from: 'Proficio & AGES Credentialing <onboarding@resend.dev>',
+          from: 'Credora System Message <onboarding@resend.dev>',
         });
       }
 
@@ -1096,8 +1230,8 @@ export const triggerAesasReminderNow = async (
     item.consecutiveDays = (item.consecutiveDays || 0) + 1;
     item.error = result.simulated ? result.error : undefined;
 
-    // For daily recurring pending reminders fired automatically on schedule, advance to next PST day
-    if (item.templateCode === 'pending_reminder' && item.autoRepeatDaily !== false && !options?.manual) {
+    // Only repeat daily if explicitly requested
+    if (item.templateCode === 'pending_reminder' && item.autoRepeatDaily === true && !options?.manual) {
       item.scheduledDate = addDaysPstMMDDYYYY(item.scheduledDate, 1);
       item.status = 'scheduled';
     } else {
@@ -1113,19 +1247,19 @@ export const triggerAesasReminderNow = async (
 };
 
 /**
- * Creates a reminder AND immediately interacts with Resend:
+ * Creates a reminder and schedules/dispatches strictly for the requested PST date & time:
  * - Due now or past (within 60s PST): dispatches immediately via Resend.
- * - Future PST date/time: immediately sends a Resend confirmation email so the user gets
- *   instant inbox delivery + immediate Resend Dashboard visibility, AND natively schedules
- *   the future reminder inside Resend via `scheduledAt` (up to 30 days ahead) so Resend
- *   delivers on time even on stateless Vercel serverless deployments.
+ * - Future PST date/time: does NOT send an immediate email; schedules natively inside Resend
+ *   via `scheduledAt` (within 30 days) or keeps in the PST queue (> 30 days) so delivery
+ *   occurs ONLY at the scheduled PST date & time.
+ * - Strictly enforces that recipients are employees with active system accounts (never clinical staff).
  */
 export const createAndDispatchAesasReminder = async (
   reminder: Omit<AesasReminderItem, 'id' | 'createdAt' | 'consecutiveDays' | 'status'>
 ): Promise<{
   success: boolean;
   reminder: AesasReminderItem;
-  mode: 'immediate' | 'scheduled_with_confirmation' | 'failed';
+  mode: 'immediate' | 'scheduled' | 'failed';
   simulated: boolean;
   resendId?: string;
   confirmationSent: boolean;
@@ -1135,7 +1269,31 @@ export const createAndDispatchAesasReminder = async (
   scheduledAtUtc?: string | null;
   error?: string;
 }> => {
-  const item = addAesasReminder(reminder);
+  const rawTo = String(reminder?.recipientEmail || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s && s.includes('@'));
+  const rawCc = String(reminder?.cc || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s && s.includes('@'));
+
+  const validation = await validateSystemAccountRecipients(rawTo, rawCc);
+  if (validation.error || validation.validTo.length === 0) {
+    throw new Error(
+      validation.error ||
+        'Recipient blocked: Mail can ONLY be sent to employees with an active system account (never to clinical staff).'
+    );
+  }
+
+  const sanitizedReminder = {
+    ...reminder,
+    recipientEmail: validation.validTo.join(', '),
+    cc: validation.validCc.join(', '),
+    autoRepeatDaily: reminder?.autoRepeatDaily === true,
+  };
+
+  const item = addAesasReminder(sanitizedReminder);
   const targetUtcIso = pstDateTimeToUtcIso(item.scheduledDate, item.scheduledTime);
   const targetMs = targetUtcIso ? Date.parse(targetUtcIso) : NaN;
   const nowMs = Date.now();
@@ -1149,22 +1307,19 @@ export const createAndDispatchAesasReminder = async (
       mode: imm.success ? 'immediate' : 'failed',
       simulated: imm.simulated,
       resendId: imm.resendId,
-      confirmationSent: Boolean(imm.success && !imm.simulated),
-      confirmationResendId: imm.resendId,
+      confirmationSent: false,
       resendScheduled: false,
       scheduledAtUtc: targetUtcIso,
       error: imm.error,
     };
   }
 
+  // Future PST date/time: DO NOT send any immediate email. Only create the scheduled delivery for targetUtcIso.
   const { renderedSubject, renderedBody, cc } = renderReminderMessage(item);
-  const formattedPstSchedule = `${formatPstMMDDYYYY(item.scheduledDate, item.scheduledDate)} at ${normalizeHHMM(item.scheduledTime)} PST`;
-
-  // 1. Schedule natively in Resend via scheduledAt when within Resend's 30-day window
   const maxResendScheduleMs = 30 * 24 * 60 * 60 * 1000;
-  let schedRes: { success: boolean; resendId?: string; simulated: boolean; scheduled?: boolean; error?: string } | null = null;
+
   if (targetUtcIso && targetMs - nowMs <= maxResendScheduleMs) {
-    schedRes = await sendAesasEmail({
+    const schedRes = await sendAesasEmail({
       to: item.recipientEmail,
       cc,
       subject: renderedSubject,
@@ -1180,92 +1335,64 @@ export const createAndDispatchAesasReminder = async (
         scheduledTime: item.scheduledTime,
       },
     });
-  }
 
-  // 2. Always send an immediate confirmation email via Resend so user sees it right away in inbox & Resend Dashboard
-  const confirmationSubject = `[Reminder Set: ${formattedPstSchedule}] ${renderedSubject}`;
-  const confirmationBody = [
-    `CREDENTIALING REMINDER SCHEDULED (${formattedPstSchedule})`,
-    '',
-    `Your AESAS reminder has been registered and scheduled for automatic delivery on ${formattedPstSchedule}.`,
-    '',
-    `• Clinician / Employee: ${item.employeeName || 'Clinician'}`,
-    `• Insurance Payer: ${item.payerName || 'Insurance Panel'}`,
-    `• Recipient Email: ${item.recipientEmail}`,
-    `• Scheduled Delivery (PST): ${formattedPstSchedule}`,
-    schedRes?.success && !schedRes.simulated && schedRes.resendId
-      ? `• Resend Scheduled Delivery ID: ${schedRes.resendId}`
-      : '• Delivery Engine: Scheduled via AESAS Queue',
-    '',
-    '--- Scheduled Reminder Message ---',
-    renderedBody,
-  ].join('\n');
+    if (!schedRes.success) {
+      const errMsg = schedRes.error || 'Resend API failed to schedule reminder email.';
+      item.status = 'failed';
+      item.error = errMsg;
+      item.resendScheduled = false;
+      persistAesasQueue();
+      return {
+        success: false,
+        reminder: item,
+        mode: 'failed',
+        simulated: false,
+        confirmationSent: false,
+        resendScheduled: false,
+        scheduledAtUtc: targetUtcIso,
+        error: errMsg,
+      };
+    }
 
-  const confRes = await sendAesasEmail({
-    to: item.recipientEmail,
-    cc,
-    subject: confirmationSubject,
-    body: confirmationBody,
-    templateCode: item.templateCode,
-    metadata: {
-      action: 'REMINDER_CONFIRMATION',
-      reminderId: item.id,
-      employeeId: item.employeeId,
-      payerId: item.payerId,
-      scheduledDate: item.scheduledDate,
-      scheduledTime: item.scheduledTime,
-    },
-  });
-
-  const confirmationSent = Boolean(confRes.success && !confRes.simulated);
-  const resendScheduled = Boolean(schedRes?.success && !schedRes.simulated);
-  const isSimulated = Boolean(confRes.simulated || schedRes?.simulated);
-
-  item.confirmationResendId = confRes.resendId;
-  item.scheduledResendId = schedRes?.resendId;
-  item.resendScheduled = resendScheduled;
-  item.resendId = schedRes?.resendId || confRes.resendId;
-  item.lastDeliverySimulated = isSimulated;
-
-  if (!confRes.success && !schedRes?.success) {
-    const errMsg = confRes.error || schedRes?.error || 'Resend API failed to create reminder email.';
-    item.status = 'failed';
-    item.error = errMsg;
+    const resendScheduled = !schedRes.simulated;
+    item.confirmationResendId = undefined;
+    item.scheduledResendId = schedRes.resendId;
+    item.resendScheduled = resendScheduled;
+    item.resendId = schedRes.resendId;
+    item.lastDeliverySimulated = schedRes.simulated;
+    item.status = 'scheduled';
+    item.error = schedRes.simulated ? schedRes.error : undefined;
     persistAesasQueue();
+
     return {
-      success: false,
+      success: true,
       reminder: item,
-      mode: 'failed',
-      simulated: false,
+      mode: 'scheduled',
+      simulated: schedRes.simulated,
+      resendId: schedRes.resendId,
       confirmationSent: false,
-      resendScheduled: false,
+      resendScheduled,
+      scheduledResendId: schedRes.resendId,
       scheduledAtUtc: targetUtcIso,
-      error: errMsg,
+      error: schedRes.simulated ? schedRes.error : undefined,
     };
   }
 
+  // More than 30 days ahead: queued locally until due in PST (zero immediate email sent)
+  item.confirmationResendId = undefined;
+  item.resendScheduled = false;
   item.status = 'scheduled';
-  item.error = isSimulated ? confRes.error || schedRes?.error : undefined;
+  item.lastDeliverySimulated = false;
   persistAesasQueue();
 
   return {
     success: true,
     reminder: item,
-    mode: 'scheduled_with_confirmation',
-    simulated: isSimulated,
-    resendId: confRes.resendId || schedRes?.resendId,
-    confirmationSent,
-    confirmationResendId: confRes.resendId,
-    resendScheduled,
-    scheduledResendId: schedRes?.resendId,
+    mode: 'scheduled',
+    simulated: false,
+    confirmationSent: false,
+    resendScheduled: false,
     scheduledAtUtc: targetUtcIso,
-    error: isSimulated
-      ? confRes.error || schedRes?.error
-      : !confirmationSent
-      ? confRes.error
-      : schedRes && !schedRes.success
-      ? schedRes.error
-      : undefined,
   };
 };
 
@@ -1427,12 +1554,15 @@ export const sendAesasOnboardingEmail = async (params: {
       .replace(/https:\/\/proficiotherapy\.com\/login/g, portalUrl);
   }
 
+  const isProviderRole = String(params.roleTitle || '').toLowerCase().trim() === 'provider';
+
   const res = await sendAesasEmail({
     to: params.employeeEmail,
     cc: '', // Onboarding emails are strictly confidential and excluded from CC roster per security governance
     subject: renderedSubject,
     body: renderedBody,
     templateCode: 'onboarding',
+    allowNewOnboardingEmail: !isProviderRole,
     metadata: {
       action: 'NEW_EMPLOYEE_ONBOARDING',
       employeeName: params.employeeName,
@@ -1463,9 +1593,10 @@ export interface ExpirationAdvisoryItem {
 }
 
 /**
- * Dispatches monthly expiration digest to All Employees and System Admin (1st of every month)
+ * Automated Monthly Digest has been permanently disabled per policy:
+ * Reminders are sent ONLY on the specific scheduled date & time to system-account employees.
  */
-export const sendAesasMonthlyExpirationDigest = async (options?: {
+export const sendAesasMonthlyExpirationDigest = async (_options?: {
   recipientEmail?: string;
   employeeEmails?: string[];
   items?: ExpirationAdvisoryItem[];
@@ -1478,187 +1609,37 @@ export const sendAesasMonthlyExpirationDigest = async (options?: {
   recipientsList: { to: string; cc: string };
   error?: string;
 }> => {
-  const rawItems = options?.items && options.items.length > 0
-    ? options.items
-    : await getRealClinicalStaffExpirations();
-
-  // Normalize and filter out any fake employee records
-  const items = rawItems
-    .map((i: any) => ({
-      ...i,
-      employeeName: i.employeeName || i.clinicianName || `${i.firstName || ''} ${i.lastName || ''}`.trim() || 'Clinical Staff Member',
-      credentialType: i.credentialType || i.itemType || 'Credential / Insurance Panel',
-      employeeEmail: i.employeeEmail || i.clinicianEmail || '',
-    }))
-    .filter((i: any) => !isFakeEmployeeRecord(i));
-
-  // Resolve all employees across clinical, management, and operations roster
-  const resolvedEmployees = options?.employeeEmails && options.employeeEmails.length > 0
-    ? options.employeeEmails
-    : await getAllEmployeeEmails();
-
-  const allRecipients = Array.from(
-    new Set([
-      ...SYSTEM_ADMIN_EMAILS,
-      ...resolvedEmployees,
-    ])
-  ).map((e) => e.toLowerCase().trim()).filter(Boolean);
-
-  const primaryTo = allRecipients.join(', ');
-  const ccList = getProgrammedCcRoster().join(', ');
-
-  const monthName = formatPstMonthYear();
-
-  const within30 = items.filter((i) => i.daysRemaining <= 30);
-  const within60 = items.filter((i) => i.daysRemaining > 30 && i.daysRemaining <= 60);
-  const within90 = items.filter((i) => i.daysRemaining > 60 && i.daysRemaining <= 90);
-  const within120 = items.filter((i) => i.daysRemaining > 90 && i.daysRemaining <= 120);
-
-  const tableRows = items.map((item, idx) => `
-    <tr style="border-bottom: 1px solid #e2e8f0; background-color: ${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
-      <td style="padding: 10px 12px; font-weight: 600; color: #0f172a; font-size: 13px;">${item.employeeName}</td>
-      <td style="padding: 10px 12px; font-size: 12px; color: #475569;">${item.discipline || 'Clinical'}</td>
-      <td style="padding: 10px 12px; font-size: 12px; color: #334155;">${item.credentialType}</td>
-      <td style="padding: 10px 12px; font-size: 12px; color: #64748b; font-family: monospace;">${item.expirationDate}</td>
-      <td style="padding: 10px 12px; text-align: right;">
-        <span style="display: inline-block; padding: 2px 8px; border-radius: 9999px; font-size: 11px; font-weight: 700; ${
-          item.daysRemaining <= 7 ? 'background-color: #ffe4e6; color: #be123c;' : item.daysRemaining <= 30 ? 'background-color: #fee2e2; color: #b91c1c;' : item.daysRemaining <= 60 ? 'background-color: #fef3c7; color: #b45309;' : 'background-color: #e0f2fe; color: #0369a1;'
-        }">
-          ${item.daysRemaining} days left
-        </span>
-      </td>
-    </tr>
-  `).join('');
-
-  const emailSubject = `AESAS Monthly Credential Expirations Digest — ${monthName} (${items.length} Upcoming — Broadcast: All Employees & System Admin)`;
-
-  const emailBodyText = `
-AESAS MONTHLY CREDENTIAL EXPIRATIONS DIGEST — ${monthName}
-ORGANIZATION-WIDE BROADCAST: Delivered to All Employees, System Administration, and Programmed CC Roster
-
-Distribution Roster:
-• To: All Employees (${allRecipients.length} members), System Administration (${SYSTEM_ADMIN_EMAILS.join(', ')})
-• CC Roster: ${ccList}
-
-Summary of upcoming credential and license expirations across clinical roster:
-• Expiring in 30 Days: ${within30.length} staff
-• Expiring in 60 Days: ${within60.length} staff
-• Expiring in 90 Days: ${within90.length} staff
-• Expiring in 120 Days: ${within120.length} staff
-Total Upcoming Expirations: ${items.length}
-
-Roster Breakdown:
-${items.map((i) => `• ${i.employeeName} (${i.discipline}) — ${i.credentialType} | Expiration: ${i.expirationDate} (${i.daysRemaining} days remaining)`).join('\n')}
-
-Action Required:
-All employees and supervisors are requested to review renewal timelines. Clinical staff approaching expiration should upload renewal documents to the Credentialing Portal immediately.
-
-Automated Email Sending Alert System (AESAS)
-Proficio Therapy Services & AGES Learning Solutions
-`;
-
-  const customHtml = `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 680px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
-      <div style="border-bottom: 2px solid #2B4C9D; padding-bottom: 16px; margin-bottom: 20px;">
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <h2 style="color: #2B4C9D; margin: 0; font-size: 20px; font-weight: 700;">Proficio &amp; AGES Credentialing Hub</h2>
-          <span style="background-color: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 9999px;">1st of Month Digest</span>
-        </div>
-        <p style="color: #64748b; margin: 6px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em;">Automated Email Sending Alert System (AESAS) &bull; Monthly Expiration Advisory</p>
-      </div>
-
-      <!-- Recipient Distribution Callout -->
-      <div style="background-color: #f1f5f9; border-left: 4px solid #2B4C9D; padding: 12px 16px; border-radius: 6px; margin-bottom: 20px;">
-        <div style="font-size: 12px; font-weight: 700; color: #1e293b; margin-bottom: 4px;">ORGANIZATION-WIDE BROADCAST:</div>
-        <div style="font-size: 12px; color: #475569; line-height: 1.5;">
-          <strong>Delivered To:</strong> All Employees (${allRecipients.length} team members) and System Administration (<code>superadmin@proficiotherapy.com</code>, <code>admin@proficiotherapy.com</code>)<br/>
-          <strong>Programmed CC Roster:</strong> <code>${ccList}</code>
-        </div>
-      </div>
-
-      <p style="font-size: 14px; color: #334155; margin: 0 0 16px;">
-        Dear <strong>All Employees</strong> and <strong>System Administrators</strong>,
-      </p>
-      <p style="font-size: 13px; color: #475569; margin: 0 0 20px; line-height: 1.5;">
-        This is your automated monthly compliance digest for <strong>${monthName}</strong> detailing all clinical staff state licenses, board certifications, and insurance payer panel re-credentialing deadlines within the upcoming 120-day horizon across operating clinical entities.
-      </p>
-
-      <!-- Metrics Summary Cards -->
-      <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 24px;">
-        <div style="background-color: #fff1f2; border: 1px solid #fecdd3; border-radius: 8px; padding: 12px; text-align: center;">
-          <span style="font-size: 11px; color: #9f1239; font-weight: 600; display: block;">30 Days</span>
-          <span style="font-size: 20px; font-weight: 800; color: #be123c;">${within30.length}</span>
-        </div>
-        <div style="background-color: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 12px; text-align: center;">
-          <span style="font-size: 11px; color: #92400e; font-weight: 600; display: block;">60 Days</span>
-          <span style="font-size: 20px; font-weight: 800; color: #b45309;">${within60.length}</span>
-        </div>
-        <div style="background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 12px; text-align: center;">
-          <span style="font-size: 11px; color: #166534; font-weight: 600; display: block;">90 Days</span>
-          <span style="font-size: 20px; font-weight: 800; color: #15803d;">${within90.length}</span>
-        </div>
-        <div style="background-color: #f0f9ff; border: 1px solid #bae6fd; border-radius: 8px; padding: 12px; text-align: center;">
-          <span style="font-size: 11px; color: #075985; font-weight: 600; display: block;">120 Days</span>
-          <span style="font-size: 20px; font-weight: 800; color: #0369a1;">${within120.length}</span>
-        </div>
-      </div>
-
-      <!-- Expirations Table -->
-      <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
-        <thead>
-          <tr style="background-color: #f1f5f9; color: #475569; text-align: left; font-size: 11px; text-transform: uppercase;">
-            <th style="padding: 10px 12px;">Clinician</th>
-            <th style="padding: 10px 12px;">Discipline</th>
-            <th style="padding: 10px 12px;">Credential / License</th>
-            <th style="padding: 10px 12px;">Expiry Date</th>
-            <th style="padding: 10px 12px; text-align: right;">Countdown</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${tableRows}
-        </tbody>
-      </table>
-
-      <!-- Action Box -->
-      <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; text-align: center;">
-        <p style="margin: 0 0 10px; font-size: 13px; color: #334155; font-weight: 600;">Manage Active Clinician Records &amp; Renewals in Dashboard:</p>
-        <a href="https://proficiotherapy.com/dashboard" style="display: inline-block; background-color: #2B4C9D; color: #ffffff; text-decoration: none; padding: 8px 20px; border-radius: 6px; font-size: 12px; font-weight: 700;">Open Expiration Horizon</a>
-      </div>
-
-      <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid #e2e8f0; font-size: 11px; color: #94a3b8;">
-        <p style="margin: 0;">Automated monthly dispatch by AESAS Engine. Automatically routed to all employees and system administration on the 1st of every calendar month.</p>
-      </div>
-    </div>
-  `;
-
-  const result = await sendAesasEmail({
-    to: primaryTo,
-    cc: ccList,
-    subject: emailSubject,
-    body: emailBodyText,
-    templateCode: 'recredentialing',
-    metadata: {
-      action: 'MONTHLY_EXPIRATION_DIGEST',
-      month: monthName,
-      totalExpiring: items.length,
-      allEmployeesCount: allRecipients.length,
-    },
-  });
-
   return {
-    success: result.success,
-    messageId: result.resendId,
-    simulated: result.simulated,
-    count: items.length,
-    recipientsCount: allRecipients.length,
-    recipientsList: { to: primaryTo, cc: ccList },
-    error: result.error,
+    success: false,
+    count: 0,
+    recipientsCount: 0,
+    recipientsList: { to: '', cc: '' },
+    error: 'Automated Monthly Digest has been removed. Reminders are sent only at the scheduled date and time to employees with system accounts.',
   };
 };
 
+async function resolveSystemAccountAlertRecipient(): Promise<string> {
+  const systemAccounts = await getAllEmployeeEmails();
+  const configuredPrimary = String(aesasConfig.globalSentToEmail || '').trim().toLowerCase();
+  if (configuredPrimary && systemAccounts.includes(configuredPrimary)) {
+    return configuredPrimary;
+  }
+  const ccRoster = getProgrammedCcRoster()
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => systemAccounts.includes(e));
+  if (ccRoster.length > 0) {
+    return ccRoster[0];
+  }
+  return (
+    systemAccounts.find((e) => e.includes('credentialing@')) ||
+    systemAccounts.find((e) => e.includes('admin@')) ||
+    systemAccounts[0] ||
+    ''
+  );
+}
+
 /**
- * Dispatches daily countdown email per clinical staff member when within 7 days of expiration.
- * Explicitly routed to Credentialing Head, System Admin, and the affected Clinician.
+ * Dispatches urgent expiration alert strictly to authorized system-account employees (NEVER to clinical staff).
  */
 export const sendAesasDailyCountdownAlert = async (item: ExpirationAdvisoryItem): Promise<{
   success: boolean;
@@ -1667,25 +1648,25 @@ export const sendAesasDailyCountdownAlert = async (item: ExpirationAdvisoryItem)
   recipients?: { to: string; cc: string };
   error?: string;
 }> => {
-  const clinicianRecipient = item.employeeEmail || '';
-
-  const programmedCc = getProgrammedCcRoster();
-  const ccRoster = programmedCc
-    .filter((e) => e.toLowerCase() !== clinicianRecipient.toLowerCase())
+  const primaryRecipient = await resolveSystemAccountAlertRecipient();
+  const systemAccounts = await getAllEmployeeEmails();
+  const ccRoster = getProgrammedCcRoster()
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => systemAccounts.includes(e) && e !== primaryRecipient)
     .join(', ');
 
   const subject = `[URGENT: ${item.daysRemaining} DAYS REMAINING] Expiration Alert — ${item.employeeName} (${item.credentialType})`;
 
-  const body = `CRITICAL DAILY EXPIRATION NOTICE:
+  const body = `CRITICAL CREDENTIAL EXPIRATION NOTICE:
 
-Attention: Credentialing Head, System Administrator, and Clinician (${item.employeeName})
+Attention: Credentialing Lead & System Administrator (Regarding Clinician: ${item.employeeName})
 
 ROUTING NOTICE:
-This urgent expiration notice has been dispatched directly to:
-• Affected Clinician: ${clinicianRecipient}
-• Programmed CC Roster: ${ccRoster}
+Dispatched strictly to authorized system-account staff:
+• Primary System Account Recipient: ${primaryRecipient || '(None configured)'}
+• Programmed CC Roster: ${ccRoster || '(None)'}
 
-This is an automated AESAS alert notifying all compliance stakeholders that the following credential will expire in ${item.daysRemaining} DAY(S):
+The following clinical credential expires in ${item.daysRemaining} DAY(S):
 
 • Clinician: ${item.employeeName}
 • Credential / License: ${item.credentialType}
@@ -1694,26 +1675,21 @@ This is an automated AESAS alert notifying all compliance stakeholders that the 
 • Days Left: ${item.daysRemaining} day(s)
 
 CRITICAL ACTION REQUIRED:
-Under healthcare accreditation and commercial insurance regulations, failure to maintain an active, unencumbered credential will trigger immediate billing hold and clinical service pause.
+Please follow up internally to collect and upload the renewed license, attestation, or submission receipt in the Credentialing Portal.
 
-Please upload your renewed license, attestation, or submission receipt immediately to the Credentialing Portal.
-
-Dispatched automatically every day until expiration date by AESAS Engine.
 Proficio Therapy Services & AGES Learning Solutions`;
 
   const result = await sendAesasEmail({
-    to: clinicianRecipient,
+    to: primaryRecipient,
     cc: ccRoster,
     subject,
     body,
     templateCode: 'recredentialing',
     metadata: {
       action: 'DAILY_7_DAY_COUNTDOWN',
-      employeeName: item.employeeName,
+      clinicianName: item.employeeName,
       daysRemaining: item.daysRemaining,
       expirationDate: item.expirationDate,
-      credentialingHeadNotified: CREDENTIALING_HEAD_EMAILS,
-      systemAdminNotified: SYSTEM_ADMIN_EMAILS,
     },
   });
 
@@ -1722,7 +1698,7 @@ Proficio Therapy Services & AGES Learning Solutions`;
     messageId: result.resendId,
     simulated: result.simulated,
     recipients: {
-      to: clinicianRecipient,
+      to: primaryRecipient,
       cc: ccRoster,
     },
     error: result.error,
@@ -1730,8 +1706,8 @@ Proficio Therapy Services & AGES Learning Solutions`;
 };
 
 /**
- * Dispatches an individual on-demand expiration alert for a specific clinician credential.
- * Explicitly routed to Credentialing Head, System Admin, and Clinician.
+ * Dispatches an individual on-demand expiration alert strictly to authorized system-account employees
+ * (NEVER to clinical staff).
  */
 export const sendAesasIndividualExpirationAlert = async (item: ExpirationAdvisoryItem): Promise<{
   success: boolean;
@@ -1740,27 +1716,26 @@ export const sendAesasIndividualExpirationAlert = async (item: ExpirationAdvisor
   recipients?: { to: string; cc: string };
   error?: string;
 }> => {
-  const clinicianRecipient = item.employeeEmail || '';
-
-  const programmedCc = getProgrammedCcRoster();
-  const ccRoster = programmedCc
-    .filter((e) => e.toLowerCase() !== clinicianRecipient.toLowerCase())
+  const primaryRecipient = await resolveSystemAccountAlertRecipient();
+  const systemAccounts = await getAllEmployeeEmails();
+  const ccRoster = getProgrammedCcRoster()
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => systemAccounts.includes(e) && e !== primaryRecipient)
     .join(', ');
 
   const subject = `[AESAS EXPIRATION ALERT: ${item.daysRemaining} DAYS LEFT] ${item.employeeName} — ${item.credentialType}`;
 
   const body = `CREDENTIAL EXPIRATION ADVISORY NOTICE:
 
-Attention: Credentialing Head, System Administrator, and Clinician (${item.employeeName})
+Attention: Credentialing Operations & System Administrator (Regarding Clinician: ${item.employeeName})
 
 ROUTING NOTICE:
-This expiration advisory has been dispatched directly to:
-• Affected Clinician: ${clinicianRecipient}
-• Programmed CC Roster: ${ccRoster}
+Dispatched strictly to authorized system-account staff:
+• Primary System Account Recipient: ${primaryRecipient || '(None configured)'}
+• Programmed CC Roster: ${ccRoster || '(None)'}
 
 Credential Details:
-• Clinician / Employee: ${item.employeeName}
-• Staff Email: ${item.employeeEmail || 'On-file staff email'}
+• Clinician: ${item.employeeName}
 • Credential / License: ${item.credentialType}
 • Payer / Licensing Board: ${item.payerName || 'State Licensing Board / Insurance Panel'}
 • Entity Affiliation: ${item.entityName || 'AGES Learning Solutions / Proficio Therapy Services'}
@@ -1768,25 +1743,23 @@ Credential Details:
 • Days Remaining: ${item.daysRemaining} day(s)
 
 ACTION REQUIRED:
-Please ensure renewal applications, license attestations, or updated COI certificates are uploaded to the Credentialing Portal immediately.
+Please ensure renewal applications, license attestations, or updated COI certificates are uploaded to the Credentialing Portal.
 
 Automated Email Sending Alert System (AESAS)
 Proficio Therapy Services & AGES Learning Solutions`;
 
   const result = await sendAesasEmail({
-    to: clinicianRecipient,
+    to: primaryRecipient,
     cc: ccRoster,
     subject,
     body,
     templateCode: 'recredentialing',
     metadata: {
       action: 'INDIVIDUAL_EXPIRATION_ALERT',
-      employeeName: item.employeeName,
+      clinicianName: item.employeeName,
       daysRemaining: item.daysRemaining,
       expirationDate: item.expirationDate,
       credentialType: item.credentialType,
-      credentialingHeadNotified: CREDENTIALING_HEAD_EMAILS,
-      systemAdminNotified: SYSTEM_ADMIN_EMAILS,
     },
   });
 
@@ -1795,7 +1768,7 @@ Proficio Therapy Services & AGES Learning Solutions`;
     messageId: result.resendId,
     simulated: result.simulated,
     recipients: {
-      to: clinicianRecipient,
+      to: primaryRecipient,
       cc: ccRoster,
     },
     error: result.error,
@@ -1803,10 +1776,7 @@ Proficio Therapy Services & AGES Learning Solutions`;
 };
 
 /**
- * Master Expiration Cycles Runner
- * - 1st of every month: Monthly digest (broadcasts to All Employees & System Admin)
- * - 8th, 15th, 22nd: Mid-month quarter checks
- * - <= 7 days: Daily countdown alert per clinical staff (routed to Credentialing Head, Admin & Clinician)
+ * Expiration Cycles Evaluator (Monthly digest permanently removed; only evaluates <=7d critical alerts when explicitly invoked)
  */
 export const runAesasExpirationCycles = async (options?: {
   forceMonthlyDigest?: boolean;
@@ -1817,30 +1787,9 @@ export const runAesasExpirationCycles = async (options?: {
   dailyAlertsSent: number;
   results: any[];
 }> => {
-  const pstNow = getPstNowParts();
-  const todayPst = getPstTodayKey();
-  const dayOfMonth = pstNow.day;
-  const isFirstOfMonth = dayOfMonth === 1;
-
   const results: any[] = [];
-  let monthlyDigestSent = false;
   let dailyAlertsSent = 0;
 
-  // 1. Monthly Digest (1st of month in PST, max once per day, or forced) -> All Employees & System Admin
-  if ((isFirstOfMonth && aesasConfig.lastMonthlyDigestPstDate !== todayPst) || options?.forceMonthlyDigest) {
-    const digestResult = await sendAesasMonthlyExpirationDigest({
-      employeeEmails: options?.employeeEmails,
-      items: options?.items,
-    });
-    monthlyDigestSent = digestResult.success;
-    if (digestResult.success) {
-      aesasConfig.lastMonthlyDigestPstDate = todayPst;
-      writeDiskConfig({ lastMonthlyDigestPstDate: todayPst });
-    }
-    results.push({ type: 'MONTHLY_DIGEST', ...digestResult });
-  }
-
-  // 2. Daily alerts for any item expiring within 7 days -> Credentialing Head & System Admin & Clinician
   const rawItems = options?.items && options.items.length > 0
     ? options.items
     : await getRealClinicalStaffExpirations();
@@ -1850,7 +1799,7 @@ export const runAesasExpirationCycles = async (options?: {
       ...i,
       employeeName: i.employeeName || i.clinicianName || `${i.firstName || ''} ${i.lastName || ''}`.trim() || 'Clinical Staff Member',
       credentialType: i.credentialType || i.itemType || 'Credential / Insurance Panel',
-      employeeEmail: i.employeeEmail || i.clinicianEmail || '',
+      employeeEmail: '',
     }))
     .filter((i: any) => !isFakeEmployeeRecord(i));
 
@@ -1863,7 +1812,7 @@ export const runAesasExpirationCycles = async (options?: {
   }
 
   return {
-    monthlyDigestSent,
+    monthlyDigestSent: false,
     dailyAlertsSent,
     results,
   };

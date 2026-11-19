@@ -125,9 +125,10 @@ export function validateCredentialingRecord(
       }
     }
 
-    // NPI Format & Verification (Respect NPI Exemption for BTs and exempted clinicians)
-    if (provider.npiRequired !== false) {
-      if (!provider.npi || provider.npi.length !== 10 || !/^\d{10}$/.test(provider.npi)) {
+    // NPI Format & Verification (NPI is optional; validate 10-digit format when provided)
+    const trimmedNpi = (provider.npi || '').trim();
+    if (provider.npiRequired !== false && trimmedNpi.length > 0) {
+      if (trimmedNpi.length !== 10 || !/^\d{10}$/.test(trimmedNpi)) {
         issues.push({
           id: 'val-npi-invalid',
           field: 'National Provider Identifier (NPI)',

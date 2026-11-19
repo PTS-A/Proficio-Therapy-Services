@@ -143,6 +143,107 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   animation: pageGlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+/* Animated Success Checkmark & Modal/Toast Transitions */
+@keyframes modalFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalZoomIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.92) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes toastSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateX(24px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes successCirclePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.45);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+  80% {
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes successRingPulse {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.88);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.55);
+  }
+}
+
+@keyframes successTickDraw {
+  0% {
+    stroke-dashoffset: 100;
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+.animate-modal-fade {
+  animation: modalFadeIn 0.2s ease-out forwards;
+}
+
+.animate-modal-zoom {
+  animation: modalZoomIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-toast-slide {
+  animation: toastSlideIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-success-circle {
+  animation: successCirclePop 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-success-ring {
+  animation: successRingPulse 0.75s cubic-bezier(0.16, 1, 0.3, 1) 0.1s forwards;
+}
+
+.animate-success-tick {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: successTickDraw 0.45s cubic-bezier(0.65, 0, 0.35, 1) 0.18s forwards;
+}
+
 /* Official Google Sign-In Button Styling per Workspace Integration Skill */
 .gsi-material-button {
   user-select: none;

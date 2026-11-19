@@ -72,11 +72,43 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     locations,
     records, 
     currentAccount,
+    accounts,
     addToast,
     updateProviderCredentialing,
     deleteProvider,
     catalightLockConfig
   } = useCredentialing();
+
+  const clinicalStaffEmailSet = React.useMemo(() => {
+    const s = new Set<string>();
+    (providers || []).forEach((p) => {
+      const e = (p?.email || '').trim().toLowerCase();
+      if (e) s.add(e);
+    });
+    return s;
+  }, [providers]);
+
+  const eligibleAccountRecipients = React.useMemo(() => {
+    const seen = new Set<string>();
+    const list: { email: string; name: string; role: string }[] = [];
+    (accounts || []).forEach((a) => {
+      const email = (a?.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@') || email.endsWith('@example.com')) return;
+      if (a.status === 'Inactive' || a.systemRole === 'Provider') return;
+      if (clinicalStaffEmailSet.has(email)) return;
+      if (!seen.has(email)) {
+        seen.add(email);
+        list.push({ email, name: a.name || email, role: a.systemRole || 'Employee' });
+      }
+    });
+    return list;
+  }, [accounts, clinicalStaffEmailSet]);
+
+  const defaultSystemAccountEmail = React.useMemo(() => {
+    const curr = (currentAccount?.email || '').trim().toLowerCase();
+    if (curr && eligibleAccountRecipients.some((a) => a.email === curr)) return curr;
+    return eligibleAccountRecipients[0]?.email || 'credentialing@ageslearningsolutions.com';
+  }, [currentAccount, eligibleAccountRecipients]);
 
   const [showCatalightLockModal, setShowCatalightLockModal] = useState(false);
 
@@ -479,13 +511,20 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     }
   };
 
-  // Schedule AESAS Reminder for Pending Insurance
+  // Schedule AESAS Reminder for Pending Insurance (strictly system-account employees only, sent ONLY at scheduled PST date/time)
   const handleSchedulePendingReminder = async (provider: Provider, payer: Payer) => {
     const inputKey = `${provider.id}_${payer.id}`;
-    const inputs = pendingReminderInputs[inputKey] || {
+    const saved = pendingReminderInputs[inputKey];
+    const savedEmail = (saved?.email || '').trim().toLowerCase();
+    const resolvedEmail =
+      savedEmail && eligibleAccountRecipients.some((a) => a.email === savedEmail)
+        ? savedEmail
+        : defaultSystemAccountEmail;
+
+    const inputs = saved || {
       date: formatDateMMDDYYYY(new Date(Date.now() + 86400000)),
       time: '09:00',
-      email: currentAccount?.email || 'credentialing@proficiotherapy.com',
+      email: resolvedEmail,
     };
 
     if (!inputs.date || !inputs.time) {
@@ -493,9 +532,13 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
       return;
     }
 
-    const recipientEmail = (inputs.email || currentAccount?.email || '').trim();
+    const recipientEmail = (inputs.email || defaultSystemAccountEmail || '').trim().toLowerCase();
     if (!recipientEmail || !recipientEmail.includes('@')) {
-      addToast('Please enter a valid recipient email address for the reminder.', 'error');
+      addToast('Please select a system-account employee email for the reminder.', 'error');
+      return;
+    }
+    if (clinicalStaffEmailSet.has(recipientEmail) || !eligibleAccountRecipients.some((a) => a.email === recipientEmail)) {
+      addToast('Mail blocked: Clinical staff cannot receive mail. Please select an employee with a system account.', 'error');
       return;
     }
 
@@ -575,8 +618,8 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
       } else {
         addToast(
           queueData.resendScheduled
-            ? `Confirmation sent to ${aesasPayload.recipientEmail} & scheduled in Resend for ${inputs.date} ${inputs.time} PST.`
-            : `Confirmation sent via Resend to ${aesasPayload.recipientEmail}; alert queued for ${inputs.date} ${inputs.time} PST.`,
+            ? `Reminder scheduled in Resend for ${inputs.date} at ${inputs.time} PST (${aesasPayload.recipientEmail}). It will send ONLY at that scheduled date & time.`
+            : `Reminder queued for ${inputs.date} at ${inputs.time} PST (${aesasPayload.recipientEmail}). It will send ONLY at that scheduled date & time.`,
           'success'
         );
       }
@@ -677,7 +720,13 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
       lastName: prov.lastName || '',
       credentials: prov.credentials || '',
       disciplines: prov.disciplines && prov.disciplines.length > 0 ? prov.disciplines : [(prov as any).discipline || 'ABA'],
-      providerType: prov.providerType || 'BCBA',
+      providerType: (() => {
+        const raw = (prov.providerType || 'BCBA').trim();
+        if (['RBT', 'BCBA', 'OT', 'SLP', 'PS', 'BT'].includes(raw)) return raw;
+        if (raw === 'OTR/L' || raw === 'OTA' || raw === 'COTA') return 'OT';
+        if (raw === 'SLPA') return 'SLP';
+        return 'BCBA';
+      })(),
       npi: prov.npi || '',
       taxonomy: prov.taxonomy || '103K00000X',
       specialty: prov.specialty || '',
@@ -717,7 +766,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     e.preventDefault();
     if (!selectedProfileEmployee || !edit360Form) return;
 
-    if (!edit360Form.firstName.trim() || !edit360Form.lastName.trim() || (!edit360Form.npi.trim() && edit360Form.providerType !== 'RBT')) {
+    if (!edit360Form.firstName.trim() || !edit360Form.lastName.trim()) {
       addToast('Please enter First Name and Last Name.', 'error');
       return;
     }
@@ -1591,7 +1640,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                         <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600">
                           <div>
                             <span className="text-slate-400 block text-[10px]">NPI Number:</span>
-                            <span className="font-mono font-bold text-slate-800">{prov.npi}</span>
+                            <span className="font-mono font-bold text-slate-800">{prov.npi || '—'}</span>
                           </div>
                           <div>
                             <span className="text-slate-400 block text-[10px]">CAQH ProView:</span>
@@ -1797,10 +1846,15 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                       const enrollment = getEnrollment(selectedProfileEmployee, payer.id);
                       const currentStatus = enrollment?.status || enrollment?.approvalStatus || 'Not Enrolled';
                       const inputKey = `${selectedProfileEmployee.id}_${payer.id}`;
+                      const enrollmentEmailLower = (enrollment?.reminderEmail || '').trim().toLowerCase();
+                      const safeSavedEmail =
+                        enrollmentEmailLower && eligibleAccountRecipients.some((a) => a.email === enrollmentEmailLower)
+                          ? enrollmentEmailLower
+                          : defaultSystemAccountEmail;
                       const pendingInput = pendingReminderInputs[inputKey] || {
                         date: formatDateMMDDYYYY(enrollment?.reminderDate, '') || formatDateMMDDYYYY(new Date(Date.now() + 86400000)),
                         time: enrollment?.reminderTime || '09:00',
-                        email: enrollment?.reminderEmail || currentAccount?.email || 'credentialing@proficiotherapy.com',
+                        email: safeSavedEmail,
                       };
                       const dateInput = approvedDateInputs[inputKey] || {
                         startDate: formatDateMMDDYYYY(enrollment?.startDate, '') || getTodayMMDDYYYY(),
@@ -2030,20 +2084,24 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
 
                                 <div>
                                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                    Recipient Email:
+                                    Recipient (System Account Only):
                                   </label>
-                                  <input
-                                    type="email"
-                                    value={pendingInput.email}
+                                  <select
+                                    value={eligibleAccountRecipients.some((a) => a.email === (pendingInput.email || '').trim().toLowerCase()) ? (pendingInput.email || '').trim().toLowerCase() : defaultSystemAccountEmail}
                                     onChange={(e) => {
                                       setPendingReminderInputs((prev) => ({
                                         ...prev,
                                         [inputKey]: { ...pendingInput, email: e.target.value },
                                       }));
                                     }}
-                                    placeholder="email@proficiotherapy.com"
                                     className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                                  />
+                                  >
+                                    {eligibleAccountRecipients.map((acc) => (
+                                      <option key={acc.email} value={acc.email}>
+                                        {acc.name} ({acc.email})
+                                      </option>
+                                    ))}
+                                  </select>
                                 </div>
                               </div>
 
@@ -2209,20 +2267,12 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                           onChange={(e) => setEdit360Form({ ...edit360Form, providerType: e.target.value })}
                           className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
                         >
-                          <option value="BCBA">BCBA (Board Certified Behavior Analyst)</option>
-                          <option value="BCaBA">BCaBA (Assistant Behavior Analyst)</option>
-                          <option value="RBT">RBT (Registered Behavior Technician)</option>
-                          <option value="SLP">SLP (Speech Language Pathologist)</option>
-                          <option value="SLPA">SLPA (Speech Language Pathology Assistant)</option>
-                          <option value="OT">OT (Occupational Therapist)</option>
-                          <option value="OTA">OTA (Occupational Therapy Assistant)</option>
-                          <option value="PT">PT (Physical Therapist)</option>
-                          <option value="PTA">PTA (Physical Therapy Assistant)</option>
-                          <option value="Psychologist">Licensed Psychologist</option>
-                          <option value="LMFT">LMFT (Marriage & Family Therapist)</option>
-                          <option value="LCSW">LCSW (Clinical Social Worker)</option>
-                          <option value="Physician">Medical Physician (MD/DO)</option>
-                          <option value="Other">Other Specialist</option>
+                          <option value="RBT">RBT</option>
+                          <option value="BCBA">BCBA</option>
+                          <option value="OT">OT</option>
+                          <option value="SLP">SLP</option>
+                          <option value="PS">PS</option>
+                          <option value="BT">BT</option>
                         </select>
                       </div>
 
@@ -2244,14 +2294,14 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                          10-Digit Individual NPI: <span className="text-rose-500">*</span>
+                          10-Digit Individual NPI (Optional):
                         </label>
                         <input
                           type="text"
-                          required
                           maxLength={10}
                           value={edit360Form.npi}
                           onChange={(e) => setEdit360Form({ ...edit360Form, npi: e.target.value })}
+                          placeholder="Optional 10-digit NPI"
                           className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#2B4C9D]/20"
                         />
                       </div>

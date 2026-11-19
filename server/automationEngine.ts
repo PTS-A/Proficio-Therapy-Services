@@ -14,7 +14,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { Resend } from 'resend';
 import fs from 'fs';
 import path from 'path';
-import { getResendApiKey, getAesasConfig } from './aesasEngine.ts';
+import { getResendApiKey, getAesasConfig, loadSystemAccountAndClinicalEmailSets, normalizeCredoraSender } from './aesasEngine.ts';
 import { SYSTEM_TIMEZONE, diffCalendarDaysFromPstToday, formatPstMMDDYYYY } from './pstTime.ts';
 import { getReadableDataPath, getWritableDataPath, getBundledAssetPath } from './runtimeStorage.ts';
 
@@ -310,10 +310,7 @@ export function isResendConfigured(): boolean {
 export function getResendStatus() {
   const configured = isResendConfigured();
   const cfg = getAesasConfig();
-  const fromEmail =
-    cfg.fromEmail ||
-    process.env.RESEND_FROM_EMAIL ||
-    'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>';
+  const fromEmail = normalizeCredoraSender(cfg.fromEmail || process.env.RESEND_FROM_EMAIL);
   return {
     configured,
     fromEmail,
@@ -575,38 +572,33 @@ async function resolveRecipients(
   roles: string[],
   customEmails: string[],
   record: any,
-  provider: any,
-  employees: any[],
+  _provider: any,
+  _employees: any[],
   users: any[]
 ): Promise<RecipientInfo[]> {
   const recipients: RecipientInfo[] = [];
   const seenEmails = new Set<string>();
+  const { systemAccountEmails, clinicalStaffEmails } = await loadSystemAccountAndClinicalEmailSets();
 
   const addRecipient = (email: string | undefined | null, name: string, role: string) => {
     if (!email) return;
     const cleanEmail = email.trim().toLowerCase();
-    if (cleanEmail && cleanEmail.includes('@') && !seenEmails.has(cleanEmail)) {
+    if (!cleanEmail || !cleanEmail.includes('@')) return;
+    // Strict guardrail: NEVER send to clinical staff added to system; ONLY employees with active system accounts
+    if (clinicalStaffEmails.has(cleanEmail) || !systemAccountEmails.has(cleanEmail)) {
+      return;
+    }
+    if (!seenEmails.has(cleanEmail)) {
       seenEmails.add(cleanEmail);
       recipients.push({ email: cleanEmail, name, role });
     }
   };
 
-  // 1. Clinician / Employee Role
-  if (roles.includes('employee')) {
-    let employee = null;
-    if (record.employee_id) {
-      employee = employees.find(e => e.id === record.employee_id);
-    } else if (provider?.employee_id) {
-      employee = employees.find(e => e.id === provider.employee_id);
-    } else if (provider?.email) {
-      employee = employees.find(e => e.email?.toLowerCase() === provider.email.toLowerCase());
-    }
-
-    if (employee && employee.email) {
-      const name = employee.full_name || [employee.first_name, employee.last_name].filter(Boolean).join(' ') || provider?.name || 'Clinician';
-      addRecipient(employee.email, name, 'Clinician / Employee');
-    } else if (provider?.email) {
-      addRecipient(provider.email, provider.name || 'Provider', 'Provider / Clinician');
+  // 1. Only resolve 'employee' if that employee has an active non-Provider user account in `users` (NEVER clinical staff / provider)
+  if (roles.includes('employee') && record.employee_id) {
+    const matchedUser = users.find((u) => u.id === record.employee_id);
+    if (matchedUser && matchedUser.email) {
+      addRecipient(matchedUser.email, matchedUser.name || matchedUser.full_name || 'System Employee', 'System Account Employee');
     }
   }
 
@@ -614,13 +606,15 @@ async function resolveRecipients(
   if (roles.includes('assigned_specialist')) {
     let specialist = null;
     if (record.assigned_specialist_id) {
-      specialist = users.find(u => u.id === record.assigned_specialist_id) ||
-                   employees.find(e => e.id === record.assigned_specialist_id);
+      specialist = users.find((u) => u.id === record.assigned_specialist_id);
     }
-    // Fallback to active specialists
     if (!specialist) {
-      specialist = users.find(u => u.email === 'specialist@ageslearningsolutions.com' || u.system_role === 'Credentialing Specialist') ||
-                   employees.find(e => e.email === 'specialist@ageslearningsolutions.com');
+      specialist = users.find(
+        (u) =>
+          u.email === 'specialist@ageslearningsolutions.com' ||
+          u.systemRole === 'Credentialing Specialist' ||
+          u.system_role === 'Credentialing Specialist'
+      );
     }
 
     if (specialist && specialist.email) {
@@ -630,8 +624,12 @@ async function resolveRecipients(
 
   // 3. Credentialing Lead / Manager Role
   if (roles.includes('manager')) {
-    const manager = users.find(u => u.email === 'credentialing@ageslearningsolutions.com' || u.system_role === 'Credentialing Lead / Manager') ||
-                    employees.find(e => e.email === 'credentialing@ageslearningsolutions.com');
+    const manager = users.find(
+      (u) =>
+        u.email === 'credentialing@ageslearningsolutions.com' ||
+        u.systemRole === 'Credentialing Lead / Manager' ||
+        u.system_role === 'Credentialing Lead / Manager'
+    );
     if (manager && manager.email) {
       addRecipient(manager.email, manager.name || manager.full_name || 'Centralized Credentialing Lead', 'Credentialing Manager');
     }
@@ -639,17 +637,21 @@ async function resolveRecipients(
 
   // 4. HR / Operations Role
   if (roles.includes('hr')) {
-    const hr = users.find(u => u.email?.includes('hr') || u.system_role === 'HR/Operations') ||
-               employees.find(e => e.department?.toLowerCase().includes('hr'));
+    const hr = users.find(
+      (u) =>
+        u.email?.includes('hr') ||
+        u.systemRole === 'HR/Operations' ||
+        u.system_role === 'HR/Operations'
+    );
     const hrEmail = hr?.email || 'hroperations@proficiotherapy.com';
     const hrName = hr?.name || hr?.full_name || 'HR & Corporate Operations';
     addRecipient(hrEmail, hrName, 'HR Operations');
   }
 
-  // 5. Custom configured recipient emails
+  // 5. Custom configured recipient emails (still filtered to active system-account employees only)
   if (customEmails && customEmails.length > 0) {
     for (const em of customEmails) {
-      addRecipient(em, 'Notification Recipient', 'Custom Recipient');
+      addRecipient(em, 'Notification Recipient', 'System Account Recipient');
     }
   }
 
@@ -686,7 +688,7 @@ function renderHtmlEmail(
     <!-- Header -->
     <div style="background-color: #1e293b; padding: 24px 32px; border-bottom: 3px solid #2B4C9D;">
       <div style="display: flex; align-items: center; justify-content: space-between;">
-        <span style="color: #ffffff; font-size: 18px; font-weight: 700; letter-spacing: -0.5px;">Proficio Therapy Services</span>
+        <span style="color: #ffffff; font-size: 18px; font-weight: 700; letter-spacing: -0.5px;">Credora System Message</span>
         <span style="background-color: ${urgencyColor}; color: #ffffff; font-size: 10px; font-weight: 700; padding: 4px 10px; border-radius: 9999px; text-transform: uppercase; letter-spacing: 0.5px;">${urgencyLabel}</span>
       </div>
       <p style="margin: 6px 0 0 0; color: #94a3b8; font-size: 12px;">Automated Credentialing Deadline & Compliance Engine</p>
@@ -835,10 +837,7 @@ export async function evaluateAndExecuteDeadlines(options: {
 
   const resend = getResendClient();
   const cfg = getAesasConfig();
-  let fromEmail =
-    cfg.fromEmail ||
-    process.env.RESEND_FROM_EMAIL ||
-    'AGES & Proficio Credentialing <mail@credentialing.ageslearningsolutions.com>';
+  let fromEmail = normalizeCredoraSender(cfg.fromEmail || process.env.RESEND_FROM_EMAIL);
 
   for (const record of records) {
     const rawExpDate =
@@ -913,14 +912,18 @@ export async function evaluateAndExecuteDeadlines(options: {
         users
       );
 
-      // If a specific targetEmail is specified (for test sending)
+      // If a specific targetEmail is specified (for test sending), still enforce system-account-only policy
       if (targetEmail) {
         recipients.length = 0;
-        recipients.push({
-          email: targetEmail,
-          name: 'Test Recipient',
-          role: 'Manual Test Recipient',
-        });
+        const cleanTarget = targetEmail.trim().toLowerCase();
+        const { systemAccountEmails, clinicalStaffEmails } = await loadSystemAccountAndClinicalEmailSets();
+        if (!clinicalStaffEmails.has(cleanTarget) && systemAccountEmails.has(cleanTarget)) {
+          recipients.push({
+            email: cleanTarget,
+            name: 'System Account Recipient',
+            role: 'Manual Test Recipient',
+          });
+        }
       }
 
       for (const recipient of recipients) {
@@ -991,7 +994,7 @@ export async function evaluateAndExecuteDeadlines(options: {
             ) {
               console.log('[Automation Engine] Sender domain unverified; retrying with standard onboarding@resend.dev sender...');
               sendResult = await safeResendSend(resend, {
-                from: 'Proficio & AGES Credentialing <onboarding@resend.dev>',
+                from: 'Credora System Message <onboarding@resend.dev>',
                 to: cleanRecipientEmail,
                 subject,
                 text: bodyText,

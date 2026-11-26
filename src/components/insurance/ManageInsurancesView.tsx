@@ -824,12 +824,14 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         return;
       }
 
-      const scheduleDeliveryNote = resData.resendScheduled
+      const scheduleDeliveryNote = resData.advanceScheduled
+        ? `Scheduled via Resend to deliver 2 days before (${resData.advanceScheduledDate}) and on ${reminderModal.reminderDate} at ${targetTime} PST to ${cleanRecipient}.`
+        : resData.resendScheduled
         ? `Scheduled in Resend Dashboard (ID: ${resData.scheduledResendId}) to deliver ONLY on ${reminderModal.reminderDate} at ${targetTime} PST to ${cleanRecipient}.`
-        : `Queued in AESAS to deliver ONLY on ${reminderModal.reminderDate} at ${targetTime} PST to ${cleanRecipient}.`;
+        : `Queued in AESAS to deliver ${resData.advanceScheduledDate ? `2 days before (${resData.advanceScheduledDate}) and ` : ''}on ${reminderModal.reminderDate} at ${targetTime} PST to ${cleanRecipient}.`;
 
       setSuccessInfo({
-        title: isImmediate ? 'AESAS Reminder Dispatched Live' : 'Reminder Scheduled for Exact PST Date & Time',
+        title: isImmediate ? 'AESAS Reminder Dispatched' : 'Reminder Scheduled (No Creation Email Sent)',
         message: isImmediate
           ? `Email reminder successfully dispatched via Resend to ${cleanRecipient}${resData.resendId ? ` (ID: ${resData.resendId})` : ''}.`
           : scheduleDeliveryNote,
@@ -838,7 +840,9 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
       setReminderModal(null);
       addToast(
         isImmediate
-          ? `Reminder dispatched live via Resend to ${cleanRecipient}.`
+          ? `Reminder dispatched via Resend to ${cleanRecipient}.`
+          : resData.advanceScheduled
+          ? `Reminder scheduled for 2 days before (${resData.advanceScheduledDate}) and ${reminderModal.reminderDate} at ${targetTime} PST.`
           : `Reminder scheduled for ${reminderModal.reminderDate} at ${targetTime} PST (${cleanRecipient}).`,
         'success'
       );
@@ -1440,10 +1444,9 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
                           <option value="Portal">Portal</option>
                           <option value="Availity">Availity</option>
                           <option value="Email">Email</option>
-                          <option value="Mail">Mail</option>
                           <option value="State Portal / PAVE">State Portal / PAVE</option>
                           {activeIndividualPayer.submissionMethod &&
-                            !['Online Portal', 'Portal', 'Availity', 'Email', 'Mail', 'State Portal / PAVE'].includes(activeIndividualPayer.submissionMethod) && (
+                            !['Online Portal', 'Portal', 'Availity', 'Email', 'State Portal / PAVE'].includes(activeIndividualPayer.submissionMethod) && (
                               <option value={activeIndividualPayer.submissionMethod}>{activeIndividualPayer.submissionMethod}</option>
                             )}
                         </select>

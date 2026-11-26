@@ -569,10 +569,9 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                           <option value="Portal">Portal</option>
                           <option value="Availity">Availity</option>
                           <option value="Email">Email</option>
-                          <option value="Mail">Mail</option>
                           <option value="State Portal / PAVE">State Portal / PAVE</option>
                           {payer.submissionMethod &&
-                            !['Online Portal', 'Portal', 'Availity', 'Email', 'Mail', 'State Portal / PAVE'].includes(payer.submissionMethod) && (
+                            !['Online Portal', 'Portal', 'Availity', 'Email', 'State Portal / PAVE'].includes(payer.submissionMethod) && (
                               <option value={payer.submissionMethod}>{payer.submissionMethod}</option>
                             )}
                         </select>

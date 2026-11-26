@@ -295,7 +295,6 @@ export const CredentialingTracker: React.FC<CredentialingTrackerProps> = ({
     { value: 'Online Portal', label: 'Online Portal' },
     { value: 'Availity', label: 'Availity' },
     { value: 'Email', label: 'Email' },
-    { value: 'Mail', label: 'Mail' },
   ];
 
   const activeFiltersCount = (

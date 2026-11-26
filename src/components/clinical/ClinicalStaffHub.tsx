@@ -624,9 +624,11 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
         );
       } else {
         addToast(
-          queueData.resendScheduled
-            ? `Reminder scheduled in Resend for ${inputs.date} at ${inputs.time} PST (${aesasPayload.recipientEmail}). It will send ONLY at that scheduled date & time.`
-            : `Reminder queued for ${inputs.date} at ${inputs.time} PST (${aesasPayload.recipientEmail}). It will send ONLY at that scheduled date & time.`,
+          queueData.advanceScheduled
+            ? `Reminder scheduled for 2 days before (${queueData.advanceScheduledDate}) and on ${inputs.date} at ${inputs.time} PST (${aesasPayload.recipientEmail}).`
+            : queueData.resendScheduled
+            ? `Reminder scheduled in Resend for ${inputs.date} at ${inputs.time} PST (${aesasPayload.recipientEmail}).`
+            : `Reminder queued for ${inputs.date} at ${inputs.time} PST (${aesasPayload.recipientEmail}).`,
           'success'
         );
       }

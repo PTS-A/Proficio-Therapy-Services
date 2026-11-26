@@ -1247,12 +1247,11 @@ export const triggerAesasReminderNow = async (
 };
 
 /**
- * Creates a reminder and schedules/dispatches strictly for the requested PST date & time:
- * - Due now or past (within 60s PST): dispatches immediately via Resend.
- * - Future PST date/time: does NOT send an immediate email; schedules natively inside Resend
- *   via `scheduledAt` (within 30 days) or keeps in the PST queue (> 30 days) so delivery
- *   occurs ONLY at the scheduled PST date & time.
- * - Strictly enforces that recipients are employees with active system accounts (never clinical staff).
+ * Creates a reminder and schedules delivery strictly for:
+ *   1) 2 days before the reminder date at the same PST time (only if strictly in the future)
+ *   2) The exact reminder date & time set on the reminder (PST)
+ * Never sends any "reminder created" confirmation email.
+ * Strictly enforces that recipients are employees with active system accounts (never clinical staff).
  */
 export const createAndDispatchAesasReminder = async (
   reminder: Omit<AesasReminderItem, 'id' | 'createdAt' | 'consecutiveDays' | 'status'>
@@ -1267,6 +1266,10 @@ export const createAndDispatchAesasReminder = async (
   resendScheduled: boolean;
   scheduledResendId?: string;
   scheduledAtUtc?: string | null;
+  advanceScheduled?: boolean;
+  advanceResendId?: string;
+  advanceScheduledDate?: string | null;
+  advanceScheduledAtUtc?: string | null;
   error?: string;
 }> => {
   const rawTo = String(reminder?.recipientEmail || '')
@@ -1310,13 +1313,73 @@ export const createAndDispatchAesasReminder = async (
       confirmationSent: false,
       resendScheduled: false,
       scheduledAtUtc: targetUtcIso,
+      advanceScheduled: false,
       error: imm.error,
     };
   }
 
-  // Future PST date/time: DO NOT send any immediate email. Only create the scheduled delivery for targetUtcIso.
+  // Future PST date/time: DO NOT send any creation email.
+  // Schedule ONLY:
+  //   (A) 2 days before the reminder date at the same PST time (if strictly in the future)
+  //   (B) Same day at the exact reminder PST date & time
   const { renderedSubject, renderedBody, cc } = renderReminderMessage(item);
   const maxResendScheduleMs = 30 * 24 * 60 * 60 * 1000;
+  const formattedTargetDate = formatPstMMDDYYYY(item.scheduledDate, item.scheduledDate);
+  const formattedTime = normalizeHHMM(item.scheduledTime);
+
+  let advanceScheduled = false;
+  let advanceResendId: string | undefined;
+  let advanceScheduledDate: string | null = null;
+  let advanceScheduledAtUtc: string | null = null;
+
+  const twoDaysBeforeDate = addDaysPstMMDDYYYY(item.scheduledDate, -2);
+  const twoDaysBeforeUtcIso = pstDateTimeToUtcIso(twoDaysBeforeDate, item.scheduledTime);
+  const twoDaysBeforeMs = twoDaysBeforeUtcIso ? Date.parse(twoDaysBeforeUtcIso) : NaN;
+
+  if (twoDaysBeforeUtcIso && Number.isFinite(twoDaysBeforeMs) && twoDaysBeforeMs > nowMs + 15_000) {
+    advanceScheduledDate = twoDaysBeforeDate;
+    advanceScheduledAtUtc = twoDaysBeforeUtcIso;
+    const advanceSubject = `[2-Day Reminder] ${renderedSubject}`;
+    const advanceBody = `ADVANCE REMINDER (2 Days Before Scheduled Reminder Date: ${formattedTargetDate} at ${formattedTime} PST)\n\n${renderedBody}`;
+
+    if (twoDaysBeforeMs - nowMs <= maxResendScheduleMs) {
+      const advRes = await sendAesasEmail({
+        to: item.recipientEmail,
+        cc,
+        subject: advanceSubject,
+        body: advanceBody,
+        templateCode: item.templateCode,
+        scheduledAt: twoDaysBeforeUtcIso,
+        metadata: {
+          action: 'ADVANCE_2_DAY_REMINDER',
+          reminderId: item.id,
+          employeeId: item.employeeId,
+          payerId: item.payerId,
+          scheduledDate: twoDaysBeforeDate,
+          scheduledTime: item.scheduledTime,
+          targetReminderDate: formattedTargetDate,
+        },
+      });
+      if (advRes.success && !advRes.simulated) {
+        advanceScheduled = true;
+        advanceResendId = advRes.resendId;
+      }
+    } else {
+      // > 30 days ahead: queue locally so it dispatches ONLY at 2 days before in PST
+      const advItem = addAesasReminder({
+        ...sanitizedReminder,
+        subject: advanceSubject,
+        customBody: advanceBody,
+        scheduledDate: twoDaysBeforeDate,
+        scheduledTime: item.scheduledTime,
+        autoRepeatDaily: false,
+      });
+      advItem.status = 'scheduled';
+      advItem.resendScheduled = false;
+      advanceScheduled = true;
+      advanceResendId = advItem.id;
+    }
+  }
 
   if (targetUtcIso && targetMs - nowMs <= maxResendScheduleMs) {
     const schedRes = await sendAesasEmail({
@@ -1350,6 +1413,10 @@ export const createAndDispatchAesasReminder = async (
         confirmationSent: false,
         resendScheduled: false,
         scheduledAtUtc: targetUtcIso,
+        advanceScheduled,
+        advanceResendId,
+        advanceScheduledDate,
+        advanceScheduledAtUtc,
         error: errMsg,
       };
     }
@@ -1374,6 +1441,10 @@ export const createAndDispatchAesasReminder = async (
       resendScheduled,
       scheduledResendId: schedRes.resendId,
       scheduledAtUtc: targetUtcIso,
+      advanceScheduled,
+      advanceResendId,
+      advanceScheduledDate,
+      advanceScheduledAtUtc,
       error: schedRes.simulated ? schedRes.error : undefined,
     };
   }
@@ -1393,6 +1464,10 @@ export const createAndDispatchAesasReminder = async (
     confirmationSent: false,
     resendScheduled: false,
     scheduledAtUtc: targetUtcIso,
+    advanceScheduled,
+    advanceResendId,
+    advanceScheduledDate,
+    advanceScheduledAtUtc,
   };
 };
 

@@ -502,13 +502,7 @@ export const ProviderMaster: React.FC<ProviderMasterProps> = ({
       renderingProviderInfo: activeProvider.renderingProviderInfo || `Type 1 Rendering Clinician affiliated with ${entity?.legalName || 'Group'}.`,
     });
 
-    // 3. Log audit comment in status logs
-    addProviderCommentLog(activeProvider.id, {
-      comment: `Linked staff member with ${entity?.dba || entity?.legalName || 'Practice'} and ${payer?.name || 'Payer'} (${linkAppType}). Status: ${linkStatus}. Effective: ${effDate}.`,
-      statusTo: linkStatus === 'Linked' ? 'Linked' : 'In Progress',
-      category: 'Payer Review',
-      targetPerson: assignedUser.name,
-    });
+    // 3. Payer link events are tracked in Activity Log automatically; do not pollute written Comments Roster.
 
     const successText = `Successfully linked ${activeProvider.firstName} ${activeProvider.lastName} with ${entity?.dba || entity?.legalName} & ${payer?.name} (${linkStatus}). Saved to Supabase.`;
     setLinkSuccessRecordId(newRecord?.id || null);

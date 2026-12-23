@@ -22,6 +22,9 @@ export type ActiveTabType =
   | 'staff-approvals'
   | 'aesas'
   | 'comments-roster'
+  | 'activity-log'
+  | 'notes'
+  | 'infographic'
   | 'tickets'
   | 'dbms-manager'
   | 'developer';
@@ -251,6 +254,9 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
       'document-intake',
       'aesas',
       'comments-roster',
+      'activity-log',
+      'notes',
+      'infographic',
       'tickets',
       'dbms-manager',
       'admin-dashboard',
@@ -287,6 +293,9 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
       'staff-approvals',
       'aesas',
       'comments-roster',
+      'activity-log',
+      'notes',
+      'infographic',
     ];
   }
 
@@ -304,7 +313,10 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'admin-dashboard',
         'staff-approvals',
         'aesas',
-        'comments-roster'
+        'comments-roster',
+        'activity-log',
+        'notes',
+        'infographic',
       ];
 
     case 'Credentialing Specialist':
@@ -316,7 +328,10 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'payers',
         'staff-approvals',
         'aesas',
-        'comments-roster'
+        'comments-roster',
+        'activity-log',
+        'notes',
+        'infographic',
       ];
 
     case 'Billing and Claims':
@@ -325,7 +340,10 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'tracker',
         'payers',
         'reports',
-        'comments-roster'
+        'comments-roster',
+        'activity-log',
+        'notes',
+        'infographic',
       ];
 
     case 'HR/Operations':
@@ -335,7 +353,10 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'locations',
         'entities',
         'tracker',
-        'comments-roster'
+        'comments-roster',
+        'activity-log',
+        'notes',
+        'infographic',
       ];
 
     case 'Clinical Team':
@@ -344,7 +365,10 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'providers',
         'tracker',
         'reports',
-        'comments-roster'
+        'comments-roster',
+        'activity-log',
+        'notes',
+        'infographic',
       ];
 
     case 'Leadership / Management':
@@ -354,18 +378,23 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
         'tracker',
         'payers',
         'aesas',
-        'comments-roster'
+        'comments-roster',
+        'activity-log',
+        'notes',
+        'infographic',
       ];
 
     case 'Provider':
       return [
         'dashboard',
         'providers',
-        'tracker'
+        'tracker',
+        'activity-log',
+        'notes',
       ];
 
     default:
-      return ['dashboard', 'tracker', 'providers', 'comments-roster'];
+      return ['dashboard', 'tracker', 'providers', 'comments-roster', 'activity-log', 'notes'];
   }
 };
 
@@ -400,6 +429,8 @@ export const canAccessTab = (account: AppAccount | null | undefined, tab: Active
     if (account.allowedTabs.includes(tab)) return true;
     if ((tab as string) === 'users' && account.allowedTabs.includes('new-user')) return true;
     if ((tab as string) === 'new-user' && account.allowedTabs.includes('users')) return true;
+    if (tab === 'activity-log' || tab === 'notes' || tab === 'comments-roster') return true;
+    if (tab === 'infographic' && account.allowedTabs.includes('reports')) return true;
     return false;
   }
 
@@ -416,7 +447,7 @@ export const canAccessTab = (account: AppAccount | null | undefined, tab: Active
       account.systemRole === 'Leadership / Management';
     return isSuperAdmin(account) || isAdminAccount(account) || Boolean(isHeadOrLead);
   }
-  if (tab === 'comments-roster') {
+  if (tab === 'comments-roster' || tab === 'activity-log' || tab === 'notes') {
     return true;
   }
   const allowed = getAllowedTabs(account);

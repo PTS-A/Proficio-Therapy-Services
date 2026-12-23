@@ -40,6 +40,7 @@ import { canUserEdit, canViewEntity, canViewProvider } from '../../utils/rbac';
 import { ManageInsurancesView } from '../insurance/ManageInsurancesView';
 import { AnimatedSuccessModal } from '../common/AnimatedSuccessModal';
 import { CatalightLockModal } from '../insurance/CatalightLockModal';
+import { getCanonicalDesignation } from '../../services/aiAnalyticsEngine';
 import { 
   isCatalightPayer, 
   getCatalightRestrictionMessage, 
@@ -241,25 +242,24 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
     activeEntity?.name?.toLowerCase().includes('ages')
   );
 
-  const isProviderRbt = (p: Provider) => {
-    if (p.providerType && p.providerType !== 'RBT') return false;
-    return (
-      p.providerType === 'RBT' ||
-      (p.disciplines && p.disciplines.includes('RBT')) ||
-      (p.credentials && p.credentials.toLowerCase().includes('rbt')) ||
-      Boolean((p as any).rbtCertificationNumber) ||
-      Boolean((p as any).contractInfo?.rbtCertificationNumber)
-    );
-  };
+  // Strict canonical designation matchers (prevents PS/BT/other ABA roles from leaking into BCBA)
+  const isProviderRbt = (p: Provider) => getCanonicalDesignation(p) === 'RBT';
+  const isProviderBcba = (p: Provider) => getCanonicalDesignation(p) === 'BCBA';
 
-  const isProviderBcba = (p: Provider) => {
-    return (
-      p.providerType === 'BCBA' ||
-      (p.disciplines && p.disciplines.includes('ABA') && !isProviderRbt(p)) ||
-      (p.credentials && p.credentials.toLowerCase().includes('bcba')) ||
-      Boolean((p as any).bcbaCertificationNumber) ||
-      Boolean((p as any).contractInfo?.bcbaCertificationNumber)
-    );
+  const matchesDesignationOrDiscipline = (p: Provider, filterVal: string): boolean => {
+    if (!filterVal || filterVal === 'ALL') return true;
+    const upper = filterVal.toUpperCase();
+    const canonical = getCanonicalDesignation(p).toUpperCase();
+    if (canonical === upper) return true;
+    // Only allow broad discipline category matching for actual discipline buckets (ABA, Speech, OT)
+    if (upper === 'ABA' || upper === 'SPEECH' || upper === 'OT') {
+      const discs = Array.isArray(p.disciplines) ? p.disciplines.map((d) => String(d).toUpperCase()) : [];
+      const single = String((p as any).discipline || '').toUpperCase();
+      if (discs.includes(upper) || single === upper) return true;
+      if (upper === 'SPEECH' && (canonical === 'SLP' || canonical === 'SLPA')) return true;
+      if (upper === 'OT' && (canonical === 'OT' || canonical === 'OTR/L' || canonical === 'COTA')) return true;
+    }
+    return false;
   };
 
   const isEditAllowed = canUserEdit(currentAccount);
@@ -289,20 +289,19 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
   const agesBcbaCount = entityProviders.filter(isProviderBcba).length;
   const agesRbtCount = entityProviders.filter(isProviderRbt).length;
 
-  const disciplineOptions = isAgesEntity
-    ? (['ALL', 'BCBA', 'RBT'] as const)
-    : (['ALL', 'ABA', 'Speech', 'OT'] as const);
+  // Dynamically derive designations present in real Supabase records (zero hardcoded lists)
+  const entityDesignations = Array.from(
+    new Set<string>(
+      entityProviders
+        .map((p) => getCanonicalDesignation(p))
+        .filter((d): d is string => Boolean(d) && d !== 'Unspecified')
+    )
+  ).sort();
+  const disciplineOptions: string[] = ['ALL', ...entityDesignations];
 
   const filteredProviders = entityProviders.filter((p) => {
     if (selectedDiscipline !== 'ALL') {
-      if (selectedDiscipline === 'RBT') {
-        if (!isProviderRbt(p)) return false;
-      } else if (selectedDiscipline === 'BCBA') {
-        if (!isProviderBcba(p)) return false;
-      } else {
-        const hasDiscipline = (p.disciplines && p.disciplines.includes(selectedDiscipline as any)) || (p as any).discipline === selectedDiscipline;
-        if (!hasDiscipline) return false;
-      }
+      if (!matchesDesignationOrDiscipline(p, selectedDiscipline)) return false;
     }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -1035,14 +1034,7 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
               if (!isProviderInEntity(p, masterEntityFilter)) return false;
             }
             if (masterDisciplineFilter !== 'ALL') {
-              if (masterDisciplineFilter === 'BCBA') {
-                if (!isProviderBcba(p)) return false;
-              } else if (masterDisciplineFilter === 'RBT') {
-                if (!isProviderRbt(p)) return false;
-              } else {
-                const hasDisc = (p.disciplines && p.disciplines.includes(masterDisciplineFilter as any)) || (p as any).discipline === masterDisciplineFilter;
-                if (!hasDisc) return false;
-              }
+              if (!matchesDesignationOrDiscipline(p, masterDisciplineFilter)) return false;
             }
             if (masterSearchQuery.trim()) {
               const q = masterSearchQuery.toLowerCase();
@@ -1124,9 +1116,17 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                     </select>
                   </div>
 
-                  {/* Discipline Filter */}
-                  <div className="flex items-center space-x-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
-                    {(['ALL', 'ABA', 'Speech', 'OT', 'BCBA', 'RBT'] as const).map((disc) => (
+                  {/* Designation / Discipline Filter (Dynamically Derived from Supabase) */}
+                  <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+                    {Array.from(
+                      new Set([
+                        'ALL',
+                        ...authorizedProviders
+                          .map((p) => getCanonicalDesignation(p))
+                          .filter((d) => d && d !== 'Unspecified')
+                          .sort(),
+                      ])
+                    ).map((disc) => (
                       <button
                         key={disc}
                         type="button"
@@ -1549,11 +1549,12 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                 />
               </div>
 
-              {/* Discipline filter */}
-              <div className="flex items-center space-x-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+              {/* Designation filter (strict DB-derived) */}
+              <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
                 {disciplineOptions.map((disc) => (
                   <button
                     key={disc}
+                    type="button"
                     onClick={() => setSelectedDiscipline(disc)}
                     className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
                       selectedDiscipline === disc ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
@@ -1563,6 +1564,18 @@ export const ClinicalStaffHub: React.FC<ClinicalStaffHubProps> = ({
                   </button>
                 ))}
               </div>
+              {(searchQuery.trim() || selectedDiscipline !== 'ALL') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSelectedDiscipline('ALL');
+                  }}
+                  className="text-xs font-semibold text-rose-600 hover:text-rose-800 transition-colors cursor-pointer px-2 py-1"
+                >
+                  Reset Filters
+                </button>
+              )}
             </div>
 
             <div className="flex items-center space-x-2 shrink-0">

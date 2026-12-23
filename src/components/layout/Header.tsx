@@ -43,6 +43,7 @@ import {
   LifeBuoy,
   Search,
   Check,
+  StickyNote,
 } from 'lucide-react';
 
 export type ActiveTabType = 
@@ -67,6 +68,9 @@ export type ActiveTabType =
   | 'staff-approvals'
   | 'aesas'
   | 'comments-roster'
+  | 'activity-log'
+  | 'notes'
+  | 'infographic'
   | 'tickets'
   | 'dbms-manager'
   | 'developer';
@@ -202,12 +206,36 @@ export const Header: React.FC<HeaderProps> = ({
         action: () => setActiveTab('entities'),
       },
       {
+        id: 'activity-log' as const,
+        category: 'operations',
+        label: 'Activity Log',
+        icon: Activity,
+        description: 'Chronological audit of comments & actions',
+        action: () => setActiveTab('activity-log'),
+      },
+      {
         id: 'comments-roster' as const,
         category: 'operations',
-        label: 'Comments & Notes Roster',
+        label: 'Comments Roster',
         icon: MessageSquare,
-        description: 'Unified application communications',
+        description: 'Centralized comments from all modules',
         action: () => setActiveTab('comments-roster'),
+      },
+      {
+        id: 'notes' as const,
+        category: 'operations',
+        label: 'Notes',
+        icon: StickyNote,
+        description: 'Individual & group notes with reminders',
+        action: () => setActiveTab('notes'),
+      },
+      {
+        id: 'infographic' as const,
+        category: 'operations',
+        label: 'Infographic Page',
+        icon: BarChart3,
+        description: 'AI executive visuals & PDF/PNG exports',
+        action: () => setActiveTab('infographic'),
       },
       {
         id: 'aesas' as const,
@@ -370,8 +398,8 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Subtle Divider */}
             <div className="h-5 w-px bg-slate-200 hidden md:block shrink-0" />
 
-            {/* Clean Desktop Navigation: Only Primary Operational Essentials */}
-            <nav className="hidden md:flex items-center space-x-1 min-w-0">
+            {/* Clean Desktop Navigation: Primary Operational Essentials & Core Quick Tabs */}
+            <nav className="hidden md:flex items-center space-x-1 min-w-0 overflow-x-auto no-scrollbar">
               {headerCoreItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
@@ -603,6 +631,85 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
                     ) : (
                       <>
+                        {/* Quick Access: Activity Log, Comments Roster, Notes & Infographic */}
+                        {(['activity-log', 'comments-roster', 'notes', 'infographic'] as const).some(id => canAccessTab(currentAccount, id)) && (
+                          <div className="space-y-1.5">
+                            <div className="px-2 py-0.5 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                              Logs, Notes &amp; Insights
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {canAccessTab(currentAccount, 'comments-roster') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setUserMenuOpen(false);
+                                    setActiveTab('comments-roster');
+                                  }}
+                                  className={`flex items-center space-x-2 p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                                    activeTab === 'comments-roster'
+                                      ? 'bg-blue-50 text-[#2B4C9D] border-blue-200 font-bold shadow-2xs'
+                                      : 'bg-slate-50/70 hover:bg-slate-100 text-slate-700 border-slate-200/80'
+                                  }`}
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                                  <span className="text-xs font-semibold truncate">Comments Roster</span>
+                                </button>
+                              )}
+                              {canAccessTab(currentAccount, 'notes') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setUserMenuOpen(false);
+                                    setActiveTab('notes');
+                                  }}
+                                  className={`flex items-center space-x-2 p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                                    activeTab === 'notes'
+                                      ? 'bg-blue-50 text-[#2B4C9D] border-blue-200 font-bold shadow-2xs'
+                                      : 'bg-slate-50/70 hover:bg-slate-100 text-slate-700 border-slate-200/80'
+                                  }`}
+                                >
+                                  <StickyNote className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  <span className="text-xs font-semibold truncate">Notes</span>
+                                </button>
+                              )}
+                              {canAccessTab(currentAccount, 'infographic') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setUserMenuOpen(false);
+                                    setActiveTab('infographic');
+                                  }}
+                                  className={`flex items-center space-x-2 p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                                    activeTab === 'infographic'
+                                      ? 'bg-blue-50 text-[#2B4C9D] border-blue-200 font-bold shadow-2xs'
+                                      : 'bg-slate-50/70 hover:bg-slate-100 text-slate-700 border-slate-200/80'
+                                  }`}
+                                >
+                                  <BarChart3 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                  <span className="text-xs font-semibold truncate">Infographic</span>
+                                </button>
+                              )}
+                              {canAccessTab(currentAccount, 'activity-log') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setUserMenuOpen(false);
+                                    setActiveTab('activity-log');
+                                  }}
+                                  className={`flex items-center space-x-2 p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                                    activeTab === 'activity-log'
+                                      ? 'bg-blue-50 text-[#2B4C9D] border-blue-200 font-bold shadow-2xs'
+                                      : 'bg-slate-50/70 hover:bg-slate-100 text-slate-700 border-slate-200/80'
+                                  }`}
+                                >
+                                  <Activity className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                                  <span className="text-xs font-semibold truncate">Activity Log</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
                         {/* Section 1: Developer Perspectives & Engineering Suite (Dev Accounts) */}
                         {isDevUser && (
                           <div className="rounded-xl border border-purple-200/80 bg-gradient-to-b from-purple-50/50 via-white to-white p-2.5 space-y-2">
@@ -1102,27 +1209,6 @@ export const Header: React.FC<HeaderProps> = ({
                                   <span className="text-xs truncate">Legal Entities</span>
                                 </div>
                                 <span className="text-[10px] text-slate-400">TINs</span>
-                              </button>
-                            )}
-
-                            {/* Comments Roster */}
-                            {canAccessTab(currentAccount, 'comments-roster') && (
-                              <button
-                                onClick={() => {
-                                  setUserMenuOpen(false);
-                                  setActiveTab('comments-roster');
-                                }}
-                                className={`w-full flex items-center justify-between p-2 rounded-lg text-left transition-colors cursor-pointer ${
-                                  activeTab === 'comments-roster'
-                                    ? 'bg-blue-50 text-[#2B4C9D] font-bold'
-                                    : 'hover:bg-slate-50 text-slate-700'
-                                }`}
-                              >
-                                <div className="flex items-center space-x-2.5 min-w-0">
-                                  <MessageSquare className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                                  <span className="text-xs truncate">Comments &amp; Notes Roster</span>
-                                </div>
-                                <span className="text-[10px] text-slate-400">Notes</span>
                               </button>
                             )}
 

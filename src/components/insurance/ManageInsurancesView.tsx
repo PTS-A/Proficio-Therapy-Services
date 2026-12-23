@@ -619,11 +619,13 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         : 'Pending';
 
     if (existingIdx >= 0) {
+      const prevNote = String(currentEnrollments[existingIdx].notes || '').trim();
+      const isAutoToggleNote = /^manage\s*insurances?\s*:/i.test(prevNote);
       currentEnrollments[existingIdx] = {
         ...currentEnrollments[existingIdx],
         status: dbStatus,
         approvalStatus: dbApprovalStatus,
-        notes: `Manage Insurances: ${newStatus}`,
+        notes: isAutoToggleNote ? undefined : currentEnrollments[existingIdx].notes,
       };
     } else {
       currentEnrollments.push({
@@ -631,7 +633,6 @@ export const ManageInsurancesView: React.FC<ManageInsurancesViewProps> = ({
         payerName: payer.name,
         status: dbStatus,
         approvalStatus: dbApprovalStatus,
-        notes: `Manage Insurances: ${newStatus}`,
       });
     }
 

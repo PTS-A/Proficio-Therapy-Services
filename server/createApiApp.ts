@@ -66,6 +66,10 @@ import {
   loadSystemAccountAndClinicalEmailSets,
 } from './aesasEngine.ts';
 import {
+  getEligibleCredentialingRecipients,
+  processDueNoteReminders,
+} from './notesEngine.ts';
+import {
   analyzeDocumentWithAi,
   analyzeDocumentLocally,
   interpretUserPrompt,
@@ -2206,6 +2210,25 @@ export function createApiApp(): express.Express {
     }
   });
 
+  // CREDORA Notes — Eligible credentialing staff recipients & controlled reminder processing
+  app.get(['/api/notes/eligible-recipients', '/api/notes/eligible-recipients/'], async (_req, res) => {
+    try {
+      const recipients = await getEligibleCredentialingRecipients();
+      return res.json({ success: true, recipients });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed loading recipients' });
+    }
+  });
+
+  app.post(['/api/notes/process-reminders', '/api/notes/process-reminders/'], async (_req, res) => {
+    try {
+      const summary = await processDueNoteReminders();
+      return res.json({ success: true, ...summary });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed processing note reminders' });
+    }
+  });
+
   app.post(['/api/system/send-error-report', '/api/system/send-error-report/'], async (req, res) => {
     try {
       const { fetchCollection } = await import('../src/lib/supabase.ts');
@@ -2918,6 +2941,10 @@ export function startBackgroundRunners(): void {
       if (res.processedCount > 0) {
         const failSuffix = res.failedCount > 0 ? `, ${res.failedCount} failed` : '';
         console.log(`[AESAS Queue Runner] Dispatched ${res.processedCount} due PST reminder(s) (${res.sentCount} live, ${res.simulatedCount} simulated${failSuffix}).`);
+      }
+      const notesRes = await processDueNoteReminders();
+      if (notesRes.sentCount > 0 || notesRes.simulatedCount > 0 || notesRes.failedCount > 0) {
+        console.log(`[Notes Reminder Runner] Evaluated ${notesRes.evaluatedCount} due note(s): ${notesRes.sentCount} sent, ${notesRes.simulatedCount} simulated, ${notesRes.skippedCount} skipped, ${notesRes.failedCount} failed.`);
       }
     } catch (err) {
       console.warn('[AESAS Queue Runner] Scheduled due check non-fatal warning:', err);

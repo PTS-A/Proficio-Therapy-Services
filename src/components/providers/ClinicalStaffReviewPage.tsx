@@ -144,14 +144,7 @@ export const ClinicalStaffReviewPage: React.FC<ClinicalStaffReviewPageProps> = (
       entityIds: updatedEntityIds,
     });
 
-    // 3. Log into Comment Section
-    addProviderCommentLog(provider.id, {
-      comment: `Linked with payer ${selectedPayer?.name} under ${selectedEntity?.name}. Status: ${linkStatus}. Effective: ${linkEffectiveDate}.`,
-      targetPerson: `${provider.firstName} ${provider.lastName} (Clinical Staff)`,
-      statusFrom: provider.currentStatus || 'Active',
-      statusTo: 'Payer Linking',
-      category: 'Payer Review',
-    });
+    // 3. Payer link events are tracked in Activity Log automatically; do not pollute written Comments Roster.
 
     setLinkSuccessMessage(`Successfully linked ${provider.firstName} ${provider.lastName} with ${selectedPayer?.name} (${linkStatus}) and saved to Supabase.`);
   };

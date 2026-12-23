@@ -50,6 +50,7 @@ import { Discipline, CredentialingRecord } from '../../types';
 import { ProficioLogo } from '../common/ProficioLogo';
 import { MultiSelectDropdown } from '../common/MultiSelectDropdown';
 import { DateInputMMDDYYYY } from '../common/DateInputMMDDYYYY';
+import { AiReportMaker } from './AiReportMaker';
 import {
   parseDocxReportFile,
   DocxParseResult,
@@ -187,6 +188,7 @@ export const ReportsView: React.FC = () => {
 
   // Main Tabs & Shared Persistent Weekly / Monthly Datasets
   const [activeTab, setActiveTab] = useState<'weekly' | 'monthly'>('weekly');
+  const [showAiReportMaker, setShowAiReportMaker] = useState<boolean>(false);
   const [sharedReportsState, setSharedReportsState] = useState<SharedReportsState>({ weekly: null, monthly: null });
   const [isLoadingSharedState, setIsLoadingSharedState] = useState<boolean>(true);
   const [isRefreshingSharedState, setIsRefreshingSharedState] = useState<boolean>(false);
@@ -455,6 +457,7 @@ export const ReportsView: React.FC = () => {
 
   // Switch between completely separate Weekly Status & Monthly Review datasets & filters
   const handleSwitchReportTab = (nextTab: 'weekly' | 'monthly') => {
+    setShowAiReportMaker(false);
     if (nextTab === activeTab) return;
     setActiveTab(nextTab);
     setSelectedSnapshotId('live');
@@ -1868,7 +1871,7 @@ export const ReportsView: React.FC = () => {
               type="button"
               onClick={() => handleSwitchReportTab('weekly')}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center space-x-1.5 ${
-                activeTab === 'weekly' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
+                !showAiReportMaker && activeTab === 'weekly' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <CalendarDays className="w-3.5 h-3.5 text-[#2B4C9D]" />
@@ -1883,7 +1886,7 @@ export const ReportsView: React.FC = () => {
               type="button"
               onClick={() => handleSwitchReportTab('monthly')}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center space-x-1.5 ${
-                activeTab === 'monthly' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
+                !showAiReportMaker && activeTab === 'monthly' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Award className="w-3.5 h-3.5 text-emerald-600" />
@@ -1894,9 +1897,20 @@ export const ReportsView: React.FC = () => {
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => setShowAiReportMaker(true)}
+              className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center space-x-1.5 ${
+                showAiReportMaker ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+              <span>AI Report Maker</span>
+            </button>
           </div>
 
           {/* Quick Actions */}
+          {!showAiReportMaker && (
           <div className="flex flex-wrap items-center gap-1.5">
             {canUploadReports && (
               <>
@@ -1973,9 +1987,15 @@ export const ReportsView: React.FC = () => {
               <span>Print</span>
             </button>
           </div>
+          )}
         </div>
       </div>
 
+      {/* Standalone AI Report Maker inside Reports tab */}
+      {showAiReportMaker ? (
+        <AiReportMaker />
+      ) : (
+        <>
       {/* Published Source Banner for Active Tab (Weekly or Monthly) */}
       {activeDataset && (
         <div
@@ -3709,6 +3729,8 @@ export const ReportsView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

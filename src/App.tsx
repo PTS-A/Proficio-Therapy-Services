@@ -23,6 +23,9 @@ import { AdminDashboard } from './components/admin/AdminDashboard';
 import { StaffApprovalsView } from './components/admin/StaffApprovalsView';
 import { ClinicalStaffHub } from './components/clinical/ClinicalStaffHub';
 import { CommentsRosterView } from './components/clinical/CommentsRosterView';
+import { ActivityLogView } from './components/activity/ActivityLogView';
+import { NotesView } from './components/notes/NotesView';
+import { InfographicPageView } from './components/analytics/InfographicPageView';
 import { AesasAlertsView } from './components/automations/AesasAlertsView';
 import { SmartDocumentIntakeHub } from './components/intake/SmartDocumentIntakeHub';
 import { DbmsManagerView } from './components/admin/DbmsManagerView';
@@ -265,10 +268,48 @@ const MainContent: React.FC = () => {
           </div>
         )}
 
-        {/* Dedicated Tab: Unified Comments & Notes Roster */}
+        {/* Dedicated Tab: Activity Log */}
+        {activeTab === 'activity-log' && (
+          <div className="pt-2">
+            <ActivityLogView
+              onNavigateToProvider={handleSelectProvider}
+              onNavigateToRecord={handleSelectRecord}
+              onNavigateToPayer={(payerId) => {
+                setFilters((prev) => ({ ...prev, payerId }));
+                setActiveTab('tracker');
+              }}
+              onNavigateToEntity={() => setActiveTab('entities')}
+              onNavigateToNotes={() => setActiveTab('notes')}
+            />
+          </div>
+        )}
+
+        {/* Dedicated Tab: Upgraded Unified Comments Roster */}
         {activeTab === 'comments-roster' && (
           <div className="pt-2">
-            <CommentsRosterView />
+            <CommentsRosterView
+              onNavigateToProvider={handleSelectProvider}
+              onNavigateToRecord={handleSelectRecord}
+              onNavigateToPayer={(payerId) => {
+                setFilters((prev) => ({ ...prev, payerId }));
+                setActiveTab('tracker');
+              }}
+              onNavigateToNotes={() => setActiveTab('notes')}
+            />
+          </div>
+        )}
+
+        {/* Dedicated Tab: Unified Individual & Group Notes */}
+        {activeTab === 'notes' && (
+          <div className="pt-2">
+            <NotesView />
+          </div>
+        )}
+
+        {/* Dedicated Tab: AI Executive Infographic Page */}
+        {activeTab === 'infographic' && (
+          <div className="pt-2">
+            <InfographicPageView />
           </div>
         )}
 

@@ -146,6 +146,9 @@ interface DataFlowPoint {
 
 interface DataFlowSnapshot {
   startedAt: string;
+  systemLaunchedAt?: string;
+  systemUptimeSeconds?: number;
+  systemUptimeFormatted?: string;
   totalBytesIn: number;
   totalBytesOut: number;
   requestsPerMinute: number;
@@ -246,16 +249,20 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
 
   const [activeTab, setActiveTab] = useState<ObsTab>(initialTab);
   const [wsConnected, setWsConnected] = useState(realtimeClient.isConnected);
+  const [apiReachable, setApiReachable] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [nowTick, setNowTick] = useState<number>(Date.now());
+  const [launchDateInput, setLaunchDateInput] = useState<string>('');
+  const [isSavingLaunch, setIsSavingLaunch] = useState(false);
 
   // Telemetry state
   const [onlineSessions, setOnlineSessions] = useState<OnlineUserSession[]>([]);
   const [wsOnlineEmails, setWsOnlineEmails] = useState<Set<string>>(new Set());
-  const [health, setHealth] = useState<(SystemHealthData & { startedAt?: string; metrics: SystemHealthData['metrics'] & { p95LatencyMs?: number; wsConnections?: number; requestsPerMinute?: number; totalBytesIn?: number; totalBytesOut?: number }; dataFlow?: DataFlowSnapshot }) | null>(null);
+  const [health, setHealth] = useState<(SystemHealthData & { startedAt?: string; systemLaunchedAt?: string; systemUptimeFormatted?: string; metrics: SystemHealthData['metrics'] & { p95LatencyMs?: number; wsConnections?: number; requestsPerMinute?: number; totalBytesIn?: number; totalBytesOut?: number }; dataFlow?: DataFlowSnapshot }) | null>(null);
   const [dataFlow, setDataFlow] = useState<DataFlowSnapshot>({
     startedAt: '',
+    systemLaunchedAt: '',
     totalBytesIn: 0,
     totalBytesOut: 0,
     requestsPerMinute: 0,
@@ -349,15 +356,28 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
         if (aRes.config) setAlertConfig(aRes.config);
       }
       if (envRes?.success) setEnvFlags(envRes.flags || []);
+      if (hRes) {
+        setHealth(hRes);
+        setApiReachable(true);
+        if (hRes.systemLaunchedAt && !launchDateInput) {
+          setLaunchDateInput(String(hRes.systemLaunchedAt).slice(0, 10));
+        }
+      }
       if (dfRes?.success) {
         setDataFlow({
           startedAt: dfRes.startedAt || '',
+          systemLaunchedAt: dfRes.systemLaunchedAt || '',
+          systemUptimeSeconds: dfRes.systemUptimeSeconds,
+          systemUptimeFormatted: dfRes.systemUptimeFormatted,
           totalBytesIn: dfRes.totalBytesIn || 0,
           totalBytesOut: dfRes.totalBytesOut || 0,
           requestsPerMinute: dfRes.requestsPerMinute || 0,
           timeline: dfRes.timeline || [],
           wsConnections: dfRes.wsConnections || 0,
         });
+        if (dfRes.systemLaunchedAt && !launchDateInput) {
+          setLaunchDateInput(String(dfRes.systemLaunchedAt).slice(0, 10));
+        }
       }
       if (scRes?.success) {
         setSchemaTables(scRes.tables || []);
@@ -407,11 +427,35 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
     };
   }, [fetchCore]);
 
-  // Local display tick strictly for the live System Uptime clock
+  // Calm 60-second tick strictly for minute-level System Uptime display (no jitter)
   useEffect(() => {
-    const id = setInterval(() => setNowTick(Date.now()), 1000);
+    const id = setInterval(() => setNowTick(Date.now()), 60000);
     return () => clearInterval(id);
   }, []);
+
+  const handleSaveLaunchDate = async () => {
+    if (!launchDateInput) return;
+    setIsSavingLaunch(true);
+    try {
+      const iso = new Date(`${launchDateInput}T00:00:00-07:00`).toISOString();
+      const res = await fetch('/api/dev/observability/launch-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ launchedAt: iso }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        addToast(`System uptime baseline saved to Supabase (${launchDateInput}).`, 'success');
+        void fetchCore(true, false);
+      } else {
+        addToast(data?.error || 'Could not save uptime baseline.', 'error');
+      }
+    } catch {
+      addToast('Failed saving uptime baseline.', 'error');
+    } finally {
+      setIsSavingLaunch(false);
+    }
+  };
 
   // Execute confirmed diagnostic actions
   const executeConfirm = async () => {
@@ -500,16 +544,25 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
   const unresolvedErrorGroups = errorGroups.filter((g) => !g.resolved);
   const dbService = health?.services?.find((s) => s.name.toLowerCase().includes('supabase'));
 
+  const systemLaunchIso = dataFlow.systemLaunchedAt || health?.systemLaunchedAt || '';
+
   const liveUptimeFormatted = useMemo(() => {
-    const startedIso = dataFlow.startedAt || health?.startedAt;
-    if (!startedIso) return health?.uptimeFormatted || '—';
-    const sec = Math.max(0, Math.floor((nowTick - new Date(startedIso).getTime()) / 1000));
-    const d = Math.floor(sec / 86400);
-    const h = Math.floor((sec % 86400) / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    const s = sec % 60;
-    return d > 0 ? `${d}d ${h}h ${m}m ${s}s` : `${h}h ${m}m ${s}s`;
-  }, [dataFlow.startedAt, health?.startedAt, health?.uptimeFormatted, nowTick]);
+    if (systemLaunchIso) {
+      const sec = Math.max(0, Math.floor((nowTick - new Date(systemLaunchIso).getTime()) / 1000));
+      const d = Math.floor(sec / 86400);
+      const h = Math.floor((sec % 86400) / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      return d > 0 ? `${d}d ${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m` : `${h}h ${String(m).padStart(2, '0')}m`;
+    }
+    return dataFlow.systemUptimeFormatted || health?.systemUptimeFormatted || health?.uptimeFormatted || '—';
+  }, [systemLaunchIso, dataFlow.systemUptimeFormatted, health?.systemUptimeFormatted, health?.uptimeFormatted, nowTick]);
+
+  const systemLaunchLabel = useMemo(() => {
+    if (!systemLaunchIso) return `${health?.memory?.rssMb ?? 0} MB RSS`;
+    const dt = new Date(systemLaunchIso);
+    if (Number.isNaN(dt.getTime())) return `${health?.memory?.rssMb ?? 0} MB RSS`;
+    return `Since ${dt.toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric', year: 'numeric' })}`;
+  }, [systemLaunchIso, health?.memory?.rssMb]);
 
   const totalFlowKb = Math.round(((dataFlow.totalBytesIn + dataFlow.totalBytesOut) / 1024) * 10) / 10;
 
@@ -602,9 +655,9 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <div className="h-9 px-3 bg-slate-800/90 border border-slate-700 rounded-lg flex items-center gap-2 text-[11px] font-semibold">
-            <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-            <span className={wsConnected ? 'text-emerald-300' : 'text-amber-300'}>
-              {wsConnected ? 'Live Stream Active' : 'Connecting...'}
+            <span className={`w-2 h-2 rounded-full ${wsConnected || apiReachable ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}`} />
+            <span className={wsConnected || apiReachable ? 'text-emerald-300' : 'text-rose-300'}>
+              {wsConnected ? 'Live Stream Active' : apiReachable ? 'Online (HTTPS)' : 'Offline'}
             </span>
           </div>
           <motion.button
@@ -667,7 +720,7 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
           {/* Truthful KPI Row */}
           <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
             {[
-              { label: 'System Uptime', val: liveUptimeFormatted, sub: `${health?.memory?.rssMb ?? 0} MB RSS`, tab: 'overview' as ObsTab, accent: 'text-emerald-700' },
+              { label: 'System Uptime', val: liveUptimeFormatted, sub: systemLaunchLabel, tab: 'alerts' as ObsTab, accent: 'text-emerald-700' },
               { label: 'Logged-In Users', val: String(onlineCount), sub: `${loginData.loginHistory.length} total tracked`, tab: 'logins' as ObsTab, accent: 'text-emerald-700' },
               { label: 'Data Flow', val: `${dataFlow.requestsPerMinute} rpm`, sub: `${totalFlowKb} KB in/out`, tab: 'api' as ObsTab, accent: 'text-[#2B4C9D]' },
               { label: 'Avg / p95 Latency', val: `${health?.metrics?.averageLatencyMs ?? 0} / ${health?.metrics?.p95LatencyMs ?? 0} ms`, sub: `${dataFlow.wsConnections ?? 0} live WS socket(s)`, tab: 'api' as ObsTab, accent: 'text-[#2B4C9D]' },
@@ -934,6 +987,58 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
                   </span>
                 </div>
               </div>
+            </div>
+          </div>
+
+          {/* Consistent System Log (Persisted to Supabase) */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                  System Log (Persisted to Supabase)
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Consistent log of logins, errors, jobs, alerts, and server events across restarts
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorView('logs');
+                  setActiveTab('errors');
+                }}
+                className="text-[11px] font-semibold text-purple-700 hover:underline cursor-pointer shrink-0"
+              >
+                Open Full Log ({serverLogs.length})
+              </button>
+            </div>
+            <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto font-mono text-[11px]">
+              {serverLogs.length === 0 ? (
+                <div className="py-8 text-center font-sans text-xs text-slate-400">
+                  System events will record here automatically and persist in Supabase.
+                </div>
+              ) : (
+                serverLogs.slice(0, 12).map((entry) => (
+                  <div key={entry.id} className="px-4 py-2 flex items-start gap-3 hover:bg-slate-50/70">
+                    <span className="text-slate-400 whitespace-nowrap tabular-nums shrink-0">
+                      {formatDateTimeMMDDYYYY(entry.timestamp)}
+                    </span>
+                    <span
+                      className={`font-bold uppercase shrink-0 w-12 ${
+                        entry.level === 'error'
+                          ? 'text-rose-700'
+                          : entry.level === 'warn'
+                          ? 'text-amber-700'
+                          : 'text-[#2B4C9D]'
+                      }`}
+                    >
+                      {entry.level}
+                    </span>
+                    <span className="text-slate-500 shrink-0">[{entry.scope}]</span>
+                    <span className="text-slate-800 break-words min-w-0">{entry.message}</span>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </motion.div>
@@ -1782,6 +1887,34 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
                 />
                 <span>{alertConfig.enabled ? 'Alerts Enabled' : 'Alerts Paused'}</span>
               </label>
+            </div>
+
+            {/* Platform Launch Baseline (Persisted to Supabase for consistent System Uptime) */}
+            <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                  System Uptime Baseline (Stored in Supabase)
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Consistent platform start date used to calculate System Uptime across restarts and deployments.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  type="date"
+                  value={launchDateInput}
+                  onChange={(e) => setLaunchDateInput(e.target.value)}
+                  className="h-9 px-3 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSaveLaunchDate()}
+                  disabled={isSavingLaunch || !launchDateInput}
+                  className="h-9 px-3.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                >
+                  {isSavingLaunch ? 'Saving...' : 'Save Date'}
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-slate-100">

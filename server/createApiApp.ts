@@ -77,6 +77,8 @@ import {
   recordJobRun,
   recordDataFlowSample,
   getDataFlowMetrics,
+  getSystemLaunchInfo,
+  updateSystemLaunchTimestamp,
   SERVER_STARTED_AT,
   emitMajorSystemAlert,
   runSupabaseSchemaProbe,
@@ -97,6 +99,7 @@ import {
   emitTelemetryPulse,
   getConnectedClients,
   getConnectedSocketCount,
+  registerSseClient,
 } from './wsHub.ts';
 import {
   ensureMessengerHydrated,
@@ -671,10 +674,14 @@ export function createApiApp(): express.Express {
 
     const dataFlow = getDataFlowMetrics();
     const wsConnections = getConnectedSocketCount();
+    const launchInfo = await getSystemLaunchInfo();
 
     res.json({
       status: overallStatus,
       startedAt: SERVER_STARTED_AT,
+      systemLaunchedAt: launchInfo.systemLaunchedAt,
+      systemUptimeSeconds: launchInfo.systemUptimeSeconds,
+      systemUptimeFormatted: launchInfo.systemUptimeFormatted,
       uptimeSeconds,
       uptimeFormatted: `${Math.floor(uptimeSeconds / 3600)}h ${Math.floor((uptimeSeconds % 3600) / 60)}m ${uptimeSeconds % 60}s`,
       serverPlatform: `${process.platform} (${process.arch}) Node ${process.version}`,
@@ -885,8 +892,13 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.get('/api/dev/observability/logs', (_req, res) => {
-    return res.json({ success: true, logs: getServerLogs() });
+  app.get('/api/dev/observability/logs', async (_req, res) => {
+    try {
+      const logs = await getServerLogs();
+      return res.json({ success: true, logs });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
   });
 
   app.get('/api/dev/observability/jobs', async (_req, res) => {
@@ -1022,13 +1034,47 @@ export function createApiApp(): express.Express {
     return res.json({ success: true, flags: getEnvReadinessFlags() });
   });
 
-  app.get('/api/dev/observability/data-flow', (_req, res) => {
+  app.get('/api/dev/observability/data-flow', async (_req, res) => {
+    const launchInfo = await getSystemLaunchInfo();
     return res.json({
       success: true,
       ...getDataFlowMetrics(),
+      systemLaunchedAt: launchInfo.systemLaunchedAt,
+      systemUptimeSeconds: launchInfo.systemUptimeSeconds,
+      systemUptimeFormatted: launchInfo.systemUptimeFormatted,
       wsConnections: getConnectedSocketCount(),
       wsClients: getConnectedClients(),
     });
+  });
+
+  app.post('/api/dev/observability/launch-config', async (req, res) => {
+    try {
+      const rawDate = String(req.body?.launchedAt || '').trim();
+      const updated = await updateSystemLaunchTimestamp(rawDate);
+      return res.json({ success: true, ...updated });
+    } catch (err: any) {
+      return res.status(400).json({ success: false, error: err?.message });
+    }
+  });
+
+  // ============================================================================
+  // REAL-TIME PUSH STREAM (SSE fallback when WebSocket upgrade is blocked)
+  // ============================================================================
+  app.get('/api/realtime/stream', (req, res) => {
+    const email = String(req.query.email || '').trim().toLowerCase();
+    if (!email) {
+      return res.status(400).json({ success: false, error: 'Email is required.' });
+    }
+    const name = String(req.query.name || email);
+    const role = String(req.query.role || 'Staff');
+    const isDev =
+      req.query.isDev === 'true' ||
+      role.toLowerCase().includes('developer') ||
+      role.toLowerCase().includes('super admin');
+
+    const cleanup = registerSseClient({ res, email, name, role, isDev });
+    req.on('close', cleanup);
+    return undefined;
   });
 
   // ============================================================================

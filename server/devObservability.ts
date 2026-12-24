@@ -135,6 +135,7 @@ const KEY_LOGIN_ACTIVITY = 'credora_dev_login_activity_v1';
 const KEY_JOB_RUNS = 'credora_dev_job_runs_v1';
 const KEY_SYSTEM_ALERTS = 'credora_dev_system_alerts_v1';
 const KEY_ALERT_CONFIG = 'credora_dev_alert_config_v1';
+const KEY_SERVER_LOGS = 'credora_dev_server_logs_v1';
 
 const DEFAULT_DEV_EMAIL = 'joel.reji@ageslearningsolutions.com';
 
@@ -217,6 +218,7 @@ let dirtyErrorGroups = false;
 let dirtyLoginActivity = false;
 let dirtyJobRuns = false;
 let dirtyAlerts = false;
+let dirtyServerLogs = false;
 
 const endpointStats = new Map<
   string,
@@ -253,6 +255,146 @@ const serverLogs: ServerLogEntry[] = [];
 const alertCooldowns = new Map<string, number>();
 
 export const SERVER_STARTED_AT = new Date().toISOString();
+const KEY_SYSTEM_LAUNCH = 'credora_system_launch_v1';
+
+let systemLaunchLoaded = false;
+let systemLaunchedAt: string = '';
+
+function formatDurationConsistent(totalSeconds: number): string {
+  const sec = Math.max(0, Math.floor(totalSeconds));
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}d ${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m`;
+  return `${h}h ${String(m).padStart(2, '0')}m`;
+}
+
+export async function ensureSystemLaunchLoaded(): Promise<string> {
+  if (systemLaunchLoaded && systemLaunchedAt) return systemLaunchedAt;
+  systemLaunchLoaded = true;
+
+  // 1. Honor explicit environment override if deployer sets CREDORA_LAUNCH_AT
+  const envLaunch = (process.env.CREDORA_LAUNCH_AT || '').trim();
+  if (envLaunch && !Number.isNaN(new Date(envLaunch).getTime())) {
+    systemLaunchedAt = new Date(envLaunch).toISOString();
+    return systemLaunchedAt;
+  }
+
+  const sb = getServerSupabase();
+  if (sb) {
+    // 2. Read persisted launch epoch from Supabase system_config
+    try {
+      const { data } = await sb
+        .from('system_config')
+        .select('config_data')
+        .eq('id', KEY_SYSTEM_LAUNCH)
+        .maybeSingle();
+      const stored = data?.config_data?.launchedAt || data?.config_data?.items?.launchedAt;
+      if (stored && !Number.isNaN(new Date(stored).getTime())) {
+        systemLaunchedAt = new Date(stored).toISOString();
+        return systemLaunchedAt;
+      }
+    } catch {
+      // fall through to probe earliest DB record
+    }
+
+    // 3. Auto-discover earliest real timestamp across core tables (never hardcoded)
+    const candidates: string[] = [];
+    for (const table of ['entities', 'users', 'providers', 'activity_logs']) {
+      try {
+        const { data } = await sb
+          .from(table)
+          .select('created_at')
+          .not('created_at', 'is', null)
+          .order('created_at', { ascending: true })
+          .limit(1);
+        const ts = (data as any)?.[0]?.created_at;
+        if (ts && !Number.isNaN(new Date(ts).getTime())) {
+          candidates.push(new Date(ts).toISOString());
+        }
+      } catch {
+        // table may not have created_at
+      }
+    }
+    if (candidates.length > 0) {
+      candidates.sort();
+      systemLaunchedAt = candidates[0];
+      try {
+        await sb.from('system_config').upsert(
+          {
+            id: KEY_SYSTEM_LAUNCH,
+            config_data: { launchedAt: systemLaunchedAt, source: 'earliest_db_record', updatedAt: new Date().toISOString() },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+      } catch {
+        // ignore
+      }
+      return systemLaunchedAt;
+    }
+  }
+
+  // Fallback strictly to server process boot if DB is completely unreachable/empty
+  systemLaunchedAt = SERVER_STARTED_AT;
+  return systemLaunchedAt;
+}
+
+export async function getSystemLaunchInfo(): Promise<{
+  systemLaunchedAt: string;
+  systemUptimeSeconds: number;
+  systemUptimeFormatted: string;
+  processStartedAt: string;
+  processUptimeSeconds: number;
+}> {
+  const launched = await ensureSystemLaunchLoaded();
+  const launchMs = new Date(launched).getTime();
+  const systemUptimeSeconds = Math.max(0, Math.floor((Date.now() - launchMs) / 1000));
+  return {
+    systemLaunchedAt: launched,
+    systemUptimeSeconds,
+    systemUptimeFormatted: formatDurationConsistent(systemUptimeSeconds),
+    processStartedAt: SERVER_STARTED_AT,
+    processUptimeSeconds: Math.floor(process.uptime()),
+  };
+}
+
+export async function updateSystemLaunchTimestamp(rawDate: string): Promise<{
+  systemLaunchedAt: string;
+  systemUptimeSeconds: number;
+  systemUptimeFormatted: string;
+}> {
+  const parsed = new Date(rawDate);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error('Invalid launch date or timestamp.');
+  }
+  const iso = parsed.toISOString();
+  systemLaunchedAt = iso;
+  systemLaunchLoaded = true;
+  const sb = getServerSupabase();
+  if (sb) {
+    await sb.from('system_config').upsert(
+      {
+        id: KEY_SYSTEM_LAUNCH,
+        config_data: {
+          launchedAt: iso,
+          label: 'CREDORA Platform Launch',
+          source: 'configured',
+          updatedAt: new Date().toISOString(),
+        },
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+  }
+  const systemUptimeSeconds = Math.max(0, Math.floor((Date.now() - parsed.getTime()) / 1000));
+  pushServerLog('info', 'uptime', `System uptime baseline updated to ${iso}`);
+  return {
+    systemLaunchedAt: iso,
+    systemUptimeSeconds,
+    systemUptimeFormatted: formatDurationConsistent(systemUptimeSeconds),
+  };
+}
 
 // Rolling per-minute data flow buckets (last 20 minutes)
 const dataFlowBuckets = new Map<
@@ -368,17 +510,30 @@ export async function ensureObservabilityHydrated(): Promise<void> {
   if (hydrated) return;
   hydrated = true;
   try {
-    const [eg, la, jr, sa, cfg] = await Promise.all([
+    const [eg, la, jr, sa, cfg, sl] = await Promise.all([
       readConfig<ErrorGroupRecord[]>(KEY_ERROR_GROUPS, []),
       readConfig<LoginActivityEvent[]>(KEY_LOGIN_ACTIVITY, []),
       readConfig<JobRunRecord[]>(KEY_JOB_RUNS, []),
       readConfig<DevSystemAlert[]>(KEY_SYSTEM_ALERTS, []),
       readConfig<Partial<DevAlertConfig> | null>(KEY_ALERT_CONFIG, null),
+      readConfig<ServerLogEntry[]>(KEY_SERVER_LOGS, []),
     ]);
     if (Array.isArray(eg) && eg.length > 0) errorGroups = eg.slice(0, 150);
     if (Array.isArray(la) && la.length > 0) loginActivities = la.slice(0, 400);
     if (Array.isArray(jr) && jr.length > 0) jobRuns = jr.slice(0, 150);
     if (Array.isArray(sa) && sa.length > 0) systemAlerts = sa.slice(0, 200);
+    if (Array.isArray(sl) && sl.length > 0) {
+      // Merge any logs pushed before hydration finished, deduplicating by id and keeping newest first
+      const seen = new Set<string>();
+      const merged: ServerLogEntry[] = [];
+      for (const item of [...serverLogs, ...sl]) {
+        if (!item?.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        merged.push(item);
+      }
+      merged.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+      serverLogs.splice(0, serverLogs.length, ...merged.slice(0, 300));
+    }
     if (cfg && typeof cfg === 'object') {
       alertConfig = {
         enabled: cfg.enabled !== undefined ? Boolean(cfg.enabled) : true,
@@ -420,8 +575,12 @@ function scheduleFlush(): void {
       dirtyAlerts = false;
       ops.push(writeConfig(KEY_SYSTEM_ALERTS, systemAlerts.slice(0, 200)));
     }
+    if (dirtyServerLogs) {
+      dirtyServerLogs = false;
+      ops.push(writeConfig(KEY_SERVER_LOGS, serverLogs.slice(0, 250)));
+    }
     await Promise.allSettled(ops);
-  }, 4000);
+  }, 2500);
 }
 
 // =============================================================================
@@ -438,6 +597,8 @@ export function pushServerLog(level: 'info' | 'warn' | 'error', scope: string, m
     message: safeMsg,
   });
   if (serverLogs.length > 300) serverLogs.pop();
+  dirtyServerLogs = true;
+  scheduleFlush();
 }
 
 export function recordEndpointMetric(params: {
@@ -596,6 +757,18 @@ export function recordLoginOrActionEvent(params: {
     ip: params.ip,
   });
   if (loginActivities.length > 400) loginActivities.pop();
+  if (
+    params.eventType === 'LOGIN' ||
+    params.eventType === 'LOGIN_FAILED' ||
+    params.eventType === 'SECURITY' ||
+    params.eventType === 'SYSTEM'
+  ) {
+    pushServerLog(
+      params.eventType === 'LOGIN_FAILED' ? 'warn' : 'info',
+      category.toLowerCase(),
+      `${params.name || params.email}: ${params.action}`
+    );
+  }
   dirtyLoginActivity = true;
   scheduleFlush();
 }
@@ -1037,8 +1210,9 @@ export async function getJobRuns(): Promise<JobRunRecord[]> {
   return jobRuns.slice(0, 100);
 }
 
-export function getServerLogs(): ServerLogEntry[] {
-  return serverLogs.slice(0, 200);
+export async function getServerLogs(): Promise<ServerLogEntry[]> {
+  await ensureObservabilityHydrated();
+  return serverLogs.slice(0, 250);
 }
 
 export async function getSystemAlerts(): Promise<{
@@ -1089,13 +1263,12 @@ export async function updateAlertConfig(patch: Partial<DevAlertConfig>): Promise
 
 export function flushVolatileBuffers(): { clearedEndpoints: number; clearedLogs: number; clearedSlow: number } {
   const clearedEndpoints = endpointStats.size;
-  const clearedLogs = serverLogs.length;
+  const clearedLogs = 0; // Persisted Supabase system logs are preserved for consistency
   const clearedSlow = slowSamples.length;
   endpointStats.clear();
-  serverLogs.length = 0;
   slowSamples.length = 0;
   alertCooldowns.clear();
-  pushServerLog('info', 'diagnostics', 'Volatile telemetry buffers flushed by developer.');
+  pushServerLog('info', 'diagnostics', 'Volatile endpoint timing buffers flushed (persisted system log preserved).');
   return { clearedEndpoints, clearedLogs, clearedSlow };
 }
 

@@ -1,11 +1,11 @@
 /**
- * CREDORA — Shared Real-Time WebSocket Client
+ * CREDORA — Shared Real-Time Client (WebSocket + automatic SSE HTTP fallback)
  *
- * Single resilient WebSocket connection per browser tab to `/ws/messenger`.
- * Features:
- *   • Automatic reconnect with exponential backoff
- *   • Authenticates current logged-in user for presence & targeted push delivery
- *   • Event-bus subscriptions for Messenger, NotificationDrawer, Header & Dev Observability
+ * Opens ONE resilient real-time push connection per browser tab:
+ *   1. Tries WebSocket (`/ws/messenger`) first.
+ *   2. If the proxy / iframe blocks or drops WebSockets (or doesn't open within 2.5s),
+ *      automatically switches to real-time HTTP Server-Sent Events (`/api/realtime/stream`),
+ *      so live updates, push notifications, presence, and Developer Observability stay Live.
  */
 
 type WsHandler = (payload: any) => void;
@@ -19,12 +19,15 @@ interface AuthIdentity {
 
 class RealtimeClient {
   private ws: WebSocket | null = null;
+  private sse: EventSource | null = null;
+  private wsFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Map<string, Set<WsHandler>>();
   private identity: AuthIdentity | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
   private intentionalClose = false;
   public isConnected = false;
+  public transport: 'ws' | 'sse' | 'none' = 'none';
 
   public connect(identity: AuthIdentity): void {
     const cleanEmail = (identity.email || '').trim().toLowerCase();
@@ -42,29 +45,28 @@ class RealtimeClient {
       if (changed) this.sendAuth();
       return;
     }
-    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+    if (this.sse && this.sse.readyState === EventSource.OPEN && !changed) {
       return;
     }
-    this.openSocket();
+    if (changed) {
+      this.closeTransports();
+    }
+    if (!this.ws && !this.sse) {
+      this.openSocket();
+    }
   }
 
   public disconnect(): void {
     this.intentionalClose = true;
     this.identity = null;
     this.isConnected = false;
+    this.transport = 'none';
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
-    this.emitLocal('connection:state', { connected: false });
+    this.closeTransports();
+    this.emitLocal('connection:state', { connected: false, transport: 'none' });
   }
 
   public on(event: string, handler: WsHandler): () => void {
@@ -77,6 +79,31 @@ class RealtimeClient {
     return () => {
       set?.delete(handler);
     };
+  }
+
+  private closeTransports(): void {
+    if (this.wsFallbackTimer) {
+      clearTimeout(this.wsFallbackTimer);
+      this.wsFallbackTimer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.onclose = null;
+        this.ws.onerror = null;
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+    if (this.sse) {
+      try {
+        this.sse.close();
+      } catch {
+        // ignore
+      }
+      this.sse = null;
+    }
   }
 
   private emitLocal(event: string, payload: any): void {
@@ -101,7 +128,7 @@ class RealtimeClient {
   }
 
   private openSocket(): void {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !this.identity) return;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${protocol}//${window.location.host}/ws/messenger`;
 
@@ -109,11 +136,25 @@ class RealtimeClient {
       const ws = new WebSocket(url);
       this.ws = ws;
 
+      // If WebSocket upgrade is blocked by proxy/iframe, switch to real-time SSE over HTTPS
+      if (this.wsFallbackTimer) clearTimeout(this.wsFallbackTimer);
+      this.wsFallbackTimer = setTimeout(() => {
+        if (this.ws && this.ws.readyState !== WebSocket.OPEN && !this.intentionalClose) {
+          this.closeTransports();
+          this.openSse();
+        }
+      }, 2500);
+
       ws.onopen = () => {
+        if (this.wsFallbackTimer) {
+          clearTimeout(this.wsFallbackTimer);
+          this.wsFallbackTimer = null;
+        }
         this.isConnected = true;
+        this.transport = 'ws';
         this.reconnectAttempts = 0;
         this.sendAuth();
-        this.emitLocal('connection:state', { connected: true });
+        this.emitLocal('connection:state', { connected: true, transport: 'ws' });
       };
 
       ws.onmessage = (evt) => {
@@ -128,16 +169,73 @@ class RealtimeClient {
       };
 
       ws.onclose = () => {
-        this.isConnected = false;
+        if (this.wsFallbackTimer) {
+          clearTimeout(this.wsFallbackTimer);
+          this.wsFallbackTimer = null;
+        }
         this.ws = null;
-        this.emitLocal('connection:state', { connected: false });
         if (!this.intentionalClose && this.identity) {
-          this.scheduleReconnect();
+          // Immediately fall back to SSE stream instead of hanging on "Connecting..."
+          this.openSse();
         }
       };
 
       ws.onerror = () => {
-        // Let onclose handle reconnect
+        // onclose triggers SSE fallback
+      };
+    } catch {
+      this.openSse();
+    }
+  }
+
+  private openSse(): void {
+    if (typeof window === 'undefined' || !this.identity || this.intentionalClose) return;
+    if (this.sse) return;
+
+    const params = new URLSearchParams({
+      email: this.identity.email,
+      name: this.identity.name,
+      role: this.identity.role,
+      isDev: String(Boolean(this.identity.isDev)),
+    });
+    const url = `/api/realtime/stream?${params.toString()}`;
+
+    try {
+      const es = new EventSource(url);
+      this.sse = es;
+
+      es.onopen = () => {
+        this.isConnected = true;
+        this.transport = 'sse';
+        this.reconnectAttempts = 0;
+        this.emitLocal('connection:state', { connected: true, transport: 'sse' });
+      };
+
+      es.onmessage = (evt) => {
+        if (!this.isConnected) {
+          this.isConnected = true;
+          this.transport = 'sse';
+          this.emitLocal('connection:state', { connected: true, transport: 'sse' });
+        }
+        try {
+          const parsed = JSON.parse(String(evt.data || '{}'));
+          if (parsed?.event) {
+            this.emitLocal(parsed.event, parsed.payload);
+          }
+        } catch {
+          // ignore
+        }
+      };
+
+      es.onerror = () => {
+        this.isConnected = false;
+        this.transport = 'none';
+        this.emitLocal('connection:state', { connected: false, transport: 'none' });
+        // EventSource auto-reconnects; only replace if CLOSED
+        if (es.readyState === EventSource.CLOSED) {
+          this.sse = null;
+          this.scheduleReconnect();
+        }
       };
     } catch {
       this.scheduleReconnect();
@@ -146,12 +244,12 @@ class RealtimeClient {
 
   private scheduleReconnect(): void {
     if (this.reconnectTimer || this.intentionalClose) return;
-    const delay = Math.min(15000, 1200 * Math.pow(1.6, this.reconnectAttempts));
+    const delay = Math.min(12000, 1500 * Math.pow(1.5, this.reconnectAttempts));
     this.reconnectAttempts += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (!this.intentionalClose && this.identity) {
-        this.openSocket();
+        this.openSse();
       }
     }, delay);
   }

@@ -518,10 +518,10 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                 <p className="text-[11px] text-slate-400 flex items-center gap-1.5">
                   <span
                     className={`w-1.5 h-1.5 rounded-full ${
-                      wsConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                      wsConnected || !loadingConv ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
                     }`}
                   />
-                  <span>{wsConnected ? 'Live' : 'Reconnecting'}</span>
+                  <span>{wsConnected ? 'Live' : !loadingConv ? 'Online' : 'Syncing'}</span>
                   <span>&middot;</span>
                   <span>{onlineEmails.size} online</span>
                 </p>

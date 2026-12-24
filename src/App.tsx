@@ -32,12 +32,14 @@ import { DbmsManagerView } from './components/admin/DbmsManagerView';
 import { TicketManagementView } from './components/dev/TicketManagementView';
 import { DeveloperHubView } from './components/dev/DeveloperHubView';
 import { DeveloperSystemDashboard } from './components/dev/DeveloperSystemDashboard';
+import { MessengerView } from './components/messenger/MessengerView';
 import { LoginPage } from './components/auth/LoginPage';
 import { ForcePasswordChangeModal } from './components/auth/ForcePasswordChangeModal';
 import { ToastContainer } from './components/common/ToastContainer';
 import { Discipline } from './types';
-import { canAccessTab, getAllowedTabs, isDeveloper } from './utils/rbac';
+import { canAccessTab, getAllowedTabs, isDeveloper, isSuperAdmin } from './utils/rbac';
 import { telemetry } from './services/telemetryService';
+import { realtimeClient } from './services/realtimeClient';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 
 const MainContent: React.FC = () => {
@@ -49,8 +51,9 @@ const MainContent: React.FC = () => {
   // Modals & Drawers
   const [isNotificationOpen, setIsNotificationOpen] = useState<boolean>(false);
   const [isNewAppModalOpen, setIsNewAppModalOpen] = useState<boolean>(false);
+  const [messengerConvId, setMessengerConvId] = useState<string | null>(null);
 
-  const { setFilters, currentAccount, isAuthenticatingOAuth } = useCredentialing();
+  const { setFilters, currentAccount, isAuthenticatingOAuth, addToast } = useCredentialing();
 
   // Telemetry lifecycle initialization
   React.useEffect(() => {
@@ -65,10 +68,29 @@ const MainContent: React.FC = () => {
         name: currentAccount.name,
         role: currentAccount.systemRole || currentAccount.accessLevel,
       });
+      realtimeClient.connect({
+        email: currentAccount.email,
+        name: currentAccount.name || currentAccount.email,
+        role: String(currentAccount.systemRole || currentAccount.accessLevel || 'Staff'),
+        isDev: isDeveloper(currentAccount) || currentAccount.canAccessDev === true || isSuperAdmin(currentAccount),
+      });
     } else {
       telemetry.setCurrentUser(null);
+      realtimeClient.disconnect();
     }
   }, [currentAccount]);
+
+  // Real-time push toast when someone sends THIS user a direct or group message
+  React.useEffect(() => {
+    if (!currentAccount?.email) return;
+    const myEmail = currentAccount.email.trim().toLowerCase();
+    const off = realtimeClient.on('notification:created', (notif: any) => {
+      if (String(notif?.recipientEmail || '').toLowerCase() !== myEmail) return;
+      const where = notif.conversationType === 'group' ? ` in ${notif.conversationName}` : '';
+      addToast(`New message from ${notif.senderName}${where}: "${notif.preview}"`, 'info');
+    });
+    return () => off();
+  }, [currentAccount?.email, addToast]);
 
   React.useEffect(() => {
     telemetry.setCurrentTab(activeTab);
@@ -398,6 +420,13 @@ const MainContent: React.FC = () => {
             onNavigateToIntake={() => setActiveTab('document-intake')}
           />
         )}
+        {/* Dedicated Tab: Internal Messenger (Available to All Employees) */}
+        {activeTab === 'messenger' && (
+          <MessengerView
+            initialConversationId={messengerConvId}
+            onConversationOpened={() => setMessengerConvId(null)}
+          />
+        )}
           </motion.div>
         </AnimatePresence>
       </main>
@@ -421,6 +450,10 @@ const MainContent: React.FC = () => {
         onSelectRecord={handleSelectRecord}
         onSelectProvider={handleSelectProvider}
         onOpenObservability={() => setActiveTab('developer')}
+        onOpenConversation={(convId) => {
+          setMessengerConvId(convId);
+          setActiveTab('messenger');
+        }}
       />
 
       {/* New Application Intake Modal */}

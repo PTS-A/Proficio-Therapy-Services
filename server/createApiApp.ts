@@ -75,6 +75,9 @@ import {
   recordErrorGroup,
   recordLoginOrActionEvent,
   recordJobRun,
+  recordDataFlowSample,
+  getDataFlowMetrics,
+  SERVER_STARTED_AT,
   emitMajorSystemAlert,
   runSupabaseSchemaProbe,
   getEndpointMetrics,
@@ -90,6 +93,25 @@ import {
   flushVolatileBuffers,
   getEnvReadinessFlags,
 } from './devObservability.ts';
+import {
+  emitTelemetryPulse,
+  getConnectedClients,
+  getConnectedSocketCount,
+} from './wsHub.ts';
+import {
+  ensureMessengerHydrated,
+  listEmployees,
+  getUserConversations,
+  createOrGetDirectConversation,
+  createGroupConversation,
+  addMembersToGroup,
+  getConversationMessages,
+  sendMessage,
+  markConversationRead,
+  getUserNotifications,
+  markNotificationsRead,
+  sendMessengerEmailNotification,
+} from './messengerEngine.ts';
 import {
   analyzeDocumentWithAi,
   analyzeDocumentLocally,
@@ -341,6 +363,17 @@ export function createApiApp(): express.Express {
       });
 
       const isNoise = req.path.includes('/test-accounts') || req.path.includes('/heartbeat') || req.path.includes('/dev/telemetry') || req.path.includes('/dev/observability');
+      const bytesIn = Number(req.headers['content-length'] || 0);
+      const bytesOut = Number(res.getHeader('content-length') || 0);
+      if (!isNoise) {
+        recordDataFlowSample({
+          bytesIn,
+          bytesOut,
+          durationMs: duration,
+          isError: res.statusCode >= 400,
+        });
+        emitTelemetryPulse(res.statusCode >= 400 ? 'api_error' : 'api_request');
+      }
 
       if (res.statusCode >= 400 && !isNoise) {
         devRequestMetrics.errors++;
@@ -474,6 +507,7 @@ export function createApiApp(): express.Express {
       const userAgent = (req.headers['user-agent'] as string) || 'Web Browser';
 
       const existing = devActiveSessions.get(key);
+      const isNewSession = !existing || (sessionId && existing.sessionId !== sessionId);
       const isNewTab = existing && existing.currentTab !== currentTab;
       const isNewAction = Boolean(action);
 
@@ -490,6 +524,28 @@ export function createApiApp(): express.Express {
         userAgent,
         currentAction: action || (isNewTab ? `Navigated to ${currentTab}` : existing?.currentAction || 'Active in workspace'),
       });
+
+      if (isNewSession) {
+        recordLoginOrActionEvent({
+          eventType: 'LOGIN',
+          email: cleanEmail,
+          name: String(name || existing?.name || cleanEmail),
+          action: `Logged in to CREDORA (${String(role || 'Staff')})`,
+          path: `/${String(currentTab || 'dashboard')}`,
+          ip,
+        });
+        emitTelemetryPulse('user_login');
+      } else if (isNewAction && action) {
+        recordLoginOrActionEvent({
+          eventType: 'ACTION',
+          email: cleanEmail,
+          name: String(name || existing?.name || cleanEmail),
+          action: String(action),
+          path: `/${String(currentTab || 'dashboard')}`,
+          ip,
+        });
+        emitTelemetryPulse('user_action');
+      }
 
       if (isNewAction || isNewTab) {
         devRecentActivities.unshift({
@@ -613,8 +669,12 @@ export function createApiApp(): express.Express {
         ? 'DEGRADED'
         : 'OPERATIONAL';
 
+    const dataFlow = getDataFlowMetrics();
+    const wsConnections = getConnectedSocketCount();
+
     res.json({
       status: overallStatus,
+      startedAt: SERVER_STARTED_AT,
       uptimeSeconds,
       uptimeFormatted: `${Math.floor(uptimeSeconds / 3600)}h ${Math.floor((uptimeSeconds % 3600) / 60)}m ${uptimeSeconds % 60}s`,
       serverPlatform: `${process.platform} (${process.arch}) Node ${process.version}`,
@@ -630,7 +690,13 @@ export function createApiApp(): express.Express {
         p95LatencyMs: p95Latency,
         errorRatePct,
         activeHeartbeats: devActiveSessions.size,
+        wsConnections,
+        requestsPerMinute: dataFlow.requestsPerMinute,
+        totalBytesIn: dataFlow.totalBytesIn,
+        totalBytesOut: dataFlow.totalBytesOut,
       },
+      dataFlow,
+      wsClients: getConnectedClients(),
       services: [
         {
           name: 'Express API Gateway',
@@ -954,6 +1020,153 @@ export function createApiApp(): express.Express {
 
   app.get('/api/dev/observability/env-readiness', (_req, res) => {
     return res.json({ success: true, flags: getEnvReadinessFlags() });
+  });
+
+  app.get('/api/dev/observability/data-flow', (_req, res) => {
+    return res.json({
+      success: true,
+      ...getDataFlowMetrics(),
+      wsConnections: getConnectedSocketCount(),
+      wsClients: getConnectedClients(),
+    });
+  });
+
+  // ============================================================================
+  // INTERNAL MESSENGER API (Direct Messages, Groups, Push Notifications, Email)
+  // ============================================================================
+  void ensureMessengerHydrated();
+
+  app.get('/api/messenger/employees', async (_req, res) => {
+    try {
+      const employees = await listEmployees();
+      return res.json({ success: true, employees, onlineUsers: getConnectedClients() });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.get('/api/messenger/conversations', async (req, res) => {
+    try {
+      const email = String(req.query.email || req.headers['x-user-email'] || '').trim();
+      if (!email) return res.status(400).json({ success: false, error: 'Email is required.' });
+      const conversations = await getUserConversations(email);
+      return res.json({ success: true, conversations });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/messenger/conversations/direct', async (req, res) => {
+    try {
+      const { creator, target } = req.body || {};
+      const conv = await createOrGetDirectConversation({ creator, target });
+      return res.json({ success: true, conversation: conv });
+    } catch (err: any) {
+      return res.status(400).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/messenger/conversations/group', async (req, res) => {
+    try {
+      const { creator, name, members } = req.body || {};
+      const conv = await createGroupConversation({ creator, name, members });
+      return res.json({ success: true, conversation: conv });
+    } catch (err: any) {
+      return res.status(400).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/messenger/conversations/:id/members', async (req, res) => {
+    try {
+      const { requesterEmail, members } = req.body || {};
+      const conv = await addMembersToGroup({
+        conversationId: req.params.id,
+        requesterEmail,
+        members,
+      });
+      return res.json({ success: true, conversation: conv });
+    } catch (err: any) {
+      return res.status(400).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.get('/api/messenger/conversations/:id/messages', async (req, res) => {
+    try {
+      const email = String(req.query.email || req.headers['x-user-email'] || '').trim();
+      if (!email) return res.status(400).json({ success: false, error: 'Email is required.' });
+      const msgs = await getConversationMessages(req.params.id, email);
+      return res.json({ success: true, messages: msgs });
+    } catch (err: any) {
+      return res.status(403).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/messenger/messages', async (req, res) => {
+    try {
+      const { conversationId, senderEmail, senderName, text, clientMessageId } = req.body || {};
+      const result = await sendMessage({
+        conversationId,
+        senderEmail,
+        senderName,
+        text,
+        clientMessageId,
+      });
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      return res.status(400).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/messenger/conversations/:id/read', async (req, res) => {
+    try {
+      const email = String(req.body?.email || req.headers['x-user-email'] || '').trim();
+      if (email) await markConversationRead(req.params.id, email);
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.get('/api/messenger/notifications', async (req, res) => {
+    try {
+      const email = String(req.query.email || req.headers['x-user-email'] || '').trim();
+      if (!email) return res.status(400).json({ success: false, error: 'Email is required.' });
+      const notifications = await getUserNotifications(email);
+      return res.json({
+        success: true,
+        notifications,
+        unreadCount: notifications.filter((n) => !n.read).length,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/messenger/notifications/mark-read', async (req, res) => {
+    try {
+      const { email, notificationId } = req.body || {};
+      if (email) await markNotificationsRead(email, notificationId);
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/messenger/send-email-notify', async (req, res) => {
+    try {
+      const { conversationId, messageId, senderEmail, senderName } = req.body || {};
+      const origin = `${req.protocol}://${req.get('host')}`;
+      const result = await sendMessengerEmailNotification({
+        conversationId,
+        messageId,
+        senderEmail,
+        senderName,
+        appUrl: process.env.APP_URL || origin,
+      });
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
   });
 
   // ----------------------------------------------------------------------------

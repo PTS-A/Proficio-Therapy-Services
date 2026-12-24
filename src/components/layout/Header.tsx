@@ -70,6 +70,7 @@ export type ActiveTabType =
   | 'comments-roster'
   | 'activity-log'
   | 'notes'
+  | 'messenger'
   | 'infographic'
   | 'tickets'
   | 'dbms-manager'
@@ -140,6 +141,7 @@ export const Header: React.FC<HeaderProps> = ({
     },
     { id: 'tracker' as const, label: 'Tracker', icon: FileText },
     { id: 'providers' as const, label: 'Clinical Staff', icon: Users },
+    { id: 'messenger' as const, label: 'Messages', icon: MessageSquare },
   ].filter(item => canAccessTab(currentAccount, item.id));
 
   // Catalog of all application modules organized for the profile dropdown
@@ -228,6 +230,14 @@ export const Header: React.FC<HeaderProps> = ({
         icon: StickyNote,
         description: 'Individual & group notes with reminders',
         action: () => setActiveTab('notes'),
+      },
+      {
+        id: 'messenger' as const,
+        category: 'operations',
+        label: 'Internal Messenger',
+        icon: MessageSquare,
+        description: 'Direct & group messaging for all employees',
+        action: () => setActiveTab('messenger'),
       },
       {
         id: 'infographic' as const,

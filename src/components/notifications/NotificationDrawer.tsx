@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useCredentialing } from '../../context/CredentialingContext';
 import { isDeveloper, isSuperAdmin } from '../../utils/rbac';
 import { formatDateTimeMMDDYYYY } from '../../utils/dateFormat';
+import { realtimeClient } from '../../services/realtimeClient';
 import {
   AlertCircle,
   Bell,
@@ -11,6 +12,7 @@ import {
   ExternalLink,
   FileText,
   Mail,
+  MessageSquare,
   RefreshCw,
   ShieldAlert,
   Terminal,
@@ -39,12 +41,26 @@ interface DevAlertConfigSummary {
   cooldownMinutes: number;
 }
 
+interface MessengerNotifItem {
+  id: string;
+  recipientEmail: string;
+  conversationId: string;
+  conversationName: string;
+  conversationType: 'direct' | 'group';
+  senderEmail: string;
+  senderName: string;
+  preview: string;
+  timestamp: string;
+  read: boolean;
+}
+
 interface NotificationDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   onSelectRecord: (recordId: string) => void;
   onSelectProvider: (providerId: string) => void;
   onOpenObservability?: () => void;
+  onOpenConversation?: (conversationId: string) => void;
 }
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -76,6 +92,7 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({
   onSelectRecord,
   onSelectProvider,
   onOpenObservability,
+  onOpenConversation,
 }) => {
   const { notifications, markNotificationRead, markAllNotificationsRead, currentAccount } =
     useCredentialing();
@@ -85,12 +102,57 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({
     currentAccount?.canAccessDev === true ||
     isSuperAdmin(currentAccount);
 
-  const [activeTab, setActiveTab] = useState<'credentialing' | 'system'>('credentialing');
+  const myEmail = (currentAccount?.email || '').trim().toLowerCase();
+  const [activeTab, setActiveTab] = useState<'credentialing' | 'messages' | 'system'>('credentialing');
+  const [msgNotifs, setMsgNotifs] = useState<MessengerNotifItem[]>([]);
+  const [msgUnreadCount, setMsgUnreadCount] = useState(0);
   const [devAlerts, setDevAlerts] = useState<DevSystemAlertItem[]>([]);
   const [devUnreadCount, setDevUnreadCount] = useState(0);
   const [devConfig, setDevConfig] = useState<DevAlertConfigSummary | null>(null);
   const [loadingDev, setLoadingDev] = useState(false);
   const [devError, setDevError] = useState<string | null>(null);
+
+  const fetchMsgNotifs = useCallback(async () => {
+    if (!myEmail) return;
+    try {
+      const res = await fetch(`/api/messenger/notifications?email=${encodeURIComponent(myEmail)}`);
+      const data = await res.json();
+      if (data?.success) {
+        setMsgNotifs(Array.isArray(data.notifications) ? data.notifications : []);
+        setMsgUnreadCount(Number(data.unreadCount) || 0);
+      }
+    } catch {
+      // ignore
+    }
+  }, [myEmail]);
+
+  useEffect(() => {
+    if (isOpen && myEmail) void fetchMsgNotifs();
+  }, [isOpen, myEmail, fetchMsgNotifs]);
+
+  useEffect(() => {
+    const off = realtimeClient.on('notification:created', (n: MessengerNotifItem) => {
+      if (n.recipientEmail?.toLowerCase() !== myEmail) return;
+      setMsgNotifs((prev) => (prev.some((x) => x.id === n.id) ? prev : [n, ...prev]));
+      setMsgUnreadCount((prev) => prev + 1);
+    });
+    return () => off();
+  }, [myEmail]);
+
+  const handleMarkMsgNotifRead = async (notificationId?: string) => {
+    if (!myEmail) return;
+    await fetch('/api/messenger/notifications/mark-read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(notificationId ? { email: myEmail, notificationId } : { email: myEmail }),
+    }).catch(() => {});
+    setMsgNotifs((prev) =>
+      prev.map((n) => (!notificationId || n.id === notificationId ? { ...n, read: true } : n))
+    );
+    setMsgUnreadCount((prev) =>
+      notificationId ? Math.max(0, prev - (msgNotifs.find((x) => x.id === notificationId && !x.read) ? 1 : 0)) : 0
+    );
+  };
 
   const fetchDevAlerts = useCallback(async () => {
     if (!canSeeDevAlerts) return;
@@ -182,43 +244,59 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({
             </button>
           </div>
 
-          {/* Dual-Tab Switcher for Developers & Super Admins */}
-          {canSeeDevAlerts && (
-            <div className="px-3 pt-2.5 bg-slate-900 border-b border-slate-800 flex items-center gap-1">
-              <button
-                onClick={() => setActiveTab('credentialing')}
-                className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors cursor-pointer ${
-                  activeTab === 'credentialing'
-                    ? 'bg-slate-50 text-slate-900'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                }`}
-              >
-                <Bell className="w-3.5 h-3.5" />
-                <span>Credentialing</span>
-                {credUnreadCount > 0 && (
-                  <span className="px-1.5 py-0.5 text-[10px] font-bold tabular-nums rounded bg-sky-100 text-sky-800">
-                    {credUnreadCount}
-                  </span>
-                )}
-              </button>
+          {/* Tab Switcher */}
+          <div className="px-3 pt-2.5 bg-slate-900 border-b border-slate-800 flex items-center gap-1">
+            <button
+              onClick={() => setActiveTab('credentialing')}
+              className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-t-lg transition-colors cursor-pointer ${
+                activeTab === 'credentialing'
+                  ? 'bg-slate-50 text-slate-900'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <Bell className="w-3.5 h-3.5" />
+              <span>Alerts</span>
+              {credUnreadCount > 0 && (
+                <span className="px-1.5 py-0.5 text-[10px] font-bold tabular-nums rounded bg-sky-100 text-sky-800">
+                  {credUnreadCount}
+                </span>
+              )}
+            </button>
+            <button
+              onClick={() => setActiveTab('messages')}
+              className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-t-lg transition-colors cursor-pointer ${
+                activeTab === 'messages'
+                  ? 'bg-slate-50 text-slate-900'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Messages</span>
+              {msgUnreadCount > 0 && (
+                <span className="px-1.5 py-0.5 text-[10px] font-bold tabular-nums rounded bg-[#2B4C9D] text-white">
+                  {msgUnreadCount}
+                </span>
+              )}
+            </button>
+            {canSeeDevAlerts && (
               <button
                 onClick={() => setActiveTab('system')}
-                className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors cursor-pointer ${
+                className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-t-lg transition-colors cursor-pointer ${
                   activeTab === 'system'
                     ? 'bg-slate-50 text-slate-900'
                     : 'text-slate-300 hover:text-white hover:bg-slate-800'
                 }`}
               >
                 <Terminal className="w-3.5 h-3.5" />
-                <span>System Alerts (Dev)</span>
+                <span>Dev</span>
                 {devUnreadCount > 0 && (
                   <span className="px-1.5 py-0.5 text-[10px] font-bold tabular-nums rounded bg-rose-100 text-rose-800">
                     {devUnreadCount}
                   </span>
                 )}
               </button>
-            </div>
-          )}
+            )}
+          </div>
 
           {/* Action strip */}
           {activeTab === 'credentialing' ? (
@@ -230,6 +308,18 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({
               >
                 <CheckCheck className="w-3.5 h-3.5" />
                 <span>Mark all as read</span>
+              </button>
+            </div>
+          ) : activeTab === 'messages' ? (
+            <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
+              <span className="tabular-nums font-medium">{msgUnreadCount} unread message(s)</span>
+              <button
+                onClick={() => void handleMarkMsgNotifRead()}
+                disabled={msgUnreadCount === 0}
+                className="text-[#2B4C9D] hover:text-sky-900 disabled:text-slate-400 font-semibold flex items-center space-x-1 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                <span>Mark all read</span>
               </button>
             </div>
           ) : (
@@ -381,6 +471,53 @@ export const NotificationDrawer: React.FC<NotificationDrawerProps> = ({
                     </div>
                   );
                 })
+              )
+            ) : activeTab === 'messages' ? (
+              msgNotifs.length === 0 ? (
+                <div className="text-center py-12 text-slate-400 text-sm">
+                  <MessageSquare className="w-8 h-8 mx-auto text-slate-300 mb-2" />
+                  <p>No message notifications yet.</p>
+                </div>
+              ) : (
+                msgNotifs.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`p-3.5 rounded-xl border transition-all ${
+                      m.read ? 'bg-white border-slate-200 opacity-75' : 'bg-sky-50/70 border-sky-200 shadow-xs'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-8 h-8 rounded-full bg-[#2B4C9D] text-white flex items-center justify-center text-[11px] font-bold shrink-0">
+                        {m.senderName.slice(0, 2).toUpperCase()}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-900 truncate">
+                            {m.conversationType === 'group' ? `${m.senderName} in ${m.conversationName}` : m.senderName}
+                          </span>
+                          {!m.read && <span className="w-2 h-2 rounded-full bg-[#2B4C9D] shrink-0" />}
+                        </div>
+                        <p className="text-xs text-slate-700 mt-0.5 line-clamp-2">{m.preview}</p>
+                        <div className="mt-2 pt-2 border-t border-slate-200/70 flex items-center justify-between gap-2">
+                          <button
+                            onClick={() => {
+                              void handleMarkMsgNotifRead(m.id);
+                              onOpenConversation?.(m.conversationId);
+                              onClose();
+                            }}
+                            className="text-xs font-semibold text-[#2B4C9D] hover:underline flex items-center gap-1 cursor-pointer"
+                          >
+                            <span>Open Conversation</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                          <span className="text-[10px] text-slate-500 tabular-nums">
+                            {formatDateTimeMMDDYYYY(m.timestamp)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))
               )
             ) : loadingDev && devAlerts.length === 0 ? (
               <div className="text-center py-12 text-slate-400 text-xs">

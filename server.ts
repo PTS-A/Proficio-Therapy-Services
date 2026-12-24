@@ -10,6 +10,7 @@ import {
   ENABLE_CUSTOM_DOMAIN_REDIRECT,
   APPROVED_WHITELIST_DOMAINS,
 } from './server/createApiApp.ts';
+import { attachWebSocketHub } from './server/wsHub.ts';
 
 export {
   CUSTOM_PRODUCTION_SSO_DOMAIN,
@@ -72,6 +73,8 @@ async function startServer() {
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening securely on port ${PORT} (${isProduction ? 'production' : 'development'})`);
   });
+
+  attachWebSocketHub(server);
 
   process.on('SIGTERM', () => {
     console.log('SIGTERM signal received: closing HTTP server');

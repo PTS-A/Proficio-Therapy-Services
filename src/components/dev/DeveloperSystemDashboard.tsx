@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Activity,
   AlertTriangle,
@@ -43,6 +44,7 @@ import {
   SystemHealthData,
 } from '../../services/telemetryService';
 import { formatDateTimeMMDDYYYY } from '../../utils/dateFormat';
+import { realtimeClient } from '../../services/realtimeClient';
 
 type ObsTab =
   | 'overview'
@@ -120,10 +122,42 @@ interface LoginEvent {
   ip?: string;
 }
 
+interface LoginHistoryRow {
+  name: string;
+  email: string;
+  firstSeen: string;
+  lastLogin: string;
+  lastSeen: string;
+  totalLogins: number;
+  totalActions: number;
+  failedLogins: number;
+  lastAction: string;
+  lastIp: string;
+}
+
+interface DataFlowPoint {
+  minute: string;
+  requests: number;
+  errors: number;
+  kbIn: number;
+  kbOut: number;
+  avgLatencyMs: number;
+}
+
+interface DataFlowSnapshot {
+  startedAt: string;
+  totalBytesIn: number;
+  totalBytesOut: number;
+  requestsPerMinute: number;
+  timeline: DataFlowPoint[];
+  wsConnections?: number;
+}
+
 interface LoginAnalytics {
   events: LoginEvent[];
   loginsByHour: Array<{ hour: string; logins: number; actions: number; failed: number }>;
   actionsByUser: Array<{ name: string; email: string; logins: number; actions: number; failed: number; lastSeen: string }>;
+  loginHistory: LoginHistoryRow[];
   actionsByCategory: Array<{ category: string; count: number }>;
   dailyTrend: Array<{ date: string; logins: number; actions: number; failed: number }>;
 }
@@ -211,13 +245,23 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
   const actorName = currentAccount?.name || currentAccount?.email || 'Developer';
 
   const [activeTab, setActiveTab] = useState<ObsTab>(initialTab);
-  const [refreshSec, setRefreshSec] = useState<number>(10);
+  const [wsConnected, setWsConnected] = useState(realtimeClient.isConnected);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string>('');
+  const [nowTick, setNowTick] = useState<number>(Date.now());
 
   // Telemetry state
   const [onlineSessions, setOnlineSessions] = useState<OnlineUserSession[]>([]);
-  const [health, setHealth] = useState<(SystemHealthData & { metrics: SystemHealthData['metrics'] & { p95LatencyMs?: number } }) | null>(null);
+  const [wsOnlineEmails, setWsOnlineEmails] = useState<Set<string>>(new Set());
+  const [health, setHealth] = useState<(SystemHealthData & { startedAt?: string; metrics: SystemHealthData['metrics'] & { p95LatencyMs?: number; wsConnections?: number; requestsPerMinute?: number; totalBytesIn?: number; totalBytesOut?: number }; dataFlow?: DataFlowSnapshot }) | null>(null);
+  const [dataFlow, setDataFlow] = useState<DataFlowSnapshot>({
+    startedAt: '',
+    totalBytesIn: 0,
+    totalBytesOut: 0,
+    requestsPerMinute: 0,
+    timeline: [],
+    wsConnections: 0,
+  });
   const [endpoints, setEndpoints] = useState<EndpointStat[]>([]);
   const [slowSamples, setSlowSamples] = useState<SlowSample[]>([]);
   const [schemaTables, setSchemaTables] = useState<TableHealth[]>([]);
@@ -226,6 +270,7 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
     events: [],
     loginsByHour: [],
     actionsByUser: [],
+    loginHistory: [],
     actionsByCategory: [],
     dailyTrend: [],
   });
@@ -258,8 +303,6 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [isRunningAction, setIsRunningAction] = useState(false);
 
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
   const fetchCore = useCallback(async (withSpinner = false, includeSchema = false) => {
     if (withSpinner) setIsRefreshing(true);
     try {
@@ -273,12 +316,13 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
         fetch('/api/dev/observability/jobs').then((r) => (r.ok ? r.json() : null)),
         fetch('/api/dev/observability/alerts').then((r) => (r.ok ? r.json() : null)),
         fetch('/api/dev/observability/env-readiness').then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/dev/observability/data-flow').then((r) => (r.ok ? r.json() : null)),
       ];
       if (includeSchema) {
         reqs.push(fetch('/api/dev/observability/schema-health').then((r) => (r.ok ? r.json() : null)));
       }
 
-      const [uRes, hRes, epRes, lRes, eRes, logRes, jRes, aRes, envRes, scRes] = await Promise.all(reqs);
+      const [uRes, hRes, epRes, lRes, eRes, logRes, jRes, aRes, envRes, dfRes, scRes] = await Promise.all(reqs);
 
       if (uRes?.users) setOnlineSessions(uRes.users);
       if (hRes) setHealth(hRes);
@@ -291,6 +335,7 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
           events: lRes.events || [],
           loginsByHour: lRes.loginsByHour || [],
           actionsByUser: lRes.actionsByUser || [],
+          loginHistory: lRes.loginHistory || [],
           actionsByCategory: lRes.actionsByCategory || [],
           dailyTrend: lRes.dailyTrend || [],
         });
@@ -304,6 +349,16 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
         if (aRes.config) setAlertConfig(aRes.config);
       }
       if (envRes?.success) setEnvFlags(envRes.flags || []);
+      if (dfRes?.success) {
+        setDataFlow({
+          startedAt: dfRes.startedAt || '',
+          totalBytesIn: dfRes.totalBytesIn || 0,
+          totalBytesOut: dfRes.totalBytesOut || 0,
+          requestsPerMinute: dfRes.requestsPerMinute || 0,
+          timeline: dfRes.timeline || [],
+          wsConnections: dfRes.wsConnections || 0,
+        });
+      }
       if (scRes?.success) {
         setSchemaTables(scRes.tables || []);
         setSchemaMeta({
@@ -326,17 +381,37 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
     void fetchCore(true, true);
   }, [fetchCore]);
 
+  // Real-time WebSocket updates — zero polling option required
   useEffect(() => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    if (refreshSec > 0) {
-      timerRef.current = setInterval(() => {
-        void fetchCore(false, false);
-      }, refreshSec * 1000);
-    }
+    const offConn = realtimeClient.on('connection:state', (p) => {
+      setWsConnected(Boolean(p?.connected));
+    });
+    const offPresence = realtimeClient.on('presence:update', (p) => {
+      const next = new Set<string>(
+        (p?.onlineUsers || []).map((u: any) => String(u.email || '').toLowerCase())
+      );
+      setWsOnlineEmails(next);
+      setDataFlow((prev) => ({
+        ...prev,
+        wsConnections: Number(p?.totalSockets ?? next.size),
+      }));
+      void fetchCore(false, false);
+    });
+    const offPulse = realtimeClient.on('telemetry:pulse', () => {
+      void fetchCore(false, false);
+    });
     return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
+      offConn();
+      offPresence();
+      offPulse();
     };
-  }, [refreshSec, fetchCore]);
+  }, [fetchCore]);
+
+  // Local display tick strictly for the live System Uptime clock
+  useEffect(() => {
+    const id = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
 
   // Execute confirmed diagnostic actions
   const executeConfirm = async () => {
@@ -418,9 +493,25 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
     addToast('SQL fix copied to clipboard.', 'success');
   };
 
-  const onlineCount = onlineSessions.filter((s) => s.status === 'Online').length;
+  const onlineCount = Math.max(
+    onlineSessions.filter((s) => s.status === 'Online').length,
+    wsOnlineEmails.size
+  );
   const unresolvedErrorGroups = errorGroups.filter((g) => !g.resolved);
   const dbService = health?.services?.find((s) => s.name.toLowerCase().includes('supabase'));
+
+  const liveUptimeFormatted = useMemo(() => {
+    const startedIso = dataFlow.startedAt || health?.startedAt;
+    if (!startedIso) return health?.uptimeFormatted || '—';
+    const sec = Math.max(0, Math.floor((nowTick - new Date(startedIso).getTime()) / 1000));
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return d > 0 ? `${d}d ${h}h ${m}m ${s}s` : `${h}h ${m}m ${s}s`;
+  }, [dataFlow.startedAt, health?.startedAt, health?.uptimeFormatted, nowTick]);
+
+  const totalFlowKb = Math.round(((dataFlow.totalBytesIn + dataFlow.totalBytesOut) / 1024) * 10) / 10;
 
   const filteredLogins = useMemo(() => {
     const q = loginSearch.trim().toLowerCase();
@@ -474,15 +565,24 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
   ];
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.28 }}
+      className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5"
+    >
       {/* Header Bar */}
-      <div className="bg-slate-900 text-white rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border border-slate-800">
+      <div className="bg-slate-900 text-white rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border border-slate-800 shadow-sm">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <span className="font-semibold text-purple-300">Developer Observability</span>
             <span aria-hidden="true">&middot;</span>
             <span className={health?.status === 'DEGRADED' ? 'text-rose-400 font-semibold' : 'text-emerald-400 font-semibold'}>
               {health?.status || 'PROBING'}
+            </span>
+            <span aria-hidden="true">&middot;</span>
+            <span className="font-mono tabular-nums text-sky-300">
+              Uptime {liveUptimeFormatted}
             </span>
             {lastUpdated && (
               <>
@@ -496,27 +596,19 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
             <span>System Observability &amp; Alerting</span>
           </h1>
           <p className="text-xs text-slate-400 max-w-2xl">
-            Live login &amp; activity graphs, truthful database schema probes, API p95 latency, grouped errors, job logs, and automatic developer email alerts on major system changes.
+            Real-time WebSocket telemetry stream — complete login history, live system uptime, data flow throughput, schema probes, grouped errors, and automated developer email alerts.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="bg-slate-800 border border-slate-700 rounded-lg p-1 flex items-center gap-1 text-[11px] font-semibold">
-            <span className="text-slate-400 px-1.5">Poll</span>
-            {[3, 10, 30, 0].map((sec) => (
-              <button
-                key={sec}
-                type="button"
-                onClick={() => setRefreshSec(sec)}
-                className={`px-2 py-1 rounded cursor-pointer transition-colors ${
-                  refreshSec === sec ? 'bg-purple-600 text-white' : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                {sec === 0 ? 'Pause' : `${sec}s`}
-              </button>
-            ))}
+          <div className="h-9 px-3 bg-slate-800/90 border border-slate-700 rounded-lg flex items-center gap-2 text-[11px] font-semibold">
+            <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+            <span className={wsConnected ? 'text-emerald-300' : 'text-amber-300'}>
+              {wsConnected ? 'Live Stream Active' : 'Connecting...'}
+            </span>
           </div>
-          <button
+          <motion.button
+            whileTap={{ scale: 0.96 }}
             type="button"
             onClick={() => void fetchCore(true, activeTab === 'schema' || activeTab === 'overview')}
             disabled={isRefreshing}
@@ -524,11 +616,11 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-purple-400' : ''}`} />
             <span>Refresh</span>
-          </button>
+          </motion.button>
         </div>
       </div>
 
-      {/* Sub-tab Segmented Navigation */}
+      {/* Animated Sub-tab Segmented Navigation */}
       <div className="flex items-center overflow-x-auto gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
         {tabs.map((t) => {
           const Icon = t.icon;
@@ -538,14 +630,21 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
               key={t.id}
               type="button"
               onClick={() => setActiveTab(t.id)}
-              className={`px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                active ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'
+              className={`relative px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                active ? 'text-slate-900 font-bold' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Icon className={`w-3.5 h-3.5 ${active ? 'text-purple-700' : 'text-slate-400'}`} />
-              <span>{t.label}</span>
+              {active && (
+                <motion.span
+                  layoutId="obsSubTabIndicator"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 bg-white rounded-lg shadow-2xs"
+                />
+              )}
+              <Icon className={`relative z-10 w-3.5 h-3.5 ${active ? 'text-purple-700' : 'text-slate-400'}`} />
+              <span className="relative z-10">{t.label}</span>
               {typeof t.badge === 'number' && t.badge > 0 && (
-                <span className="font-mono tabular-nums text-[10px] font-bold text-rose-700">
+                <span className="relative z-10 font-mono tabular-nums text-[10px] font-bold text-rose-700">
                   ({t.badge})
                 </span>
               )}
@@ -555,29 +654,139 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
       </div>
 
       {/* ===================== 1. OVERVIEW & PROBES ===================== */}
+      <AnimatePresence mode="wait">
       {activeTab === 'overview' && (
-        <div className="space-y-5">
+        <motion.div
+          key="obs-overview"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.2 }}
+          className="space-y-5"
+        >
           {/* Truthful KPI Row */}
           <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
             {[
-              { label: 'Users Online', val: String(onlineCount), sub: `${onlineSessions.length} active session(s)`, tab: 'alerts' as ObsTab, accent: 'text-emerald-700' },
-              { label: 'API Requests', val: String(health?.metrics?.totalRequestsHandled ?? 0), sub: `${health?.metrics?.errorRatePct ?? 0}% error rate`, tab: 'api' as ObsTab, accent: 'text-slate-900' },
-              { label: 'Avg / p95 Latency', val: `${health?.metrics?.averageLatencyMs ?? 0} / ${health?.metrics?.p95LatencyMs ?? 0} ms`, sub: 'Live HTTP gateway', tab: 'api' as ObsTab, accent: 'text-[#2B4C9D]' },
+              { label: 'System Uptime', val: liveUptimeFormatted, sub: `${health?.memory?.rssMb ?? 0} MB RSS`, tab: 'overview' as ObsTab, accent: 'text-emerald-700' },
+              { label: 'Logged-In Users', val: String(onlineCount), sub: `${loginData.loginHistory.length} total tracked`, tab: 'logins' as ObsTab, accent: 'text-emerald-700' },
+              { label: 'Data Flow', val: `${dataFlow.requestsPerMinute} rpm`, sub: `${totalFlowKb} KB in/out`, tab: 'api' as ObsTab, accent: 'text-[#2B4C9D]' },
+              { label: 'Avg / p95 Latency', val: `${health?.metrics?.averageLatencyMs ?? 0} / ${health?.metrics?.p95LatencyMs ?? 0} ms`, sub: `${dataFlow.wsConnections ?? 0} live WS socket(s)`, tab: 'api' as ObsTab, accent: 'text-[#2B4C9D]' },
               { label: 'Supabase Ping', val: dbService?.status === 'OPERATIONAL' ? `${dbService.latencyMs} ms` : dbService?.status || '—', sub: `${schemaMeta?.healthyCount ?? 0}/${schemaTables.length || 0} tables OK`, tab: 'schema' as ObsTab, accent: dbService?.status === 'OPERATIONAL' ? 'text-emerald-700' : 'text-rose-700' },
-              { label: 'Error Groups', val: String(unresolvedErrorGroups.length), sub: 'Unresolved fingerprints', tab: 'errors' as ObsTab, accent: unresolvedErrorGroups.length > 0 ? 'text-rose-700' : 'text-emerald-700' },
-              { label: 'Dev Alerts Unread', val: String(unreadAlertCount), sub: alertConfig.enabled ? 'Emails ON' : 'Emails OFF', tab: 'alerts' as ObsTab, accent: unreadAlertCount > 0 ? 'text-amber-700' : 'text-slate-700' },
-            ].map((k) => (
-              <button
+              { label: 'Errors / Dev Alerts', val: `${unresolvedErrorGroups.length} / ${unreadAlertCount}`, sub: alertConfig.enabled ? 'Auto-email ON' : 'Auto-email OFF', tab: 'alerts' as ObsTab, accent: unresolvedErrorGroups.length > 0 || unreadAlertCount > 0 ? 'text-rose-700' : 'text-emerald-700' },
+            ].map((k, idx) => (
+              <motion.button
                 key={k.label}
                 type="button"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: idx * 0.04, duration: 0.22 }}
+                whileHover={{ y: -2 }}
                 onClick={() => setActiveTab(k.tab)}
-                className="text-left bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-4 transition-colors cursor-pointer"
+                className="text-left bg-white border border-slate-200 hover:border-purple-300 hover:shadow-xs rounded-xl p-4 transition-all cursor-pointer"
               >
                 <p className="text-[11px] font-semibold text-slate-500">{k.label}</p>
-                <p className={`text-lg font-bold font-mono tabular-nums mt-1 ${k.accent}`}>{k.val}</p>
+                <p className={`text-base font-bold font-mono tabular-nums mt-1 truncate ${k.accent}`}>{k.val}</p>
                 <p className="text-[11px] text-slate-400 mt-0.5 truncate">{k.sub}</p>
-              </button>
+              </motion.button>
             ))}
+          </div>
+
+          {/* Live Data Flow + All Logged-In People Snapshot */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-xs font-bold uppercase tracking-wide text-slate-800">Live Data Flow (Per Minute)</h2>
+                  <p className="text-[11px] text-slate-500">Incoming requests &amp; payload traffic flowing through CREDORA</p>
+                </div>
+                <span className="text-[11px] font-mono tabular-nums font-bold text-[#2B4C9D]">
+                  {dataFlow.requestsPerMinute} req/min
+                </span>
+              </div>
+              <div className="h-52">
+                {dataFlow.timeline.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    Data flow samples stream in automatically as API requests arrive.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={dataFlow.timeline}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis dataKey="minute" tick={{ fontSize: 10 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <Area type="monotone" dataKey="requests" stroke="#2B4C9D" fill="#2B4C9D" fillOpacity={0.18} name="Requests" />
+                      <Area type="monotone" dataKey="kbOut" stroke="#0D9488" fill="#0D9488" fillOpacity={0.14} name="KB Out" />
+                      <Area type="monotone" dataKey="errors" stroke="#DC2626" fill="#DC2626" fillOpacity={0.2} name="Errors" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+              <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                <div>
+                  <h2 className="text-xs font-bold uppercase tracking-wide text-slate-800">People Who Logged In</h2>
+                  <p className="text-[11px] text-slate-500">All tracked users with exact last sign-in time (PST)</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('logins')}
+                  className="text-[11px] font-semibold text-purple-700 hover:underline cursor-pointer"
+                >
+                  View All
+                </button>
+              </div>
+              <div className="flex-1 overflow-x-auto max-h-60">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50/70 border-b border-slate-100 text-[10px] font-bold text-slate-500 uppercase sticky top-0">
+                    <tr>
+                      <th className="py-2 px-3">User</th>
+                      <th className="py-2 px-3">Status</th>
+                      <th className="py-2 px-3">Last Login / Seen</th>
+                      <th className="py-2 px-3 text-right">Logins</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {loginData.loginHistory.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-8 text-center text-slate-400">
+                          No login history captured yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      loginData.loginHistory.slice(0, 8).map((row) => {
+                        const isOnline =
+                          wsOnlineEmails.has(row.email.toLowerCase()) ||
+                          onlineSessions.some((s) => s.email.toLowerCase() === row.email.toLowerCase() && s.status === 'Online');
+                        return (
+                          <tr key={row.email} className="hover:bg-slate-50">
+                            <td className="py-2 px-3">
+                              <div className="font-semibold text-slate-900 truncate max-w-[160px]">{row.name}</div>
+                              <div className="text-[10px] text-slate-400 truncate max-w-[160px]">{row.email}</div>
+                            </td>
+                            <td className="py-2 px-3 whitespace-nowrap">
+                              <span className={`inline-flex items-center gap-1 text-[10px] font-bold ${isOnline ? 'text-emerald-700' : 'text-slate-500'}`}>
+                                <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'}`} />
+                                {isOnline ? 'Online' : 'Offline'}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 font-mono tabular-nums text-[10px] text-slate-600 whitespace-nowrap">
+                              {formatDateTimeMMDDYYYY(row.lastLogin || row.lastSeen)}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-700">
+                              {row.totalLogins}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
 
           {/* Quick Diagnostic Actions */}
@@ -727,12 +936,100 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
               </div>
             </div>
           </div>
-        </div>
+        </motion.div>
       )}
 
       {/* ===================== 2. LOGINS & ACTIVITY GRAPHS ===================== */}
       {activeTab === 'logins' && (
-        <div className="space-y-4">
+        <motion.div
+          key="obs-logins"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.2 }}
+          className="space-y-4"
+        >
+          {/* Complete Directory of Everyone Who Logged In (Whenever & At What Time) */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                  All People Who Logged In (Complete History)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Every user who signed in or interacted, exact PST timestamps, total logins, and current live status
+                </p>
+              </div>
+              <span className="text-xs font-mono tabular-nums font-bold text-slate-700">
+                {loginData.loginHistory.length} user(s) &middot; {onlineCount} online now
+              </span>
+            </div>
+            <div className="overflow-x-auto max-h-72">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase sticky top-0">
+                  <tr>
+                    <th className="py-2.5 px-4">User</th>
+                    <th className="py-2.5 px-4">Status</th>
+                    <th className="py-2.5 px-4">Last Login Time (PST)</th>
+                    <th className="py-2.5 px-4">First Recorded (PST)</th>
+                    <th className="py-2.5 px-4 text-right">Logins</th>
+                    <th className="py-2.5 px-4 text-right">Actions</th>
+                    <th className="py-2.5 px-4">Last Action</th>
+                    <th className="py-2.5 px-4 text-right">IP</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {loginData.loginHistory.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-400">
+                        Users will appear here automatically as they log in and use CREDORA.
+                      </td>
+                    </tr>
+                  ) : (
+                    loginData.loginHistory.map((row) => {
+                      const isOnline =
+                        wsOnlineEmails.has(row.email.toLowerCase()) ||
+                        onlineSessions.some((s) => s.email.toLowerCase() === row.email.toLowerCase() && s.status === 'Online');
+                      return (
+                        <tr key={row.email} className="hover:bg-slate-50/70">
+                          <td className="py-2.5 px-4">
+                            <div className="font-semibold text-slate-900">{row.name}</div>
+                            <div className="text-[11px] text-slate-400">{row.email}</div>
+                          </td>
+                          <td className="py-2.5 px-4 whitespace-nowrap">
+                            <span className={`inline-flex items-center gap-1.5 font-semibold ${isOnline ? 'text-emerald-700' : 'text-slate-500'}`}>
+                              <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'}`} />
+                              {isOnline ? 'Online' : 'Offline'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {formatDateTimeMMDDYYYY(row.lastLogin || row.lastSeen)}
+                          </td>
+                          <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                            {formatDateTimeMMDDYYYY(row.firstSeen)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-emerald-700">
+                            {row.totalLogins}
+                            {row.failedLogins > 0 && (
+                              <span className="text-rose-600 font-normal ml-1">({row.failedLogins} fail)</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-[#2B4C9D]">
+                            {row.totalActions}
+                          </td>
+                          <td className="py-2.5 px-4 text-slate-600 max-w-[200px] truncate">{row.lastAction}</td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                            {row.lastIp || '—'}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Hourly Logins & Actions */}
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
@@ -935,12 +1232,64 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
               </table>
             </div>
           </div>
-        </div>
+        </motion.div>
       )}
 
       {/* ===================== 3. API & LATENCY ===================== */}
       {activeTab === 'api' && (
-        <div className="space-y-4">
+        <motion.div
+          key="obs-api"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.2 }}
+          className="space-y-4"
+        >
+          {/* Live Data Flow Throughput Chart */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                  Real-Time Data Flow &amp; Payload Volume
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  KB flowing in/out per minute alongside average API response latency
+                </p>
+              </div>
+              <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
+                <span className="text-slate-600">
+                  In: <strong className="text-slate-900">{Math.round((dataFlow.totalBytesIn / 1024) * 10) / 10} KB</strong>
+                </span>
+                <span className="text-slate-600">
+                  Out: <strong className="text-[#2B4C9D]">{Math.round((dataFlow.totalBytesOut / 1024) * 10) / 10} KB</strong>
+                </span>
+                <span className="text-slate-600">
+                  WS Sockets: <strong className="text-emerald-700">{dataFlow.wsConnections ?? 0}</strong>
+                </span>
+              </div>
+            </div>
+            <div className="h-56">
+              {dataFlow.timeline.length === 0 ? (
+                <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                  Data flow points populate automatically as traffic moves through the API.
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={dataFlow.timeline}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="minute" tick={{ fontSize: 10 }} />
+                    <YAxis tick={{ fontSize: 10 }} />
+                    <Tooltip />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Area type="monotone" dataKey="kbIn" stroke="#6366F1" fill="#6366F1" fillOpacity={0.14} name="KB In" />
+                    <Area type="monotone" dataKey="kbOut" stroke="#0D9488" fill="#0D9488" fillOpacity={0.16} name="KB Out" />
+                    <Area type="monotone" dataKey="avgLatencyMs" stroke="#D97706" fill="#D97706" fillOpacity={0.12} name="Avg Latency (ms)" />
+                  </AreaChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </div>
+
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
               <div className="relative flex-1 min-w-[200px]">
@@ -1028,12 +1377,19 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
               </div>
             </div>
           )}
-        </div>
+        </motion.div>
       )}
 
       {/* ===================== 4. DB & SCHEMA DRIFT ===================== */}
       {activeTab === 'schema' && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <motion.div
+          key="obs-schema"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.2 }}
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        >
           <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-xs font-bold uppercase tracking-wide text-slate-800">
@@ -1113,12 +1469,19 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
               </tbody>
             </table>
           </div>
-        </div>
+        </motion.div>
       )}
 
       {/* ===================== 5. JOBS & EMAIL QUEUE ===================== */}
       {activeTab === 'jobs' && (
-        <div className="space-y-4">
+        <motion.div
+          key="obs-jobs"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.2 }}
+          className="space-y-4"
+        >
           <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-xs font-bold uppercase tracking-wide text-slate-800">Background Jobs &amp; Email Dispatch History</h2>
@@ -1197,12 +1560,19 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
               </tbody>
             </table>
           </div>
-        </div>
+        </motion.div>
       )}
 
       {/* ===================== 6. ERRORS & SERVER LOGS ===================== */}
       {activeTab === 'errors' && (
-        <div className="space-y-4">
+        <motion.div
+          key="obs-errors"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.2 }}
+          className="space-y-4"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="inline-flex bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs font-semibold">
               <button
@@ -1379,12 +1749,19 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
               </div>
             </div>
           )}
-        </div>
+        </motion.div>
       )}
 
       {/* ===================== 7. ALERTS, EMAIL SETTINGS & SESSIONS ===================== */}
       {activeTab === 'alerts' && (
-        <div className="space-y-4">
+        <motion.div
+          key="obs-alerts"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.2 }}
+          className="space-y-4"
+        >
           {/* Developer Email Alert Settings */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1606,8 +1983,9 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
               </table>
             </div>
           </div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Confirmation Modal for Safe Diagnostic Actions */}
       {confirmAction && (
@@ -1643,7 +2021,7 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
           </div>
         </div>
       )}
-    </div>
+    </motion.div>
   );
 };
 

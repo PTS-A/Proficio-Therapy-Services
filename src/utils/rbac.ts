@@ -24,6 +24,7 @@ export type ActiveTabType =
   | 'comments-roster'
   | 'activity-log'
   | 'notes'
+  | 'messenger'
   | 'infographic'
   | 'tickets'
   | 'dbms-manager'
@@ -237,6 +238,7 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
     if (account.canAccessDev) {
       if (!customTabs.includes('dbms-manager')) customTabs.push('dbms-manager');
     }
+    if (!customTabs.includes('messenger')) customTabs.push('messenger');
     return customTabs;
   }
 
@@ -256,6 +258,7 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
       'comments-roster',
       'activity-log',
       'notes',
+      'messenger',
       'infographic',
       'tickets',
       'dbms-manager',
@@ -295,6 +298,7 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
       'comments-roster',
       'activity-log',
       'notes',
+      'messenger',
       'infographic',
     ];
   }
@@ -403,6 +407,9 @@ export const getAllowedTabs = (account: AppAccount | null | undefined): ActiveTa
  */
 export const canAccessTab = (account: AppAccount | null | undefined, tab: ActiveTabType): boolean => {
   if (!account) return false;
+
+  // Internal Messenger is available to every authenticated employee
+  if (tab === 'messenger') return true;
 
   // 1. Dev Tools Access Control (Dev Tab only, not accessible by anyone other than dev)
   if (tab === 'developer' || tab === 'dbms-manager' || tab === 'tickets') {

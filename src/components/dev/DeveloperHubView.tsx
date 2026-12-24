@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import { 
   Activity,
   Terminal, 
@@ -124,16 +125,21 @@ export const DeveloperHubView: React.FC<DeveloperHubViewProps> = ({
                   <button
                     key={item.id}
                     onClick={() => setActiveDevSubTab(item.id)}
-                    className={`flex items-center space-x-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                      isActive
-                        ? 'bg-purple-600 text-white shadow-xs font-bold'
-                        : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+                    className={`relative flex items-center space-x-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      isActive ? 'text-white font-bold' : 'text-slate-300 hover:text-white'
                     }`}
                   >
-                    <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-                    <span>{item.label}</span>
+                    {isActive && (
+                      <motion.span
+                        layoutId="devHubActiveTab"
+                        transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                        className="absolute inset-0 rounded-lg bg-purple-600 shadow-xs"
+                      />
+                    )}
+                    <Icon className={`relative z-10 w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
+                    <span className="relative z-10">{item.label}</span>
                     {item.count !== null && (
-                      <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                      <span className={`relative z-10 text-[10px] px-1.5 py-0.2 rounded-full font-bold tabular-nums ${
                         isActive ? 'bg-purple-900/60 text-white' : 'bg-slate-800 text-slate-300'
                       }`}>
                         {item.count}
@@ -149,33 +155,43 @@ export const DeveloperHubView: React.FC<DeveloperHubViewProps> = ({
 
       {/* Dev Workspace Content */}
       <div className="w-full">
-        {activeDevSubTab === 'observability' && (
-          <div className="pt-4 max-w-[1560px] mx-auto px-4 sm:px-6 lg:px-8">
-            <DeveloperSystemDashboard />
-          </div>
-        )}
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={activeDevSubTab}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.2 }}
+          >
+            {activeDevSubTab === 'observability' && (
+              <div className="pt-4 max-w-[1560px] mx-auto px-4 sm:px-6 lg:px-8">
+                <DeveloperSystemDashboard />
+              </div>
+            )}
 
-        {activeDevSubTab === 'clinical-staff' && (
-          <div className="pt-2">
-            <ClinicalStaffHub
-              onSelectProviderId={onSelectProvider}
-              onOpenNewApplication={onOpenNewApplication}
-              onNavigateToIntake={onNavigateToIntake}
-            />
-          </div>
-        )}
+            {activeDevSubTab === 'clinical-staff' && (
+              <div className="pt-2">
+                <ClinicalStaffHub
+                  onSelectProviderId={onSelectProvider}
+                  onOpenNewApplication={onOpenNewApplication}
+                  onNavigateToIntake={onNavigateToIntake}
+                />
+              </div>
+            )}
 
-        {activeDevSubTab === 'dbms-manager' && (
-          <div className="pt-4 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <DbmsManagerView />
-          </div>
-        )}
+            {activeDevSubTab === 'dbms-manager' && (
+              <div className="pt-4 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <DbmsManagerView />
+              </div>
+            )}
 
-        {activeDevSubTab === 'tickets' && (
-          <div className="pt-4 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <TicketManagementView />
-          </div>
-        )}
+            {activeDevSubTab === 'tickets' && (
+              <div className="pt-4 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <TicketManagementView />
+              </div>
+            )}
+          </motion.div>
+        </AnimatePresence>
       </div>
     </div>
   );

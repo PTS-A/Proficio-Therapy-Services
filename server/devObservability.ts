@@ -252,6 +252,84 @@ let alertConfig: DevAlertConfig = { ...defaultAlertConfig };
 const serverLogs: ServerLogEntry[] = [];
 const alertCooldowns = new Map<string, number>();
 
+export const SERVER_STARTED_AT = new Date().toISOString();
+
+// Rolling per-minute data flow buckets (last 20 minutes)
+const dataFlowBuckets = new Map<
+  string,
+  { minute: string; requests: number; errors: number; bytesIn: number; bytesOut: number; avgLatencyMs: number; _latSum: number }
+>();
+
+export function recordDataFlowSample(params: {
+  bytesIn: number;
+  bytesOut: number;
+  durationMs: number;
+  isError: boolean;
+}): void {
+  const now = new Date();
+  const key = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}T${String(now.getUTCHours()).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')}`;
+  const label = `${String(now.toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour12: false, hour: '2-digit', minute: '2-digit' }))}`;
+  const existing = dataFlowBuckets.get(key) || {
+    minute: label,
+    requests: 0,
+    errors: 0,
+    bytesIn: 0,
+    bytesOut: 0,
+    avgLatencyMs: 0,
+    _latSum: 0,
+  };
+  existing.requests += 1;
+  if (params.isError) existing.errors += 1;
+  existing.bytesIn += Math.max(0, Math.round(params.bytesIn || 0));
+  existing.bytesOut += Math.max(0, Math.round(params.bytesOut || 0));
+  existing._latSum += Math.max(0, Math.round(params.durationMs || 0));
+  existing.avgLatencyMs = Math.round(existing._latSum / existing.requests);
+  dataFlowBuckets.set(key, existing);
+
+  if (dataFlowBuckets.size > 24) {
+    const keys = Array.from(dataFlowBuckets.keys()).sort();
+    while (keys.length > 20) {
+      const oldest = keys.shift();
+      if (oldest) dataFlowBuckets.delete(oldest);
+    }
+  }
+}
+
+export function getDataFlowMetrics(): {
+  startedAt: string;
+  totalBytesIn: number;
+  totalBytesOut: number;
+  requestsPerMinute: number;
+  timeline: Array<{ minute: string; requests: number; errors: number; kbIn: number; kbOut: number; avgLatencyMs: number }>;
+} {
+  const keys = Array.from(dataFlowBuckets.keys()).sort();
+  let totalBytesIn = 0;
+  let totalBytesOut = 0;
+  const timeline = keys.map((k) => {
+    const b = dataFlowBuckets.get(k)!;
+    totalBytesIn += b.bytesIn;
+    totalBytesOut += b.bytesOut;
+    return {
+      minute: b.minute,
+      requests: b.requests,
+      errors: b.errors,
+      kbIn: Math.round((b.bytesIn / 1024) * 10) / 10,
+      kbOut: Math.round((b.bytesOut / 1024) * 10) / 10,
+      avgLatencyMs: b.avgLatencyMs,
+    };
+  });
+  const recent = timeline.slice(-3);
+  const requestsPerMinute =
+    recent.length > 0 ? Math.round(recent.reduce((sum, r) => sum + r.requests, 0) / recent.length) : 0;
+  return {
+    startedAt: SERVER_STARTED_AT,
+    totalBytesIn,
+    totalBytesOut,
+    requestsPerMinute,
+    timeline,
+  };
+}
+
 async function readConfig<T>(key: string, fallback: T): Promise<T> {
   const sb = getServerSupabase();
   if (!sb) return fallback;
@@ -851,6 +929,7 @@ export async function getLoginActivityAnalytics(): Promise<{
   events: LoginActivityEvent[];
   loginsByHour: Array<{ hour: string; logins: number; actions: number; failed: number }>;
   actionsByUser: Array<{ name: string; email: string; logins: number; actions: number; failed: number; lastSeen: string }>;
+  loginHistory: Array<{ name: string; email: string; firstSeen: string; lastLogin: string; lastSeen: string; totalLogins: number; totalActions: number; failedLogins: number; lastAction: string; lastIp: string }>;
   actionsByCategory: Array<{ category: string; count: number }>;
   dailyTrend: Array<{ date: string; logins: number; actions: number; failed: number }>;
 }> {
@@ -864,6 +943,10 @@ export async function getLoginActivityAnalytics(): Promise<{
   const userMap = new Map<
     string,
     { name: string; email: string; logins: number; actions: number; failed: number; lastSeen: string }
+  >();
+  const historyMap = new Map<
+    string,
+    { name: string; email: string; firstSeen: string; lastLogin: string; lastSeen: string; totalLogins: number; totalActions: number; failedLogins: number; lastAction: string; lastIp: string }
   >();
   const catMap = new Map<string, number>();
   const dayMap = new Map<string, { date: string; logins: number; actions: number; failed: number }>();
@@ -902,15 +985,46 @@ export async function getLoginActivityAnalytics(): Promise<{
     if (ev.timestamp > uEntry.lastSeen) uEntry.lastSeen = ev.timestamp;
     userMap.set(uk, uEntry);
 
+    if (uk !== 'system' && uk !== 'System') {
+      const hEntry = historyMap.get(uk) || {
+        name: ev.name || uk,
+        email: uk,
+        firstSeen: ev.timestamp,
+        lastLogin: ev.eventType === 'LOGIN' ? ev.timestamp : '',
+        lastSeen: ev.timestamp,
+        totalLogins: 0,
+        totalActions: 0,
+        failedLogins: 0,
+        lastAction: ev.action,
+        lastIp: ev.ip || '',
+      };
+      if (ev.eventType === 'LOGIN') {
+        hEntry.totalLogins++;
+        if (!hEntry.lastLogin || ev.timestamp > hEntry.lastLogin) hEntry.lastLogin = ev.timestamp;
+      } else if (ev.eventType === 'LOGIN_FAILED') {
+        hEntry.failedLogins++;
+      } else {
+        hEntry.totalActions++;
+      }
+      if (ev.timestamp < hEntry.firstSeen) hEntry.firstSeen = ev.timestamp;
+      if (ev.timestamp >= hEntry.lastSeen) {
+        hEntry.lastSeen = ev.timestamp;
+        hEntry.lastAction = ev.action;
+        if (ev.ip) hEntry.lastIp = ev.ip;
+      }
+      historyMap.set(uk, hEntry);
+    }
+
     catMap.set(ev.category, (catMap.get(ev.category) || 0) + 1);
   }
 
   return {
-    events: loginActivities.slice(0, 200),
+    events: loginActivities.slice(0, 250),
     loginsByHour: hourBuckets,
     actionsByUser: Array.from(userMap.values())
       .sort((a, b) => b.logins + b.actions - (a.logins + a.actions))
       .slice(0, 15),
+    loginHistory: Array.from(historyMap.values()).sort((a, b) => b.lastSeen.localeCompare(a.lastSeen)),
     actionsByCategory: Array.from(catMap.entries())
       .map(([category, count]) => ({ category, count }))
       .sort((a, b) => b.count - a.count),

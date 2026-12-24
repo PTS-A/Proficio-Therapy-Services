@@ -1,25 +1,20 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
+  Activity,
   Terminal, 
   Database, 
-  Cpu, 
   Ticket, 
   Users, 
   ShieldAlert, 
-  Sparkles, 
-  Layers,
-  ArrowRight,
-  Code2,
-  RefreshCw,
-  Server
 } from 'lucide-react';
 import { useCredentialing } from '../../context/CredentialingContext';
 import { isDeveloper, isSuperAdmin } from '../../utils/rbac';
 import { DbmsManagerView } from '../admin/DbmsManagerView';
 import { TicketManagementView } from './TicketManagementView';
 import { ClinicalStaffHub } from '../clinical/ClinicalStaffHub';
+import { DeveloperSystemDashboard } from './DeveloperSystemDashboard';
 
-export type DevSubTab = 'clinical-staff' | 'dbms-manager' | 'tickets';
+export type DevSubTab = 'observability' | 'clinical-staff' | 'dbms-manager' | 'tickets';
 
 interface DeveloperHubViewProps {
   initialSubTab?: DevSubTab;
@@ -29,13 +24,17 @@ interface DeveloperHubViewProps {
 }
 
 export const DeveloperHubView: React.FC<DeveloperHubViewProps> = ({
-  initialSubTab = 'clinical-staff',
+  initialSubTab = 'observability',
   onOpenNewApplication,
   onSelectProvider,
   onNavigateToIntake,
 }) => {
-  const { currentAccount, providers, clinicalStaff, entities } = useCredentialing();
+  const { currentAccount, providers, clinicalStaff } = useCredentialing();
   const [activeDevSubTab, setActiveDevSubTab] = useState<DevSubTab>(initialSubTab);
+
+  useEffect(() => {
+    setActiveDevSubTab(initialSubTab);
+  }, [initialSubTab]);
 
   const isDevAuthorized = isDeveloper(currentAccount) || currentAccount?.canAccessDev === true || isSuperAdmin(currentAccount);
 
@@ -56,8 +55,16 @@ export const DeveloperHubView: React.FC<DeveloperHubViewProps> = ({
     );
   }
 
-  // Developer navigation items: only the dev tab features + what clinical staff is showing
+  // Developer navigation items: observability + dev tools + live clinical staff monitor
   const devNavItems = [
+    {
+      id: 'observability' as const,
+      label: 'Observability',
+      icon: Activity,
+      description: 'Live API latency, logins, activity graphs, DB health, jobs, errors & alerts',
+      count: null,
+      badgeColor: 'bg-sky-100 text-sky-800'
+    },
     {
       id: 'clinical-staff' as const,
       label: 'Clinical Staff',
@@ -103,7 +110,7 @@ export const DeveloperHubView: React.FC<DeveloperHubViewProps> = ({
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Engineering workspace: DBMS SQL, Tickets &amp; Clinical Staff Monitor
+                  Engineering workspace: Observability, Alerts, DBMS SQL, Tickets &amp; Clinical Staff
                 </p>
               </div>
             </div>
@@ -142,6 +149,12 @@ export const DeveloperHubView: React.FC<DeveloperHubViewProps> = ({
 
       {/* Dev Workspace Content */}
       <div className="w-full">
+        {activeDevSubTab === 'observability' && (
+          <div className="pt-4 max-w-[1560px] mx-auto px-4 sm:px-6 lg:px-8">
+            <DeveloperSystemDashboard />
+          </div>
+        )}
+
         {activeDevSubTab === 'clinical-staff' && (
           <div className="pt-2">
             <ClinicalStaffHub

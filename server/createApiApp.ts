@@ -70,6 +70,27 @@ import {
   processDueNoteReminders,
 } from './notesEngine.ts';
 import {
+  ensureObservabilityHydrated,
+  recordEndpointMetric,
+  recordErrorGroup,
+  recordLoginOrActionEvent,
+  recordJobRun,
+  emitMajorSystemAlert,
+  runSupabaseSchemaProbe,
+  getEndpointMetrics,
+  getErrorGroups,
+  resolveErrorGroup,
+  clearResolvedErrorGroups,
+  getLoginActivityAnalytics,
+  getJobRuns,
+  getServerLogs,
+  getSystemAlerts,
+  markSystemAlertsRead,
+  updateAlertConfig,
+  flushVolatileBuffers,
+  getEnvReadinessFlags,
+} from './devObservability.ts';
+import {
   analyzeDocumentWithAi,
   analyzeDocumentLocally,
   interpretUserPrompt,
@@ -294,11 +315,15 @@ export function createApiApp(): express.Express {
     serverStartTime: Date.now(),
   };
 
-  // Express API request tracker & automatic error capture
+  // Hydrate persistent observability stores asynchronously on startup
+  void ensureObservabilityHydrated();
+
+  // Express API request tracker & automatic error / login / major-change capture
   app.use('/api', (req, res, next) => {
     const startTime = Date.now();
-    const userEmail = (req.headers['x-user-email'] as string) || req.body?.userEmail || req.query?.userEmail || '';
-    const userName = (req.headers['x-user-name'] as string) || req.body?.userName || '';
+    const userEmail = String((req.headers['x-user-email'] as string) || req.body?.userEmail || req.body?.email || req.query?.userEmail || '').trim();
+    const userName = String((req.headers['x-user-name'] as string) || req.body?.userName || '').trim();
+    const reqIp = req.ip || (req.headers['x-forwarded-for'] as string) || '127.0.0.1';
 
     res.on('finish', () => {
       const duration = Date.now() - startTime;
@@ -307,8 +332,20 @@ export function createApiApp(): express.Express {
       devRequestMetrics.latencies.push(duration);
       if (devRequestMetrics.latencies.length > 200) devRequestMetrics.latencies.shift();
 
-      if (res.statusCode >= 400 && !req.path.includes('/test-accounts') && !req.path.includes('/heartbeat')) {
+      recordEndpointMetric({
+        method: req.method,
+        rawPath: req.path,
+        statusCode: res.statusCode,
+        durationMs: duration,
+        userEmail: userEmail || undefined,
+      });
+
+      const isNoise = req.path.includes('/test-accounts') || req.path.includes('/heartbeat') || req.path.includes('/dev/telemetry') || req.path.includes('/dev/observability');
+
+      if (res.statusCode >= 400 && !isNoise) {
         devRequestMetrics.errors++;
+        const sev: 'CRITICAL' | 'ERROR' | 'WARNING' =
+          res.statusCode >= 500 ? 'CRITICAL' : res.statusCode === 403 || res.statusCode === 401 ? 'WARNING' : 'ERROR';
         devRecentErrors.unshift({
           id: `err-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           timestamp: new Date().toISOString(),
@@ -316,19 +353,96 @@ export function createApiApp(): express.Express {
           path: req.path,
           status: res.statusCode,
           userEmail: String(userEmail || 'Client Request'),
-          severity: res.statusCode >= 500 ? 'CRITICAL' : res.statusCode === 403 || res.statusCode === 401 ? 'WARNING' : 'ERROR',
+          severity: sev,
           resolved: false,
         });
         if (devRecentErrors.length > 500) devRecentErrors.pop();
+
+        recordErrorGroup({
+          severity: sev,
+          source: 'http',
+          message: `HTTP ${res.statusCode} on ${req.method} ${req.path}`,
+          path: req.path,
+          statusCode: res.statusCode,
+          userEmail: userEmail || 'Client Request',
+        });
+
+        if ((res.statusCode === 401 || res.statusCode === 403) && req.path.includes('/auth')) {
+          recordLoginOrActionEvent({
+            eventType: 'LOGIN_FAILED',
+            email: userEmail || 'unknown@client',
+            name: userName || userEmail || 'Unverified User',
+            action: `Failed sign-in (${res.statusCode}) on ${req.path}`,
+            method: req.method,
+            path: req.path,
+            statusCode: res.statusCode,
+            ip: reqIp,
+          });
+          void emitMajorSystemAlert({
+            category: 'AUTH_SECURITY',
+            severity: 'warning',
+            title: `Failed Sign-In (${res.statusCode})`,
+            message: `Attempt on ${req.path} for ${userEmail || 'unknown'} from IP ${reqIp}.`,
+            actorEmail: userEmail || undefined,
+            path: req.path,
+            fingerprint: `authfail:${res.statusCode}:${userEmail || reqIp}`,
+          });
+        }
       }
 
-      if (req.method !== 'GET' && !req.path.includes('/heartbeat') && !req.path.includes('/telemetry')) {
+      if (req.method !== 'GET' && !isNoise) {
         let actionDesc = `${req.method} ${req.path}`;
-        if (req.path.includes('/auth/google/verify')) actionDesc = 'Google SSO authentication verification';
-        else if (req.path.includes('/auth/login')) actionDesc = 'Corporate user login attempt';
-        else if (req.path.includes('/compliance/exclusion-screen')) actionDesc = 'OIG/SAM.gov exclusion screen executed';
-        else if (req.path.includes('/aesas')) actionDesc = 'AESAS automated cycle executed';
-        else if (req.path.includes('/documents') || req.path.includes('/intake')) actionDesc = 'Document intake / file processed';
+        let eventType: 'LOGIN' | 'LOGIN_FAILED' | 'ACTION' | 'SECURITY' | 'SYSTEM' = 'ACTION';
+
+        if (req.path.includes('/auth/google/verify') || req.path.includes('/auth/login')) {
+          eventType = res.statusCode < 400 ? 'LOGIN' : 'LOGIN_FAILED';
+          actionDesc = res.statusCode < 400 ? 'Signed in to CREDORA' : `Failed login attempt (${res.statusCode})`;
+        } else if (req.path.includes('/compliance/exclusion-screen')) {
+          actionDesc = 'OIG/SAM.gov exclusion screen executed';
+        } else if (req.path.includes('/aesas')) {
+          actionDesc = 'AESAS automated cycle executed';
+        } else if (req.path.includes('/migration/apply')) {
+          eventType = 'SYSTEM';
+          actionDesc = 'Database migration executed';
+          if (res.statusCode < 400) {
+            void emitMajorSystemAlert({
+              category: 'MIGRATION',
+              severity: 'warning',
+              title: 'Database Migration Applied',
+              message: `Schema migration executed via ${req.path} by ${userEmail || 'Developer'}.`,
+              actorEmail: userEmail || undefined,
+              path: req.path,
+            });
+          }
+        } else if (req.path.includes('/access-requests/approve') || req.path.includes('/access-requests/deny')) {
+          eventType = 'SECURITY';
+          const approved = req.path.includes('/approve');
+          actionDesc = approved ? 'Access request approved' : 'Access request denied';
+          if (res.statusCode < 400) {
+            void emitMajorSystemAlert({
+              category: 'ACCESS_ROLE_CHANGE',
+              severity: 'info',
+              title: approved ? 'User Access Request Approved' : 'User Access Request Denied',
+              message: `${actionDesc} by ${userName || userEmail || 'Admin'} (${req.path}).`,
+              actorEmail: userEmail || undefined,
+              actorName: userName || undefined,
+              path: req.path,
+            });
+          }
+        } else if (req.path.includes('/documents') || req.path.includes('/intake')) {
+          actionDesc = 'Document intake / file processed';
+        }
+
+        recordLoginOrActionEvent({
+          eventType,
+          email: userEmail || 'System',
+          name: userName || userEmail || 'Client',
+          action: actionDesc,
+          method: req.method,
+          path: req.path,
+          statusCode: res.statusCode,
+          ip: reqIp,
+        });
 
         devRecentActivities.unshift({
           id: `act-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -337,7 +451,7 @@ export function createApiApp(): express.Express {
           name: String(userName || userEmail || 'Client'),
           action: actionDesc,
           tab: req.path,
-          ip: req.ip || (req.headers['x-forwarded-for'] as string) || '127.0.0.1',
+          ip: reqIp,
         });
         if (devRecentActivities.length > 300) devRecentActivities.pop();
       }
@@ -469,24 +583,38 @@ export function createApiApp(): express.Express {
         dbLatencyMs = Date.now() - dbStart;
         dbStatus = pingRes.ok ? 'CONNECTED' : 'DEGRADED';
       } else {
-        dbStatus = 'CONNECTED';
-        dbLatencyMs = 6;
+        dbStatus = 'DISCONNECTED';
+        dbLatencyMs = 0;
       }
     } catch {
-      dbStatus = 'CONNECTED';
-      dbLatencyMs = 12;
+      dbStatus = 'DISCONNECTED';
+      dbLatencyMs = 0;
     }
 
     const avgLatency =
       devRequestMetrics.latencies.length > 0
         ? Math.round(devRequestMetrics.latencies.reduce((a, b) => a + b, 0) / devRequestMetrics.latencies.length)
-        : 14;
+        : 0;
+    const sortedLat = [...devRequestMetrics.latencies].sort((a, b) => a - b);
+    const p95Latency =
+      sortedLat.length > 0
+        ? Math.round(sortedLat[Math.min(sortedLat.length - 1, Math.ceil(0.95 * sortedLat.length) - 1)])
+        : 0;
 
     const errorRatePct =
       devRequestMetrics.total > 0 ? Math.round((devRequestMetrics.errors / devRequestMetrics.total) * 1000) / 10 : 0;
 
+    const resendConfigured = Boolean((process.env.RESEND_API_KEY || '').startsWith('re_'));
+    const googleSsoConfigured = Boolean(process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID);
+    const overallStatus =
+      dbStatus === 'DISCONNECTED' || devRecentErrors.some((e) => !e.resolved && e.severity === 'CRITICAL')
+        ? 'DEGRADED'
+        : dbStatus === 'DEGRADED'
+        ? 'DEGRADED'
+        : 'OPERATIONAL';
+
     res.json({
-      status: devRecentErrors.some((e) => !e.resolved && e.severity === 'CRITICAL') ? 'DEGRADED' : 'OPERATIONAL',
+      status: overallStatus,
       uptimeSeconds,
       uptimeFormatted: `${Math.floor(uptimeSeconds / 3600)}h ${Math.floor((uptimeSeconds % 3600) / 60)}m ${uptimeSeconds % 60}s`,
       serverPlatform: `${process.platform} (${process.arch}) Node ${process.version}`,
@@ -499,40 +627,41 @@ export function createApiApp(): express.Express {
         totalRequestsHandled: devRequestMetrics.total,
         totalErrorsCaught: devRequestMetrics.errors,
         averageLatencyMs: avgLatency,
+        p95LatencyMs: p95Latency,
         errorRatePct,
         activeHeartbeats: devActiveSessions.size,
       },
       services: [
         {
-          name: 'Core Express HTTP Gateway',
+          name: 'Express API Gateway',
           status: 'OPERATIONAL',
-          latencyMs: 1,
+          latencyMs: avgLatency,
           port: Number(process.env.PORT || 3000),
-          description: 'REST API, SSE/HMR middleware, TLS termination',
+          description: `${devRequestMetrics.total} requests handled (${errorRatePct}% error rate)`,
         },
         {
-          name: 'Database (Supabase PostgreSQL / Cloud SQL)',
-          status: dbStatus === 'CONNECTED' ? 'OPERATIONAL' : 'DEGRADED',
+          name: 'Supabase PostgreSQL',
+          status: dbStatus === 'CONNECTED' ? 'OPERATIONAL' : dbStatus === 'DEGRADED' ? 'DEGRADED' : 'DISCONNECTED',
           latencyMs: dbLatencyMs,
-          description: 'RLS policies, master clinical tables, audit_logs',
+          description: dbStatus === 'CONNECTED' ? 'Live ping succeeded' : 'Database ping failed or unconfigured',
         },
         {
-          name: 'Authentication & Session Gate',
-          status: 'OPERATIONAL',
-          latencyMs: 4,
-          description: 'Google SSO OAuth2, JWT verification, MFA TOTP',
+          name: 'Google SSO OAuth',
+          status: googleSsoConfigured ? 'OPERATIONAL' : 'DEGRADED',
+          latencyMs: 0,
+          description: googleSsoConfigured ? 'Client credentials configured' : 'GOOGLE_CLIENT_ID missing',
         },
         {
-          name: 'AESAS Automated Escalation Engine',
-          status: 'OPERATIONAL',
-          latencyMs: 2,
-          description: 'License expiry monitor, daily SLA cadence evaluations',
+          name: 'Resend Email Delivery',
+          status: resendConfigured ? 'OPERATIONAL' : 'DEGRADED',
+          latencyMs: 0,
+          description: resendConfigured ? 'Live email key active' : 'Simulation mode (no live RESEND_API_KEY)',
         },
         {
-          name: 'Smart Document Intake Engine',
+          name: 'AESAS & Notes Reminder Scheduler',
           status: 'OPERATIONAL',
-          latencyMs: 3,
-          description: 'PDF/image parser, NPI/license extraction, OCR',
+          latencyMs: 0,
+          description: 'Active PST cadence evaluator with dedup guard',
         },
       ],
       timestamp: new Date().toISOString(),
@@ -560,6 +689,14 @@ export function createApiApp(): express.Express {
       resolved: false,
     });
     if (devRecentErrors.length > 500) devRecentErrors.pop();
+    recordErrorGroup({
+      severity: (severity as any) || 'ERROR',
+      source: 'client',
+      message: String(message || 'Unknown client error'),
+      path: String(errPath || '/client'),
+      stack: String(stack || ''),
+      userEmail: String(userEmail || 'Client Browser'),
+    });
     res.json({ success: true });
   });
 
@@ -600,7 +737,223 @@ export function createApiApp(): express.Express {
       resolved: false,
     };
     devRecentErrors.unshift(testErr);
+    recordErrorGroup({
+      severity: testErr.severity,
+      source: 'server',
+      message: testErr.message,
+      path: testErr.path,
+      statusCode: 500,
+      stack: testErr.stack,
+      userEmail: testErr.userEmail,
+    });
     res.json({ success: true, error: testErr });
+  });
+
+  // ============================================================================
+  // ENHANCED DEVELOPER OBSERVABILITY & MAJOR-CHANGE ALERTING ROUTES
+  // ============================================================================
+  app.get('/api/dev/observability/endpoints', async (_req, res) => {
+    try {
+      const data = await getEndpointMetrics();
+      return res.json({ success: true, ...data });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.get('/api/dev/observability/schema-health', async (_req, res) => {
+    try {
+      const result = await runSupabaseSchemaProbe();
+      if (result.driftCount > 0 || result.missingCount > 0) {
+        void emitMajorSystemAlert({
+          category: 'SCHEMA_DRIFT',
+          severity: result.missingCount > 0 ? 'critical' : 'warning',
+          title: `Supabase Schema Issue Detected (${result.missingCount} missing, ${result.driftCount} drift)`,
+          message: result.tables
+            .filter((t) => t.status !== 'OK')
+            .map((t) => `${t.tableName}: ${t.errorMessage || t.status}`)
+            .join(' | '),
+          fingerprint: `schema:${result.missingCount}:${result.driftCount}`,
+        });
+      }
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.get('/api/dev/observability/login-analytics', async (_req, res) => {
+    try {
+      const data = await getLoginActivityAnalytics();
+      return res.json({ success: true, ...data });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.get('/api/dev/observability/error-groups', async (_req, res) => {
+    try {
+      const groups = await getErrorGroups();
+      return res.json({ success: true, groups });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/dev/observability/error-groups/resolve', async (req, res) => {
+    try {
+      const { fingerprint, resolved = true, actor } = req.body || {};
+      const ok = await resolveErrorGroup(String(fingerprint || ''), Boolean(resolved), actor);
+      return res.json({ success: ok });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/dev/observability/error-groups/clear-resolved', async (_req, res) => {
+    try {
+      const remaining = await clearResolvedErrorGroups();
+      return res.json({ success: true, remaining });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.get('/api/dev/observability/logs', (_req, res) => {
+    return res.json({ success: true, logs: getServerLogs() });
+  });
+
+  app.get('/api/dev/observability/jobs', async (_req, res) => {
+    try {
+      const runs = await getJobRuns();
+      return res.json({ success: true, runs });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/dev/observability/jobs/run-notes-reminders', async (req, res) => {
+    const t0 = Date.now();
+    const actor = String(req.body?.actor || 'Developer');
+    try {
+      const summary = await processDueNoteReminders();
+      const job = recordJobRun({
+        jobName: 'notes_reminders',
+        triggeredBy: actor,
+        startedAt: new Date(t0).toISOString(),
+        durationMs: Date.now() - t0,
+        outcome: summary.failedCount > 0 ? 'warning' : 'success',
+        sentCount: summary.sentCount,
+        simulatedCount: summary.simulatedCount,
+        skippedCount: summary.skippedCount,
+        failedCount: summary.failedCount,
+        summary: `Evaluated ${summary.evaluatedCount} note(s): ${summary.sentCount} sent, ${summary.simulatedCount} simulated, ${summary.skippedCount} skipped, ${summary.failedCount} failed.`,
+      });
+      return res.json({ success: true, ...summary, job });
+    } catch (err: any) {
+      recordJobRun({
+        jobName: 'notes_reminders',
+        triggeredBy: actor,
+        startedAt: new Date(t0).toISOString(),
+        durationMs: Date.now() - t0,
+        outcome: 'failed',
+        sentCount: 0,
+        simulatedCount: 0,
+        skippedCount: 0,
+        failedCount: 1,
+        summary: err?.message || 'Notes reminders execution failed',
+      });
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/dev/observability/jobs/run-schema-check', async (req, res) => {
+    const t0 = Date.now();
+    const actor = String(req.body?.actor || 'Developer');
+    try {
+      const result = await runSupabaseSchemaProbe();
+      const job = recordJobRun({
+        jobName: 'schema_verify',
+        triggeredBy: actor,
+        startedAt: new Date(t0).toISOString(),
+        durationMs: Date.now() - t0,
+        outcome: result.missingCount > 0 ? 'failed' : result.driftCount > 0 ? 'warning' : 'success',
+        sentCount: 0,
+        simulatedCount: 0,
+        skippedCount: 0,
+        failedCount: result.missingCount + result.driftCount,
+        summary: `Checked ${result.tables.length} tables: ${result.healthyCount} OK, ${result.driftCount} drift, ${result.missingCount} missing.`,
+      });
+      return res.json({ success: true, ...result, job });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.get('/api/dev/observability/alerts', async (_req, res) => {
+    try {
+      const data = await getSystemAlerts();
+      return res.json({ success: true, ...data });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/dev/observability/alerts/mark-read', async (req, res) => {
+    try {
+      await markSystemAlertsRead(req.body?.alertId);
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/dev/observability/alert-config', async (req, res) => {
+    try {
+      const updated = await updateAlertConfig(req.body || {});
+      return res.json({ success: true, config: updated });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/dev/observability/alerts/test-email', async (req, res) => {
+    try {
+      const actor = String(req.body?.actor || 'Developer');
+      const alert = await emitMajorSystemAlert({
+        category: 'SYSTEM_MUTATION',
+        severity: 'info',
+        title: 'Test Developer System Alert',
+        message: `Verified automatic email notifications for major system changes. Triggered manually by ${actor}.`,
+        actorName: actor,
+        path: '/api/dev/observability/alerts/test-email',
+        forceEmail: true,
+      });
+      recordJobRun({
+        jobName: 'dev_test_alert',
+        triggeredBy: actor,
+        startedAt: new Date().toISOString(),
+        durationMs: 0,
+        outcome: alert.emailStatus === 'failed' ? 'failed' : 'success',
+        sentCount: alert.emailStatus === 'sent' ? 1 : 0,
+        simulatedCount: alert.emailStatus === 'simulated' ? 1 : 0,
+        skippedCount: alert.emailStatus === 'cooldown_skipped' ? 1 : 0,
+        failedCount: alert.emailStatus === 'failed' ? 1 : 0,
+        summary: `Test developer email status: ${alert.emailStatus}${alert.emailError ? ` (${alert.emailError})` : ''}`,
+      });
+      return res.json({ success: true, alert });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message });
+    }
+  });
+
+  app.post('/api/dev/observability/flush-buffers', (_req, res) => {
+    const result = flushVolatileBuffers();
+    return res.json({ success: true, ...result });
+  });
+
+  app.get('/api/dev/observability/env-readiness', (_req, res) => {
+    return res.json({ success: true, flags: getEnvReadinessFlags() });
   });
 
   // ----------------------------------------------------------------------------
@@ -2220,9 +2573,22 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.post(['/api/notes/process-reminders', '/api/notes/process-reminders/'], async (_req, res) => {
+  app.post(['/api/notes/process-reminders', '/api/notes/process-reminders/'], async (req, res) => {
+    const t0 = Date.now();
     try {
       const summary = await processDueNoteReminders();
+      recordJobRun({
+        jobName: 'notes_reminders',
+        triggeredBy: String(req.headers['x-user-email'] || 'Scheduler / User'),
+        startedAt: new Date(t0).toISOString(),
+        durationMs: Date.now() - t0,
+        outcome: summary.failedCount > 0 ? 'warning' : 'success',
+        sentCount: summary.sentCount,
+        simulatedCount: summary.simulatedCount,
+        skippedCount: summary.skippedCount,
+        failedCount: summary.failedCount,
+        summary: `Evaluated ${summary.evaluatedCount} note(s): ${summary.sentCount} sent, ${summary.simulatedCount} simulated, ${summary.skippedCount} skipped, ${summary.failedCount} failed.`,
+      });
       return res.json({ success: true, ...summary });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Failed processing note reminders' });

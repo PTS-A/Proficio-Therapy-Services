@@ -51,6 +51,8 @@ export interface UnifiedNoteItem {
   description: string;
   status: NoteStatus;
   reminderDate?: string | null; // YYYY-MM-DD
+  reminderTime?: string | null; // HH:MM (PST, default '09:00')
+  reminderRecipients?: string[]; // Emails to notify (defaults to creator)
   emailReminderEnabled: boolean;
   createdByUserId?: string;
   createdByName?: string;
@@ -152,6 +154,37 @@ function isMissingTableError(err: any): boolean {
   );
 }
 
+function isMissingOptionalNotesColumnError(err: any): boolean {
+  const msg = String(err?.message || err?.details || '').toLowerCase();
+  const code = String(err?.code || '');
+  return (
+    (code === '42703' || code === 'PGRST204') &&
+    (msg.includes('reminder_time') || msg.includes('reminder_recipients'))
+  );
+}
+
+export function normalizeReminderRecipients(list?: string[] | null, fallbackCreatorEmail?: string | null): string[] {
+  const out = new Set<string>();
+  for (const raw of list || []) {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (clean && clean.includes('@') && clean.includes('.')) out.add(clean);
+  }
+  if (out.size === 0 && fallbackCreatorEmail) {
+    const c = String(fallbackCreatorEmail).trim().toLowerCase();
+    if (c && c.includes('@') && c.includes('.')) out.add(c);
+  }
+  return Array.from(out);
+}
+
+export function normalizeReminderTimeHHMM(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  const m = s.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return '09:00';
+  const h = Math.max(0, Math.min(23, parseInt(m[1], 10)));
+  const min = Math.max(0, Math.min(59, parseInt(m[2], 10)));
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
 function safeTimestampIso(val?: string | null): string {
   if (!val) return new Date().toISOString();
   const parsed = Date.parse(val);
@@ -225,8 +258,13 @@ export async function fetchNotes(): Promise<UnifiedNoteItem[]> {
           logsByNote.set(l.noteId, list);
         }
         return notes
-          .map((n) => ({
+          .map((n: any) => ({
             ...n,
+            reminderTime: normalizeReminderTimeHHMM(n.reminderTime || n.reminder_time || '09:00'),
+            reminderRecipients: normalizeReminderRecipients(
+              n.reminderRecipients || n.reminder_recipients,
+              n.createdByEmail || n.created_by_email
+            ),
             assignments: Array.isArray(n.assignments) ? n.assignments : [],
             reminderLogs: logsByNote.get(n.id) || n.reminderLogs || [],
           }))
@@ -276,6 +314,11 @@ export async function fetchNotes(): Promise<UnifiedNoteItem[]> {
       description: n.description || '',
       status: n.status,
       reminderDate: n.reminder_date || null,
+      reminderTime: normalizeReminderTimeHHMM(n.reminder_time || n.reminderTime || '09:00'),
+      reminderRecipients: normalizeReminderRecipients(
+        n.reminder_recipients || n.reminderRecipients,
+        n.created_by_email || n.createdByEmail
+      ),
       emailReminderEnabled: Boolean(n.email_reminder_enabled),
       createdByUserId: n.created_by_user_id || undefined,
       createdByName: n.created_by_name || undefined,
@@ -302,10 +345,14 @@ export async function saveNote(
   const nowIso = new Date().toISOString();
   const isNew = !note.id;
   const noteId = note.id || `note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const normalizedTime = normalizeReminderTimeHHMM(note.reminderTime || '09:00');
+  const normalizedRecipients = normalizeReminderRecipients(note.reminderRecipients, note.createdByEmail);
   const fullNote: UnifiedNoteItem = {
     ...note,
     id: noteId,
     reminderDate: note.reminderDate ? toComparableDateKey(note.reminderDate) || null : null,
+    reminderTime: normalizedTime,
+    reminderRecipients: normalizedRecipients,
     createdAt: note.createdAt || nowIso,
     updatedAt: nowIso,
     assignments: (note.assignments || []).map((a, idx) => ({
@@ -317,25 +364,38 @@ export async function saveNote(
   };
 
   if (supabase) {
-    const { error } = await supabase.from('notes').upsert(
-      {
-        id: fullNote.id,
-        scope: fullNote.scope,
-        title: fullNote.title,
-        description: fullNote.description,
-        status: fullNote.status,
-        reminder_date: fullNote.reminderDate || null,
-        email_reminder_enabled: fullNote.emailReminderEnabled,
-        created_by_user_id: fullNote.createdByUserId || null,
-        created_by_name: fullNote.createdByName || null,
-        created_by_email: fullNote.createdByEmail || null,
-        completed_at: fullNote.completedAt || null,
-        completed_by: fullNote.completedBy || null,
-        created_at: fullNote.createdAt,
-        updated_at: fullNote.updatedAt,
-      },
-      { onConflict: 'id' }
-    );
+    const baseRow: Record<string, any> = {
+      id: fullNote.id,
+      scope: fullNote.scope,
+      title: fullNote.title,
+      description: fullNote.description,
+      status: fullNote.status,
+      reminder_date: fullNote.reminderDate || null,
+      email_reminder_enabled: fullNote.emailReminderEnabled,
+      created_by_user_id: fullNote.createdByUserId || null,
+      created_by_name: fullNote.createdByName || null,
+      created_by_email: fullNote.createdByEmail || null,
+      completed_at: fullNote.completedAt || null,
+      completed_by: fullNote.completedBy || null,
+      created_at: fullNote.createdAt,
+      updated_at: fullNote.updatedAt,
+    };
+
+    let { error } = await supabase
+      .from('notes')
+      .upsert(
+        {
+          ...baseRow,
+          reminder_time: normalizedTime,
+          reminder_recipients: normalizedRecipients,
+        },
+        { onConflict: 'id' }
+      );
+
+    if (error && isMissingOptionalNotesColumnError(error)) {
+      const retry = await supabase.from('notes').upsert(baseRow, { onConflict: 'id' });
+      error = retry.error;
+    }
 
     if (error && isMissingTableError(error)) {
       const existing = await readSystemConfigArray<UnifiedNoteItem>(FALLBACK_NOTES_KEY);
@@ -369,7 +429,7 @@ export async function saveNote(
   await recordActivityEvent({
     activityType: isNew ? 'NOTE_CREATED' : 'NOTE_UPDATED',
     moduleSource: 'Notes',
-    description: `${isNew ? 'Created' : 'Updated'} ${fullNote.scope} note: "${fullNote.title}"${fullNote.reminderDate ? ` (Reminder: ${fullNote.reminderDate})` : ''}`,
+    description: `${isNew ? 'Created' : 'Updated'} ${fullNote.scope} note: "${fullNote.title}"${fullNote.reminderDate ? ` (Reminder: ${fullNote.reminderDate} at ${normalizedTime} PST)` : ''}`,
     authorName: fullNote.createdByName || 'Credentialing Staff',
     authorEmail: fullNote.createdByEmail,
     recordRefType: 'note',

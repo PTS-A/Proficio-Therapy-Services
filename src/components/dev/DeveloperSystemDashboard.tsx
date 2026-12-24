@@ -1,704 +1,1003 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Users, 
-  Activity, 
-  Server, 
-  AlertTriangle, 
-  CheckCircle2, 
-  Clock, 
-  RefreshCw, 
-  Radio, 
-  Terminal, 
-  ShieldAlert, 
-  Cpu, 
-  Database, 
-  Flame, 
-  Globe, 
-  ExternalLink, 
-  Search, 
-  Layers, 
-  Eye, 
-  Check, 
-  X, 
-  ChevronRight, 
-  Bug, 
-  Key, 
-  ShieldCheck,
-  Zap,
-  Play
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  Bell,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
+  Database,
+  Mail,
+  Play,
+  RefreshCw,
+  Search,
+  Send,
+  Server,
+  ShieldAlert,
+  Terminal,
+  Trash2,
+  Users,
+  X,
 } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  Legend,
+  Cell,
+} from 'recharts';
 import { useCredentialing } from '../../context/CredentialingContext';
-import { 
-  telemetry, 
-  OnlineUserSession, 
-  SystemHealthData, 
-  ActivityFeedItem, 
-  TelemetryErrorItem 
+import {
+  telemetry,
+  OnlineUserSession,
+  SystemHealthData,
 } from '../../services/telemetryService';
+import { formatDateTimeMMDDYYYY } from '../../utils/dateFormat';
 
-interface DeveloperSystemDashboardProps {}
+type ObsTab =
+  | 'overview'
+  | 'logins'
+  | 'api'
+  | 'schema'
+  | 'jobs'
+  | 'errors'
+  | 'alerts';
 
-type DevDashboardTab = 'overview' | 'users' | 'activity' | 'health' | 'errors';
+interface EndpointStat {
+  key: string;
+  method: string;
+  path: string;
+  count: number;
+  errorCount: number;
+  slowCount: number;
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  maxMs: number;
+  lastStatus: number;
+  lastSeen: string;
+}
 
-export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> = () => {
-  const { currentAccount, accounts, users: rosterUsers } = useCredentialing();
+interface SlowSample {
+  id: string;
+  timestamp: string;
+  method: string;
+  path: string;
+  statusCode: number;
+  durationMs: number;
+  userEmail: string;
+}
 
-  const [activeTab, setActiveTab] = useState<DevDashboardTab>('overview');
+interface TableHealth {
+  tableName: string;
+  status: 'OK' | 'MISSING_TABLE' | 'SCHEMA_DRIFT' | 'ERROR';
+  rowCount: number | null;
+  latencyMs: number;
+  missingColumns: string[];
+  errorMessage?: string;
+  recommendedSql?: string;
+}
+
+interface ErrorGroup {
+  fingerprint: string;
+  severity: 'CRITICAL' | 'ERROR' | 'WARNING';
+  source: 'server' | 'client' | 'http';
+  message: string;
+  path: string;
+  statusCode?: number;
+  sampleStack: string;
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+  lastUserEmail: string;
+  resolved: boolean;
+  resolvedBy?: string;
+}
+
+interface LoginEvent {
+  id: string;
+  timestamp: string;
+  pstDateKey: string;
+  pstHour: number;
+  eventType: 'LOGIN' | 'LOGIN_FAILED' | 'ACTION' | 'SECURITY' | 'SYSTEM';
+  category: string;
+  email: string;
+  name: string;
+  action: string;
+  method?: string;
+  path?: string;
+  statusCode?: number;
+  ip?: string;
+}
+
+interface LoginAnalytics {
+  events: LoginEvent[];
+  loginsByHour: Array<{ hour: string; logins: number; actions: number; failed: number }>;
+  actionsByUser: Array<{ name: string; email: string; logins: number; actions: number; failed: number; lastSeen: string }>;
+  actionsByCategory: Array<{ category: string; count: number }>;
+  dailyTrend: Array<{ date: string; logins: number; actions: number; failed: number }>;
+}
+
+interface JobRun {
+  id: string;
+  jobName: string;
+  triggeredBy: string;
+  startedAt: string;
+  durationMs: number;
+  outcome: 'success' | 'warning' | 'failed';
+  sentCount: number;
+  simulatedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  summary: string;
+}
+
+interface ServerLog {
+  id: string;
+  timestamp: string;
+  level: 'info' | 'warn' | 'error';
+  scope: string;
+  message: string;
+}
+
+interface DevAlert {
+  id: string;
+  category: string;
+  severity: 'critical' | 'warning' | 'info';
+  title: string;
+  message: string;
+  actorEmail?: string;
+  actorName?: string;
+  path?: string;
+  timestamp: string;
+  read: boolean;
+  emailStatus: string;
+  emailError?: string;
+}
+
+interface DevAlertConfig {
+  enabled: boolean;
+  recipients: string[];
+  cooldownMinutes: number;
+  categories: Record<string, boolean>;
+  updatedAt: string;
+}
+
+interface EnvFlag {
+  key: string;
+  label: string;
+  configured: boolean;
+  impact: string;
+}
+
+interface ConfirmAction {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  danger?: boolean;
+  run: () => Promise<void>;
+}
+
+interface DeveloperSystemDashboardProps {
+  initialTab?: ObsTab;
+}
+
+const ALERT_CATEGORY_LABELS: Record<string, string> = {
+  CRITICAL_ERROR: 'Critical Errors (5xx / Crashes)',
+  AUTH_SECURITY: 'Failed Sign-Ins & Auth Alerts',
+  SCHEMA_DRIFT: 'Supabase Table / Column Drift',
+  ACCESS_ROLE_CHANGE: 'Access Approvals & Role Changes',
+  SYSTEM_MUTATION: 'Major System Mutations',
+  JOB_FAILURE: 'Reminder & Scheduler Job Failures',
+  MIGRATION: 'Database Migrations Applied',
+};
+
+const CAT_COLORS = ['#2B4C9D', '#0EA5E9', '#0D9488', '#6366F1', '#D97706', '#DC2626', '#7C3AED'];
+
+export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> = ({
+  initialTab = 'overview',
+}) => {
+  const { currentAccount, addToast } = useCredentialing();
+  const actorName = currentAccount?.name || currentAccount?.email || 'Developer';
+
+  const [activeTab, setActiveTab] = useState<ObsTab>(initialTab);
+  const [refreshSec, setRefreshSec] = useState<number>(10);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<string>('');
+
+  // Telemetry state
   const [onlineSessions, setOnlineSessions] = useState<OnlineUserSession[]>([]);
-  const [systemHealth, setSystemHealth] = useState<SystemHealthData | null>(null);
-  const [activityFeed, setActivityFeed] = useState<ActivityFeedItem[]>([]);
-  const [errorsList, setErrorsList] = useState<TelemetryErrorItem[]>([]);
-  const [unresolvedErrorCount, setUnresolvedErrorCount] = useState<number>(0);
-  const [criticalErrorCount, setCriticalErrorCount] = useState<number>(0);
-  
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
-  const [refreshIntervalSec, setRefreshIntervalSec] = useState<number>(3); // default 3s live polling
-  const [selectedError, setSelectedError] = useState<TelemetryErrorItem | null>(null);
-  const [activitySearch, setActivitySearch] = useState<string>('');
-  const [errorSeverityFilter, setErrorSeverityFilter] = useState<'ALL' | 'CRITICAL' | 'ERROR' | 'WARNING'>('ALL');
-  const [testErrorTriggering, setTestErrorTriggering] = useState<boolean>(false);
-  const [testSuccessMessage, setTestSuccessMessage] = useState<string | null>(null);
+  const [health, setHealth] = useState<(SystemHealthData & { metrics: SystemHealthData['metrics'] & { p95LatencyMs?: number } }) | null>(null);
+  const [endpoints, setEndpoints] = useState<EndpointStat[]>([]);
+  const [slowSamples, setSlowSamples] = useState<SlowSample[]>([]);
+  const [schemaTables, setSchemaTables] = useState<TableHealth[]>([]);
+  const [schemaMeta, setSchemaMeta] = useState<{ healthyCount: number; driftCount: number; missingCount: number; overallStatus: string; checkedAt: string } | null>(null);
+  const [loginData, setLoginData] = useState<LoginAnalytics>({
+    events: [],
+    loginsByHour: [],
+    actionsByUser: [],
+    actionsByCategory: [],
+    dailyTrend: [],
+  });
+  const [errorGroups, setErrorGroups] = useState<ErrorGroup[]>([]);
+  const [serverLogs, setServerLogs] = useState<ServerLog[]>([]);
+  const [jobRuns, setJobRuns] = useState<JobRun[]>([]);
+  const [alerts, setAlerts] = useState<DevAlert[]>([]);
+  const [unreadAlertCount, setUnreadAlertCount] = useState(0);
+  const [alertConfig, setAlertConfig] = useState<DevAlertConfig>({
+    enabled: true,
+    recipients: ['joel.reji@ageslearningsolutions.com'],
+    cooldownMinutes: 15,
+    categories: {},
+    updatedAt: '',
+  });
+  const [envFlags, setEnvFlags] = useState<EnvFlag[]>([]);
 
-  const timerRef = useRef<any>(null);
+  // Filters & UI state
+  const [loginSearch, setLoginSearch] = useState('');
+  const [loginTypeFilter, setLoginTypeFilter] = useState<'ALL' | 'LOGIN' | 'LOGIN_FAILED' | 'ACTION' | 'SECURITY'>('ALL');
+  const [apiSearch, setApiSearch] = useState('');
+  const [apiSlowOnly, setApiSlowOnly] = useState(false);
+  const [errorView, setErrorView] = useState<'groups' | 'logs'>('groups');
+  const [errorFilter, setErrorFilter] = useState<'UNRESOLVED' | 'ALL' | 'CRITICAL'>('UNRESOLVED');
+  const [logLevelFilter, setLogLevelFilter] = useState<'all' | 'info' | 'warn' | 'error'>('all');
+  const [logSearch, setLogSearch] = useState('');
+  const [expandedFingerprint, setExpandedFingerprint] = useState<string | null>(null);
+  const [newAlertEmail, setNewAlertEmail] = useState('');
+  const [isSavingConfig, setIsSavingConfig] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const [isRunningAction, setIsRunningAction] = useState(false);
 
-  // Load telemetry data from live backend
-  const fetchAllTelemetry = async (showRefreshIndicator = false) => {
-    if (showRefreshIndicator) setIsRefreshing(true);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const fetchCore = useCallback(async (withSpinner = false, includeSchema = false) => {
+    if (withSpinner) setIsRefreshing(true);
     try {
-      const [usersData, healthData, activities, errs] = await Promise.all([
+      const reqs: Promise<any>[] = [
         telemetry.fetchActiveUsers(),
         telemetry.fetchSystemHealth(),
-        telemetry.fetchActivityFeed(),
-        telemetry.fetchErrors(),
-      ]);
-
-      setOnlineSessions(usersData.users || []);
-      setSystemHealth(healthData);
-      setActivityFeed(activities || []);
-      setErrorsList(errs.errors || []);
-      setUnresolvedErrorCount(errs.unresolvedCount || 0);
-      setCriticalErrorCount(errs.criticalCount || 0);
-    } catch (e) {
-      console.warn('[Telemetry Fetch Warning]:', e);
-    } finally {
-      setIsLoading(false);
-      if (showRefreshIndicator) {
-        setTimeout(() => setIsRefreshing(false), 300);
+        fetch('/api/dev/observability/endpoints').then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/dev/observability/login-analytics').then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/dev/observability/error-groups').then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/dev/observability/logs').then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/dev/observability/jobs').then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/dev/observability/alerts').then((r) => (r.ok ? r.json() : null)),
+        fetch('/api/dev/observability/env-readiness').then((r) => (r.ok ? r.json() : null)),
+      ];
+      if (includeSchema) {
+        reqs.push(fetch('/api/dev/observability/schema-health').then((r) => (r.ok ? r.json() : null)));
       }
+
+      const [uRes, hRes, epRes, lRes, eRes, logRes, jRes, aRes, envRes, scRes] = await Promise.all(reqs);
+
+      if (uRes?.users) setOnlineSessions(uRes.users);
+      if (hRes) setHealth(hRes);
+      if (epRes?.success) {
+        setEndpoints(epRes.endpoints || []);
+        setSlowSamples(epRes.slowSamples || []);
+      }
+      if (lRes?.success) {
+        setLoginData({
+          events: lRes.events || [],
+          loginsByHour: lRes.loginsByHour || [],
+          actionsByUser: lRes.actionsByUser || [],
+          actionsByCategory: lRes.actionsByCategory || [],
+          dailyTrend: lRes.dailyTrend || [],
+        });
+      }
+      if (eRes?.success) setErrorGroups(eRes.groups || []);
+      if (logRes?.success) setServerLogs(logRes.logs || []);
+      if (jRes?.success) setJobRuns(jRes.runs || []);
+      if (aRes?.success) {
+        setAlerts(aRes.alerts || []);
+        setUnreadAlertCount(aRes.unreadCount || 0);
+        if (aRes.config) setAlertConfig(aRes.config);
+      }
+      if (envRes?.success) setEnvFlags(envRes.flags || []);
+      if (scRes?.success) {
+        setSchemaTables(scRes.tables || []);
+        setSchemaMeta({
+          healthyCount: scRes.healthyCount || 0,
+          driftCount: scRes.driftCount || 0,
+          missingCount: scRes.missingCount || 0,
+          overallStatus: scRes.overallStatus || 'HEALTHY',
+          checkedAt: scRes.checkedAt || new Date().toISOString(),
+        });
+      }
+      setLastUpdated(new Date().toISOString());
+    } catch {
+      // keep previous state cleanly
+    } finally {
+      if (withSpinner) setTimeout(() => setIsRefreshing(false), 250);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchAllTelemetry();
+    void fetchCore(true, true);
+  }, [fetchCore]);
 
-    if (refreshIntervalSec > 0) {
+  useEffect(() => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    if (refreshSec > 0) {
       timerRef.current = setInterval(() => {
-        fetchAllTelemetry(false);
-      }, refreshIntervalSec * 1000);
+        void fetchCore(false, false);
+      }, refreshSec * 1000);
     }
-
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [refreshIntervalSec]);
+  }, [refreshSec, fetchCore]);
 
-  // Handle resolving an error
-  const handleResolveError = async (id: string) => {
-    const ok = await telemetry.resolveError(id);
-    if (ok) {
-      setErrorsList(prev => prev.map(e => e.id === id ? { ...e, resolved: true } : e));
-      setUnresolvedErrorCount(prev => Math.max(0, prev - 1));
-      if (selectedError?.id === id) {
-        setSelectedError(prev => prev ? { ...prev, resolved: true } : null);
-      }
-    }
-  };
-
-  // Clear all resolved errors
-  const handleClearResolved = async () => {
-    await telemetry.clearResolvedErrors();
-    setErrorsList(prev => prev.filter(e => !e.resolved));
-  };
-
-  // Trigger test diagnostic error to verify live telemetry
-  const handleTriggerTestError = async () => {
-    setTestErrorTriggering(true);
-    setTestSuccessMessage(null);
+  // Execute confirmed diagnostic actions
+  const executeConfirm = async () => {
+    if (!confirmAction) return;
+    setIsRunningAction(true);
     try {
-      const ok = await telemetry.triggerDiagnosticTestError();
-      if (ok) {
-        setTestSuccessMessage('Diagnostic test error successfully dispatched and logged in real time.');
-        await fetchAllTelemetry(true);
-        setTimeout(() => setTestSuccessMessage(null), 4000);
-      }
+      await confirmAction.run();
+      await fetchCore(true, true);
     } finally {
-      setTestErrorTriggering(false);
+      setIsRunningAction(false);
+      setConfirmAction(null);
     }
   };
 
-  const filteredActivities = activityFeed.filter(a => {
-    if (!activitySearch) return true;
-    const q = activitySearch.toLowerCase();
-    return (
-      a.name.toLowerCase().includes(q) ||
-      a.email.toLowerCase().includes(q) ||
-      a.action.toLowerCase().includes(q) ||
-      (a.tab && a.tab.toLowerCase().includes(q))
-    );
-  });
+  const handleSaveAlertConfig = async (next: DevAlertConfig) => {
+    setIsSavingConfig(true);
+    try {
+      const res = await fetch('/api/dev/observability/alert-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(next),
+      });
+      const data = await res.json();
+      if (data?.success && data.config) {
+        setAlertConfig(data.config);
+        addToast('Developer email alert settings saved.', 'success');
+      } else {
+        addToast(data?.error || 'Could not save alert settings.', 'error');
+      }
+    } catch {
+      addToast('Failed saving alert settings.', 'error');
+    } finally {
+      setIsSavingConfig(false);
+    }
+  };
 
-  const filteredErrors = errorsList.filter(e => {
-    if (errorSeverityFilter !== 'ALL' && e.severity !== errorSeverityFilter) return false;
-    return true;
-  });
+  const handleAddAlertRecipient = () => {
+    const clean = newAlertEmail.trim().toLowerCase();
+    if (!clean || !clean.includes('@') || !clean.includes('.')) {
+      addToast('Enter a valid email address.', 'error');
+      return;
+    }
+    if (alertConfig.recipients.includes(clean)) {
+      setNewAlertEmail('');
+      return;
+    }
+    const next = { ...alertConfig, recipients: [...alertConfig.recipients, clean] };
+    setNewAlertEmail('');
+    void handleSaveAlertConfig(next);
+  };
 
-  const onlineCount = onlineSessions.filter(s => s.status === 'Online').length;
-  const idleCount = onlineSessions.filter(s => s.status === 'Idle').length;
+  const handleResolveGroup = async (fingerprint: string, resolved: boolean) => {
+    const res = await fetch('/api/dev/observability/error-groups/resolve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fingerprint, resolved, actor: actorName }),
+    });
+    if (res.ok) {
+      setErrorGroups((prev) =>
+        prev.map((g) => (g.fingerprint === fingerprint ? { ...g, resolved, resolvedBy: resolved ? actorName : undefined } : g))
+      );
+      addToast(resolved ? 'Error group resolved.' : 'Error group reopened.', 'success');
+    }
+  };
+
+  const handleMarkAlertsRead = async () => {
+    await fetch('/api/dev/observability/alerts/mark-read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    setAlerts((prev) => prev.map((a) => ({ ...a, read: true })));
+    setUnreadAlertCount(0);
+    addToast('All system alerts marked read.', 'success');
+  };
+
+  const handleCopySql = (sql: string) => {
+    navigator.clipboard?.writeText(sql).catch(() => {});
+    addToast('SQL fix copied to clipboard.', 'success');
+  };
+
+  const onlineCount = onlineSessions.filter((s) => s.status === 'Online').length;
+  const unresolvedErrorGroups = errorGroups.filter((g) => !g.resolved);
+  const dbService = health?.services?.find((s) => s.name.toLowerCase().includes('supabase'));
+
+  const filteredLogins = useMemo(() => {
+    const q = loginSearch.trim().toLowerCase();
+    return loginData.events.filter((ev) => {
+      if (loginTypeFilter !== 'ALL' && ev.eventType !== loginTypeFilter) return false;
+      if (!q) return true;
+      return (
+        ev.name.toLowerCase().includes(q) ||
+        ev.email.toLowerCase().includes(q) ||
+        ev.action.toLowerCase().includes(q) ||
+        (ev.path || '').toLowerCase().includes(q) ||
+        (ev.category || '').toLowerCase().includes(q)
+      );
+    });
+  }, [loginData.events, loginSearch, loginTypeFilter]);
+
+  const filteredEndpoints = useMemo(() => {
+    const q = apiSearch.trim().toLowerCase();
+    return endpoints.filter((ep) => {
+      if (apiSlowOnly && ep.slowCount === 0 && ep.p95Ms < 500) return false;
+      if (!q) return true;
+      return ep.path.toLowerCase().includes(q) || ep.method.toLowerCase().includes(q);
+    });
+  }, [endpoints, apiSearch, apiSlowOnly]);
+
+  const filteredErrors = useMemo(() => {
+    return errorGroups.filter((g) => {
+      if (errorFilter === 'UNRESOLVED' && g.resolved) return false;
+      if (errorFilter === 'CRITICAL' && g.severity !== 'CRITICAL') return false;
+      return true;
+    });
+  }, [errorGroups, errorFilter]);
+
+  const filteredLogs = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
+    return serverLogs.filter((l) => {
+      if (logLevelFilter !== 'all' && l.level !== logLevelFilter) return false;
+      if (!q) return true;
+      return l.message.toLowerCase().includes(q) || l.scope.toLowerCase().includes(q);
+    });
+  }, [serverLogs, logLevelFilter, logSearch]);
+
+  const tabs: Array<{ id: ObsTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }> = [
+    { id: 'overview', label: 'Overview', icon: Server },
+    { id: 'logins', label: 'Logins & Activity', icon: BarChart3 },
+    { id: 'api', label: 'API & Latency', icon: Activity },
+    { id: 'schema', label: 'DB & Schema', icon: Database, badge: (schemaMeta?.driftCount || 0) + (schemaMeta?.missingCount || 0) },
+    { id: 'jobs', label: 'Jobs & Email', icon: Play },
+    { id: 'errors', label: 'Errors & Logs', icon: ShieldAlert, badge: unresolvedErrorGroups.length },
+    { id: 'alerts', label: 'Alerts & Settings', icon: Bell, badge: unreadAlertCount },
+  ];
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-      {/* Top Header Card */}
-      <div className="bg-slate-900 text-white rounded-3xl p-6 sm:p-7 shadow-xl border border-slate-800 relative overflow-hidden">
-        {/* Glow backdrop decoration */}
-        <div className="absolute top-0 right-0 w-96 h-96 bg-blue-600/10 rounded-full blur-3xl pointer-events-none -mr-20 -mt-20"></div>
-        <div className="absolute bottom-0 left-1/3 w-80 h-80 bg-purple-600/10 rounded-full blur-3xl pointer-events-none"></div>
-
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center space-x-2.5 mb-1.5">
-              <span className="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                Developer Profile Only
-              </span>
-              <span className="flex items-center space-x-1 px-2.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                <span>Live Telemetry Active</span>
-              </span>
-            </div>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white flex items-center space-x-2.5">
-              <Terminal className="w-6 h-6 text-purple-400" />
-              <span>Developer System Observability</span>
-            </h1>
-            <p className="text-xs text-slate-400 mt-1 max-w-2xl leading-relaxed">
-              Real-time telemetry showing live online users, user activities, software health, response latencies, and uncaught exceptions. Zero mock data.
-            </p>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+      {/* Header Bar */}
+      <div className="bg-slate-900 text-white rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border border-slate-800">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <span className="font-semibold text-purple-300">Developer Observability</span>
+            <span aria-hidden="true">&middot;</span>
+            <span className={health?.status === 'DEGRADED' ? 'text-rose-400 font-semibold' : 'text-emerald-400 font-semibold'}>
+              {health?.status || 'PROBING'}
+            </span>
+            {lastUpdated && (
+              <>
+                <span aria-hidden="true">&middot;</span>
+                <span className="font-mono tabular-nums">Updated {formatDateTimeMMDDYYYY(lastUpdated)}</span>
+              </>
+            )}
           </div>
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight flex items-center gap-2">
+            <Terminal className="w-5 h-5 text-purple-400" />
+            <span>System Observability &amp; Alerting</span>
+          </h1>
+          <p className="text-xs text-slate-400 max-w-2xl">
+            Live login &amp; activity graphs, truthful database schema probes, API p95 latency, grouped errors, job logs, and automatic developer email alerts on major system changes.
+          </p>
+        </div>
 
-          {/* Action & Polling Controls */}
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {/* Live Polling Interval Selector */}
-            <div className="bg-slate-800/90 border border-slate-700/80 rounded-xl p-1 flex items-center space-x-1 text-xs">
-              <span className="text-[10px] text-slate-400 px-2 font-medium">Poll:</span>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="bg-slate-800 border border-slate-700 rounded-lg p-1 flex items-center gap-1 text-[11px] font-semibold">
+            <span className="text-slate-400 px-1.5">Poll</span>
+            {[3, 10, 30, 0].map((sec) => (
               <button
+                key={sec}
                 type="button"
-                onClick={() => setRefreshIntervalSec(1)}
-                className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                  refreshIntervalSec === 1 ? 'bg-purple-600 text-white shadow-xs' : 'text-slate-400 hover:text-white'
+                onClick={() => setRefreshSec(sec)}
+                className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                  refreshSec === sec ? 'bg-purple-600 text-white' : 'text-slate-300 hover:text-white'
                 }`}
               >
-                1s
+                {sec === 0 ? 'Pause' : `${sec}s`}
               </button>
-              <button
-                type="button"
-                onClick={() => setRefreshIntervalSec(3)}
-                className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                  refreshIntervalSec === 3 ? 'bg-purple-600 text-white shadow-xs' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                3s
-              </button>
-              <button
-                type="button"
-                onClick={() => setRefreshIntervalSec(10)}
-                className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                  refreshIntervalSec === 10 ? 'bg-purple-600 text-white shadow-xs' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                10s
-              </button>
-              <button
-                type="button"
-                onClick={() => setRefreshIntervalSec(0)}
-                className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                  refreshIntervalSec === 0 ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Pause
-              </button>
-            </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => void fetchCore(true, activeTab === 'schema' || activeTab === 'overview')}
+            disabled={isRefreshing}
+            className="h-9 px-3 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-purple-400' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
 
-            {/* Manual Refresh Button */}
+      {/* Sub-tab Segmented Navigation */}
+      <div className="flex items-center overflow-x-auto gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+        {tabs.map((t) => {
+          const Icon = t.icon;
+          const active = activeTab === t.id;
+          return (
             <button
+              key={t.id}
               type="button"
-              onClick={() => fetchAllTelemetry(true)}
-              disabled={isRefreshing}
-              className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl border border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
-              title="Refresh Telemetry Now"
+              onClick={() => setActiveTab(t.id)}
+              className={`px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                active ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-purple-400' : ''}`} />
-            </button>
-          </div>
-        </div>
-
-        {/* Diagnostic notification if present */}
-        {testSuccessMessage && (
-          <div className="mt-4 p-3 bg-emerald-950/80 border border-emerald-500/40 rounded-xl text-xs text-emerald-200 flex items-center space-x-2 animate-in fade-in duration-200">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>{testSuccessMessage}</span>
-          </div>
-        )}
-      </div>
-
-      {/* Real-Time KPI Metric Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1: Users Online Right Now */}
-        <div 
-          onClick={() => setActiveTab('users')}
-          className="bg-white p-5 rounded-2xl border border-slate-200 hover:border-emerald-400 hover:shadow-md transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Users Online Now</span>
-            <div className="p-2 bg-emerald-50 text-emerald-600 rounded-xl group-hover:bg-emerald-600 group-hover:text-white transition-colors">
-              <Users className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline space-x-2">
-            <span className="text-3xl font-bold text-slate-900 tracking-tight">{onlineCount}</span>
-            <span className="inline-flex items-center space-x-1 text-xs font-semibold text-emerald-600">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
-              <span>Active</span>
-            </span>
-          </div>
-          <div className="mt-1 flex items-center justify-between text-xs text-slate-500">
-            <span>{idleCount} idle ({onlineCount + idleCount} connected)</span>
-            <span className="text-[10px] font-mono text-slate-400">{onlineSessions.length} total sessions</span>
-          </div>
-        </div>
-
-        {/* Card 2: Software Working Status */}
-        <div 
-          onClick={() => setActiveTab('health')}
-          className="bg-white p-5 rounded-2xl border border-slate-200 hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Software Health</span>
-            <div className={`p-2 rounded-xl group-hover:text-white transition-colors ${
-              systemHealth?.status === 'OPERATIONAL' 
-                ? 'bg-blue-50 text-blue-600 group-hover:bg-blue-600' 
-                : 'bg-amber-50 text-amber-600 group-hover:bg-amber-600'
-            }`}>
-              <Server className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline space-x-2">
-            <span className={`text-2xl font-bold tracking-tight ${
-              systemHealth?.status === 'OPERATIONAL' ? 'text-emerald-700' : 'text-amber-700'
-            }`}>
-              {systemHealth?.status || 'OPERATIONAL'}
-            </span>
-          </div>
-          <div className="mt-1 flex items-center justify-between text-xs text-slate-500">
-            <span>Uptime: {systemHealth?.uptimeFormatted || 'Live'}</span>
-            <span className="text-[10px] font-mono text-emerald-600 font-semibold">100% Core Services</span>
-          </div>
-        </div>
-
-        {/* Card 3: Gateway Performance */}
-        <div 
-          onClick={() => setActiveTab('health')}
-          className="bg-white p-5 rounded-2xl border border-slate-200 hover:border-purple-400 hover:shadow-md transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">API Response Time</span>
-            <div className="p-2 bg-purple-50 text-purple-600 rounded-xl group-hover:bg-purple-600 group-hover:text-white transition-colors">
-              <Zap className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline space-x-2">
-            <span className="text-3xl font-bold text-slate-900 tracking-tight">
-              {systemHealth?.metrics?.averageLatencyMs ?? 12}
-            </span>
-            <span className="text-xs font-semibold text-slate-500">ms avg</span>
-          </div>
-          <div className="mt-1 flex items-center justify-between text-xs text-slate-500">
-            <span>{systemHealth?.metrics?.totalRequestsHandled ?? 0} API calls served</span>
-            <span className="text-[10px] font-mono text-slate-400">Error rate: {systemHealth?.metrics?.errorRatePct ?? 0}%</span>
-          </div>
-        </div>
-
-        {/* Card 4: Real-Time Exceptions & Errors */}
-        <div 
-          onClick={() => setActiveTab('errors')}
-          className={`bg-white p-5 rounded-2xl border transition-all cursor-pointer group ${
-            unresolvedErrorCount > 0 
-              ? 'border-rose-300 hover:border-rose-500 hover:shadow-md ring-1 ring-rose-100' 
-              : 'border-slate-200 hover:border-slate-300 hover:shadow-md'
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Unresolved Errors</span>
-            <div className={`p-2 rounded-xl group-hover:text-white transition-colors ${
-              unresolvedErrorCount > 0 
-                ? 'bg-rose-50 text-rose-600 group-hover:bg-rose-600' 
-                : 'bg-slate-100 text-slate-600 group-hover:bg-slate-700'
-            }`}>
-              <Bug className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline space-x-2">
-            <span className={`text-3xl font-bold tracking-tight ${
-              unresolvedErrorCount > 0 ? 'text-rose-600' : 'text-slate-900'
-            }`}>
-              {unresolvedErrorCount}
-            </span>
-            <span className="text-xs font-semibold text-slate-500">active</span>
-          </div>
-          <div className="mt-1 flex items-center justify-between text-xs text-slate-500">
-            <span>{criticalErrorCount} critical</span>
-            <span className="text-[10px] text-purple-600 font-semibold group-hover:underline">Inspect Logs &rarr;</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Navigation Tabs Bar */}
-      <div className="bg-white p-2 rounded-2xl border border-slate-200 flex flex-wrap items-center gap-1.5 shadow-2xs">
-        <button
-          type="button"
-          onClick={() => setActiveTab('overview')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition-all cursor-pointer ${
-            activeTab === 'overview'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Activity className="w-4 h-4" />
-          <span>Live Operations Overview</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('users')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition-all cursor-pointer ${
-            activeTab === 'users'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Users className="w-4 h-4" />
-          <span>Users Online &amp; Last Login ({onlineCount})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('activity')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition-all cursor-pointer ${
-            activeTab === 'activity'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Clock className="w-4 h-4" />
-          <span>Real-Time Activity Stream</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('health')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition-all cursor-pointer ${
-            activeTab === 'health'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Server className="w-4 h-4" />
-          <span>Services &amp; Infrastructure Health</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('errors')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition-all cursor-pointer ${
-            activeTab === 'errors'
-              ? 'bg-rose-600 text-white shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Bug className="w-4 h-4" />
-          <span>Error Console</span>
-          {unresolvedErrorCount > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-white text-rose-700">
-              {unresolvedErrorCount}
-            </span>
-          )}
-        </button>
-      </div>
-
-      {/* ========================================================================= */}
-      {/* TAB 1: OVERVIEW & MULTI-PANE DASHBOARD                                   */}
-      {/* ========================================================================= */}
-      {activeTab === 'overview' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Left Column (2 spans): Active Users & What They Are Doing */}
-          <div className="lg:col-span-2 space-y-6">
-            {/* Live Online Users Card */}
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center space-x-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                    <span>Live Users Online &bull; What They Are Doing</span>
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Real-time heartbeat sessions connected to this instance
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('users')}
-                  className="text-xs font-bold text-[#2B4C9D] hover:underline"
-                >
-                  View All Accounts &rarr;
-                </button>
-              </div>
-
-              {onlineSessions.length === 0 ? (
-                <div className="p-8 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200 text-slate-500 text-xs">
-                  <Users className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                  <p className="font-semibold">No external sessions detected</p>
-                  <p className="text-[11px] text-slate-400 mt-1">Current user ({currentAccount?.email}) active</p>
-                </div>
-              ) : (
-                <div className="divide-y divide-slate-100">
-                  {onlineSessions.map(session => (
-                    <div key={session.sessionId} className="py-3 flex items-start justify-between gap-3 text-xs">
-                      <div className="flex items-start space-x-3">
-                        <div className="w-9 h-9 rounded-full bg-purple-100 text-purple-700 font-bold flex items-center justify-center shrink-0 text-xs border border-purple-200">
-                          {session.name ? session.name.charAt(0).toUpperCase() : 'U'}
-                        </div>
-                        <div>
-                          <div className="flex items-center space-x-2">
-                            <span className="font-bold text-slate-900">{session.name}</span>
-                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                              session.status === 'Online' 
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' 
-                                : 'bg-amber-50 text-amber-700 border border-amber-200'
-                            }`}>
-                              {session.status} ({session.elapsedSeconds}s ago)
-                            </span>
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-slate-100 text-slate-600">
-                              {session.role}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 font-mono mt-0.5">{session.email}</p>
-                          <div className="mt-1 flex items-center space-x-2 text-[11px] text-slate-600 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200/60 inline-flex">
-                            <span className="font-semibold text-slate-700">Current Action:</span>
-                            <span className="text-[#2B4C9D] font-medium">{session.currentAction || `Viewing ${session.currentTab}`}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="text-right shrink-0 text-[11px] text-slate-400 font-mono">
-                        <div>Tab: <strong className="text-slate-700">{session.currentTab}</strong></div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">Session: {session.sessionDurationMinutes}m</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Live Chronological Activity Feed */}
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center space-x-2">
-                    <Activity className="w-4 h-4 text-purple-600" />
-                    <span>Real-Time User Actions Stream</span>
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">Chronological record of user navigations, clicks, and API mutations</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('activity')}
-                  className="text-xs font-bold text-[#2B4C9D] hover:underline"
-                >
-                  Expand Stream &rarr;
-                </button>
-              </div>
-
-              {activityFeed.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-400 bg-slate-50 rounded-xl">
-                  Waiting for user activity events...
-                </div>
-              ) : (
-                <div className="space-y-2.5 max-h-[360px] overflow-y-auto pr-1">
-                  {activityFeed.slice(0, 8).map(act => (
-                    <div key={act.id} className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-xl border border-slate-200/80 flex items-start justify-between gap-3 text-xs transition-colors">
-                      <div className="flex items-start space-x-2.5">
-                        <div className="w-2 h-2 rounded-full bg-blue-500 mt-1.5 shrink-0"></div>
-                        <div>
-                          <p className="font-bold text-slate-900">{act.action}</p>
-                          <p className="text-[11px] text-slate-500 mt-0.5">
-                            User: <strong className="text-slate-700">{act.name}</strong> ({act.email})
-                          </p>
-                        </div>
-                      </div>
-                      <div className="text-right shrink-0 text-[10px] text-slate-400 font-mono">
-                        {new Date(act.timestamp).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles' })} PST
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right Column (1 span): System Diagnostics & Live Health Monitor */}
-          <div className="space-y-6">
-            {/* System Diagnostics Card */}
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <h3 className="text-sm font-bold text-slate-900 flex items-center space-x-2">
-                  <Server className="w-4 h-4 text-emerald-600" />
-                  <span>Service Telemetry</span>
-                </h3>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  Healthy
+              <Icon className={`w-3.5 h-3.5 ${active ? 'text-purple-700' : 'text-slate-400'}`} />
+              <span>{t.label}</span>
+              {typeof t.badge === 'number' && t.badge > 0 && (
+                <span className="font-mono tabular-nums text-[10px] font-bold text-rose-700">
+                  ({t.badge})
                 </span>
-              </div>
+              )}
+            </button>
+          );
+        })}
+      </div>
 
-              <div className="space-y-3">
-                {(systemHealth?.services || []).map(svc => (
-                  <div key={svc.name} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
-                    <div>
-                      <p className="font-bold text-slate-800">{svc.name}</p>
-                      <p className="text-[10.5px] text-slate-500 mt-0.5">{svc.description}</p>
+      {/* ===================== 1. OVERVIEW & PROBES ===================== */}
+      {activeTab === 'overview' && (
+        <div className="space-y-5">
+          {/* Truthful KPI Row */}
+          <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+            {[
+              { label: 'Users Online', val: String(onlineCount), sub: `${onlineSessions.length} active session(s)`, tab: 'alerts' as ObsTab, accent: 'text-emerald-700' },
+              { label: 'API Requests', val: String(health?.metrics?.totalRequestsHandled ?? 0), sub: `${health?.metrics?.errorRatePct ?? 0}% error rate`, tab: 'api' as ObsTab, accent: 'text-slate-900' },
+              { label: 'Avg / p95 Latency', val: `${health?.metrics?.averageLatencyMs ?? 0} / ${health?.metrics?.p95LatencyMs ?? 0} ms`, sub: 'Live HTTP gateway', tab: 'api' as ObsTab, accent: 'text-[#2B4C9D]' },
+              { label: 'Supabase Ping', val: dbService?.status === 'OPERATIONAL' ? `${dbService.latencyMs} ms` : dbService?.status || '—', sub: `${schemaMeta?.healthyCount ?? 0}/${schemaTables.length || 0} tables OK`, tab: 'schema' as ObsTab, accent: dbService?.status === 'OPERATIONAL' ? 'text-emerald-700' : 'text-rose-700' },
+              { label: 'Error Groups', val: String(unresolvedErrorGroups.length), sub: 'Unresolved fingerprints', tab: 'errors' as ObsTab, accent: unresolvedErrorGroups.length > 0 ? 'text-rose-700' : 'text-emerald-700' },
+              { label: 'Dev Alerts Unread', val: String(unreadAlertCount), sub: alertConfig.enabled ? 'Emails ON' : 'Emails OFF', tab: 'alerts' as ObsTab, accent: unreadAlertCount > 0 ? 'text-amber-700' : 'text-slate-700' },
+            ].map((k) => (
+              <button
+                key={k.label}
+                type="button"
+                onClick={() => setActiveTab(k.tab)}
+                className="text-left bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-4 transition-colors cursor-pointer"
+              >
+                <p className="text-[11px] font-semibold text-slate-500">{k.label}</p>
+                <p className={`text-lg font-bold font-mono tabular-nums mt-1 ${k.accent}`}>{k.val}</p>
+                <p className="text-[11px] text-slate-400 mt-0.5 truncate">{k.sub}</p>
+              </button>
+            ))}
+          </div>
+
+          {/* Quick Diagnostic Actions */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <h2 className="text-xs font-bold uppercase tracking-wide text-slate-700">Safe Diagnostic Actions</h2>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setConfirmAction({
+                    title: 'Re-Verify Supabase Schema',
+                    description: 'Checks live row counts and required columns across core tables (including notes.reminder_time and notes.reminder_recipients). Read-only.',
+                    confirmLabel: 'Run Schema Check',
+                    run: async () => {
+                      await fetch('/api/dev/observability/jobs/run-schema-check', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ actor: actorName }),
+                      });
+                      addToast('Schema verification complete.', 'success');
+                    },
+                  })
+                }
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                Verify DB Schema
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setConfirmAction({
+                    title: 'Force-Check Due Notes Reminders',
+                    description: 'Evaluates all pending Notes reminders whose scheduled PST date & time have arrived and dispatches deduplicated emails to configured recipients.',
+                    confirmLabel: 'Run Reminder Check',
+                    run: async () => {
+                      const r = await fetch('/api/dev/observability/jobs/run-notes-reminders', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ actor: actorName }),
+                      });
+                      const d = await r.json();
+                      addToast(`Reminder check: ${d.sentCount || 0} sent, ${d.simulatedCount || 0} simulated, ${d.failedCount || 0} failed.`, 'success');
+                    },
+                  })
+                }
+                className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                Check Due Reminders
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setConfirmAction({
+                    title: 'Send Test Developer Alert Email',
+                    description: `Sends a test major-change alert email to: ${alertConfig.recipients.join(', ')}.`,
+                    confirmLabel: 'Send Test Email',
+                    run: async () => {
+                      const r = await fetch('/api/dev/observability/alerts/test-email', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ actor: actorName }),
+                      });
+                      const d = await r.json();
+                      addToast(`Test alert status: ${d?.alert?.emailStatus || 'done'}.`, 'info');
+                    },
+                  })
+                }
+                className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                Send Test Alert Email
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setConfirmAction({
+                    title: 'Flush Volatile Buffers',
+                    description: 'Clears in-memory endpoint timing samples, rolling server logs, and alert cooldown timers. Persisted Supabase records remain untouched.',
+                    confirmLabel: 'Flush Buffers',
+                    danger: true,
+                    run: async () => {
+                      await fetch('/api/dev/observability/flush-buffers', { method: 'POST' });
+                      addToast('Volatile telemetry buffers flushed.', 'info');
+                    },
+                  })
+                }
+                className="px-3.5 py-2 bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                Flush Live Buffers
+              </button>
+            </div>
+          </div>
+
+          {/* Real Subsystems + Env Readiness */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-700">
+                Live Subsystem Probes
+              </div>
+              <div className="divide-y divide-slate-100">
+                {(health?.services || []).map((svc) => (
+                  <div key={svc.name} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900">{svc.name}</p>
+                      <p className="text-[11px] text-slate-500 truncate">{svc.description}</p>
                     </div>
-                    <div className="text-right shrink-0 pl-2">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                    <div className="text-right shrink-0 font-mono tabular-nums">
+                      <span
+                        className={`font-bold text-[11px] ${
+                          svc.status === 'OPERATIONAL'
+                            ? 'text-emerald-700'
+                            : svc.status === 'DEGRADED'
+                            ? 'text-amber-700'
+                            : 'text-rose-700'
+                        }`}
+                      >
                         {svc.status}
                       </span>
-                      <p className="text-[10px] font-mono text-slate-400 mt-1">{svc.latencyMs}ms</p>
+                      {svc.latencyMs > 0 && <p className="text-[10px] text-slate-400">{svc.latencyMs} ms</p>}
                     </div>
                   </div>
                 ))}
               </div>
-
-              {/* Node.js Runtime Memory */}
-              <div className="pt-2 border-t border-slate-100 space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Node.js Memory (RSS):</span>
-                  <span className="font-mono font-bold text-slate-800">{systemHealth?.memory?.rssMb ?? 0} MB</span>
-                </div>
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Heap Used:</span>
-                  <span className="font-mono font-bold text-slate-800">{systemHealth?.memory?.heapUsedMb ?? 0} MB</span>
-                </div>
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Uptime:</span>
-                  <span className="font-mono font-bold text-slate-800">{systemHealth?.uptimeFormatted || 'Live'}</span>
-                </div>
-              </div>
             </div>
 
-            {/* Test Diagnostic Tool Card */}
-            <div className="bg-purple-50/70 rounded-2xl border border-purple-200 p-5 space-y-3">
-              <div className="flex items-center space-x-2">
-                <Zap className="w-4 h-4 text-purple-700" />
-                <h4 className="text-xs font-bold text-purple-950">Diagnostic Error Simulation</h4>
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-700">
+                Environment Readiness (Keys Never Exposed)
               </div>
-              <p className="text-[11px] text-purple-800 leading-relaxed">
-                Send a real diagnostic test event through the live error capture pipeline to verify zero-latency reporting.
-              </p>
-              <button
-                type="button"
-                onClick={handleTriggerTestError}
-                disabled={testErrorTriggering}
-                className="w-full py-2 px-3 bg-purple-700 hover:bg-purple-800 active:bg-purple-900 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 transition-colors cursor-pointer disabled:opacity-60 shadow-xs"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>{testErrorTriggering ? 'Dispatched...' : 'Trigger Real Test Error'}</span>
-              </button>
+              <div className="divide-y divide-slate-100">
+                {envFlags.map((f) => (
+                  <div key={f.key} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
+                    <div>
+                      <p className="font-semibold text-slate-900">{f.label}</p>
+                      <p className="text-[11px] text-slate-500">{f.impact}</p>
+                    </div>
+                    <span className={`font-mono text-[11px] font-bold shrink-0 ${f.configured ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {f.configured ? 'SET' : 'MISSING'}
+                    </span>
+                  </div>
+                ))}
+                <div className="px-4 py-3 flex items-center justify-between text-xs text-slate-600 font-mono tabular-nums">
+                  <span>Server Uptime &middot; Memory (RSS / Heap)</span>
+                  <span>
+                    {health?.uptimeFormatted || '—'} &middot; {health?.memory?.rssMb ?? 0} / {health?.memory?.heapUsedMb ?? 0} MB
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* TAB 2: USERS ONLINE & LAST LOGIN DIRECTORY                                */}
-      {/* ========================================================================= */}
-      {activeTab === 'users' && (
-        <div className="space-y-6">
-          {/* Active Online Presence Table */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+      {/* ===================== 2. LOGINS & ACTIVITY GRAPHS ===================== */}
+      {activeTab === 'logins' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Hourly Logins & Actions */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
               <div>
-                <h3 className="text-base font-bold text-slate-900 flex items-center space-x-2">
-                  <Users className="w-5 h-5 text-emerald-600" />
-                  <span>Real-Time Online Presence &bull; Current Sessions</span>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                  Logins &amp; Actions by Hour (PST)
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Live connected clients transmitting periodic heartbeats
-                </p>
+                <p className="text-[11px] text-slate-500">Shows peak sign-in times and user activity volume</p>
               </div>
-              <span className="px-3 py-1 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                {onlineCount} Online &bull; {idleCount} Idle
-              </span>
+              <div className="h-60">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={loginData.loginsByHour}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="hour" tick={{ fontSize: 10 }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
+                    <Tooltip />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Bar dataKey="logins" fill="#16A34A" name="Logins" radius={[3, 3, 0, 0]} />
+                    <Bar dataKey="actions" fill="#2B4C9D" name="Actions" radius={[3, 3, 0, 0]} />
+                    <Bar dataKey="failed" fill="#DC2626" name="Failed Logins" radius={[3, 3, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
 
+            {/* 14-Day Trend */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                  Daily Login &amp; Action Trend
+                </h3>
+                <p className="text-[11px] text-slate-500">Persisted daily usage across the last 14 active days</p>
+              </div>
+              <div className="h-60">
+                {loginData.dailyTrend.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    Logins and actions will chart here as users interact with CREDORA.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={loginData.dailyTrend}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis dataKey="date" tick={{ fontSize: 10 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <Area type="monotone" dataKey="logins" stroke="#16A34A" fill="#16A34A" fillOpacity={0.18} name="Logins" />
+                      <Area type="monotone" dataKey="actions" stroke="#2B4C9D" fill="#2B4C9D" fillOpacity={0.15} name="Actions" />
+                      <Area type="monotone" dataKey="failed" stroke="#DC2626" fill="#DC2626" fillOpacity={0.18} name="Failed" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            {/* Who Did the Most Actions */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                  Activity by User
+                </h3>
+                <p className="text-[11px] text-slate-500">Who logged in and performed the most actions</p>
+              </div>
+              <div className="h-60">
+                {loginData.actionsByUser.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    No user activity recorded yet.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={loginData.actionsByUser.slice(0, 8)} layout="vertical" margin={{ left: 16 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10 }} />
+                      <YAxis type="category" dataKey="name" width={120} tick={{ fontSize: 10 }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <Bar dataKey="logins" stackId="a" fill="#16A34A" name="Logins" />
+                      <Bar dataKey="actions" stackId="a" fill="#2B4C9D" name="Actions" />
+                      <Bar dataKey="failed" stackId="a" fill="#DC2626" name="Failed" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            {/* By Module Category */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                  Actions by Module
+                </h3>
+                <p className="text-[11px] text-slate-500">Which areas of CREDORA are used most</p>
+              </div>
+              <div className="h-60">
+                {loginData.actionsByCategory.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    No module actions recorded yet.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={loginData.actionsByCategory}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis dataKey="category" tick={{ fontSize: 10 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
+                      <Tooltip />
+                      <Bar dataKey="count" radius={[4, 4, 0, 0]} name="Events">
+                        {loginData.actionsByCategory.map((_, idx) => (
+                          <Cell key={idx} fill={CAT_COLORS[idx % CAT_COLORS.length]} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Searchable Who Logged In & What They Did Table */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={loginSearch}
+                  onChange={(e) => setLoginSearch(e.target.value)}
+                  placeholder="Search by user name, email, action, or endpoint..."
+                  className="w-full h-9 pl-9 pr-3 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1 bg-slate-100 p-1 rounded-lg text-[11px] font-semibold">
+                {(['ALL', 'LOGIN', 'LOGIN_FAILED', 'ACTION', 'SECURITY'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setLoginTypeFilter(t)}
+                    className={`px-2.5 py-1 rounded cursor-pointer ${
+                      loginTypeFilter === t ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                    }`}
+                  >
+                    {t === 'LOGIN_FAILED' ? 'Failed' : t}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-500 font-bold">
-                    <th className="pb-3 px-3">Status</th>
-                    <th className="pb-3 px-3">User</th>
-                    <th className="pb-3 px-3">Role</th>
-                    <th className="pb-3 px-3">Current Tab</th>
-                    <th className="pb-3 px-3">Current Action</th>
-                    <th className="pb-3 px-3">Duration</th>
-                    <th className="pb-3 px-3">IP &bull; Client</th>
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                  <tr>
+                    <th className="py-2.5 px-4">Time (PST)</th>
+                    <th className="py-2.5 px-4">Type</th>
+                    <th className="py-2.5 px-4">User</th>
+                    <th className="py-2.5 px-4">What They Did</th>
+                    <th className="py-2.5 px-4">Module</th>
+                    <th className="py-2.5 px-4 text-right">Status / IP</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {onlineSessions.length === 0 ? (
+                  {filteredLogins.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-8 text-center text-slate-400">
-                        No active remote sessions detected. Current developer session active.
+                      <td colSpan={6} className="py-10 text-center text-slate-400">
+                        No matching login or user activity events recorded yet.
                       </td>
                     </tr>
                   ) : (
-                    onlineSessions.map(sess => (
-                      <tr key={sess.sessionId} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-3 px-3">
-                          <span className={`inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            sess.status === 'Online'
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-amber-50 text-amber-700 border border-amber-200'
-                          }`}>
-                            <span className={`w-1.5 h-1.5 rounded-full ${sess.status === 'Online' ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`}></span>
-                            <span>{sess.status}</span>
+                    filteredLogins.slice(0, 80).map((ev) => (
+                      <tr key={ev.id} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-4 whitespace-nowrap font-mono tabular-nums text-slate-500">
+                          {formatDateTimeMMDDYYYY(ev.timestamp)}
+                        </td>
+                        <td className="py-2.5 px-4 whitespace-nowrap font-semibold">
+                          <span
+                            className={
+                              ev.eventType === 'LOGIN'
+                                ? 'text-emerald-700'
+                                : ev.eventType === 'LOGIN_FAILED'
+                                ? 'text-rose-700'
+                                : ev.eventType === 'SECURITY'
+                                ? 'text-amber-700'
+                                : 'text-[#2B4C9D]'
+                            }
+                          >
+                            {ev.eventType}
                           </span>
                         </td>
-                        <td className="py-3 px-3">
-                          <div className="font-bold text-slate-900">{sess.name}</div>
-                          <div className="text-[11px] text-slate-500 font-mono">{sess.email}</div>
+                        <td className="py-2.5 px-4">
+                          <div className="font-semibold text-slate-900">{ev.name}</div>
+                          <div className="text-[11px] text-slate-400">{ev.email}</div>
                         </td>
-                        <td className="py-3 px-3">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700">
-                            {sess.role}
-                          </span>
+                        <td className="py-2.5 px-4 text-slate-700">{ev.action}</td>
+                        <td className="py-2.5 px-4 whitespace-nowrap text-slate-500">{ev.category}</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                          {ev.statusCode ? `${ev.statusCode} · ` : ''}
+                          {ev.ip || '—'}
                         </td>
-                        <td className="py-3 px-3">
-                          <span className="font-semibold text-slate-800">{sess.currentTab}</span>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== 3. API & LATENCY ===================== */}
+      {activeTab === 'api' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={apiSearch}
+                  onChange={(e) => setApiSearch(e.target.value)}
+                  placeholder="Filter endpoints by path or HTTP method..."
+                  className="w-full h-9 pl-9 pr-3 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                />
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={apiSlowOnly} onChange={(e) => setApiSlowOnly(e.target.checked)} />
+                <span>Slow only (&ge; 500ms)</span>
+              </label>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                  <tr>
+                    <th className="py-2.5 px-4">Endpoint</th>
+                    <th className="py-2.5 px-4 text-right">Requests</th>
+                    <th className="py-2.5 px-4 text-right">Errors</th>
+                    <th className="py-2.5 px-4 text-right">Avg (ms)</th>
+                    <th className="py-2.5 px-4 text-right">p50 (ms)</th>
+                    <th className="py-2.5 px-4 text-right">p95 (ms)</th>
+                    <th className="py-2.5 px-4 text-right">Max (ms)</th>
+                    <th className="py-2.5 px-4 text-right">Last Code</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                  {filteredEndpoints.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center font-sans text-slate-400">
+                        No API traffic samples collected yet. Interact with CREDORA to populate live endpoint latencies.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredEndpoints.map((ep) => (
+                      <tr key={ep.key} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-4 font-sans">
+                          <span className="font-mono font-bold text-[#2B4C9D] mr-2">{ep.method}</span>
+                          <span className="font-mono text-slate-800">{ep.path}</span>
                         </td>
-                        <td className="py-3 px-3 max-w-[200px] truncate text-[#2B4C9D] font-medium">
-                          {sess.currentAction || `Viewing ${sess.currentTab}`}
+                        <td className="py-2.5 px-4 text-right text-slate-800">{ep.count}</td>
+                        <td className={`py-2.5 px-4 text-right font-bold ${ep.errorCount > 0 ? 'text-rose-700' : 'text-slate-400'}`}>
+                          {ep.errorCount}
                         </td>
-                        <td className="py-3 px-3 text-slate-600 font-mono">
-                          {sess.sessionDurationMinutes}m
+                        <td className="py-2.5 px-4 text-right text-slate-700">{ep.avgMs}</td>
+                        <td className="py-2.5 px-4 text-right text-slate-700">{ep.p50Ms}</td>
+                        <td className={`py-2.5 px-4 text-right font-bold ${ep.p95Ms >= 500 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                          {ep.p95Ms}
                         </td>
-                        <td className="py-3 px-3 text-[11px] text-slate-400 font-mono">
-                          <div>{sess.ip}</div>
+                        <td className="py-2.5 px-4 text-right text-slate-500">{ep.maxMs}</td>
+                        <td className={`py-2.5 px-4 text-right font-bold ${ep.lastStatus >= 500 ? 'text-rose-700' : ep.lastStatus >= 400 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                          {ep.lastStatus}
                         </td>
                       </tr>
                     ))
@@ -708,74 +1007,601 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
             </div>
           </div>
 
-          {/* System Roster & Last Login History */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 flex items-center space-x-2">
-                  <Key className="w-5 h-5 text-purple-600" />
-                  <span>All Authorized System Users &bull; Last Login Registry</span>
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Authoritative company roster with verified last login timestamps and authentication methods
-                </p>
+          {slowSamples.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-700">
+                Recent Slow or Failed Request Samples ({slowSamples.length})
               </div>
-              <span className="px-3 py-1 rounded-xl text-xs font-bold bg-slate-100 text-slate-700">
-                {accounts.length} Roster Accounts
-              </span>
+              <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                {slowSamples.slice(0, 30).map((s) => (
+                  <div key={s.id} className="px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                    <div>
+                      <span className={s.statusCode >= 400 ? 'text-rose-700 font-bold' : 'text-amber-700 font-bold'}>
+                        {s.statusCode}
+                      </span>{' '}
+                      <span className="text-slate-800">{s.method} {s.path}</span>
+                      <span className="font-sans text-slate-400 ml-2">{s.userEmail}</span>
+                    </div>
+                    <span className="text-slate-600">{s.durationMs} ms &middot; {formatDateTimeMMDDYYYY(s.timestamp)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ===================== 4. DB & SCHEMA DRIFT ===================== */}
+      {activeTab === 'schema' && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                Supabase Table Health &amp; Schema Drift Check
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                {schemaMeta
+                  ? `${schemaMeta.healthyCount} healthy · ${schemaMeta.driftCount} drift · ${schemaMeta.missingCount} missing — checked ${formatDateTimeMMDDYYYY(schemaMeta.checkedAt)}`
+                  : 'Run verification to inspect live row counts and required columns.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void fetchCore(true, true)}
+              className="h-9 px-3.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>Re-Verify Schema</span>
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                <tr>
+                  <th className="py-2.5 px-4">Table</th>
+                  <th className="py-2.5 px-4">Status</th>
+                  <th className="py-2.5 px-4 text-right">Rows</th>
+                  <th className="py-2.5 px-4 text-right">Latency</th>
+                  <th className="py-2.5 px-4">Notes / Fix SQL</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {schemaTables.map((t) => (
+                  <tr key={t.tableName} className="hover:bg-slate-50/70 align-top">
+                    <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">{t.tableName}</td>
+                    <td className="py-2.5 px-4 whitespace-nowrap font-bold">
+                      <span
+                        className={
+                          t.status === 'OK'
+                            ? 'text-emerald-700'
+                            : t.status === 'SCHEMA_DRIFT'
+                            ? 'text-amber-700'
+                            : 'text-rose-700'
+                        }
+                      >
+                        {t.status}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                      {t.rowCount === null ? '—' : t.rowCount.toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500">{t.latencyMs} ms</td>
+                    <td className="py-2.5 px-4 text-slate-600">
+                      {t.status === 'OK' ? (
+                        <span className="text-slate-400">Nominal</span>
+                      ) : (
+                        <div className="space-y-1">
+                          <p className="text-rose-700 font-medium">{t.errorMessage}</p>
+                          {t.recommendedSql && (
+                            <div className="flex items-start gap-2 bg-slate-50 border border-slate-200 rounded p-2 font-mono text-[10px]">
+                              <code className="flex-1 whitespace-pre-wrap">{t.recommendedSql}</code>
+                              <button
+                                type="button"
+                                onClick={() => handleCopySql(t.recommendedSql!)}
+                                className="text-[#2B4C9D] hover:underline shrink-0 cursor-pointer flex items-center gap-1"
+                              >
+                                <Copy className="w-3 h-3" />
+                                <span>Copy</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== 5. JOBS & EMAIL QUEUE ===================== */}
+      {activeTab === 'jobs' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wide text-slate-800">Background Jobs &amp; Email Dispatch History</h2>
+              <p className="text-[11px] text-slate-500">Persisted ledger of Notes reminders, schema verifications, and alert dispatches.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setConfirmAction({
+                  title: 'Run Due Notes Reminders',
+                  description: 'Evaluates all due Notes reminder windows (PST) and sends emails to configured recipients.',
+                  confirmLabel: 'Run Now',
+                  run: async () => {
+                    const r = await fetch('/api/dev/observability/jobs/run-notes-reminders', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ actor: actorName }),
+                    });
+                    const d = await r.json();
+                    addToast(`Reminder run: ${d.sentCount || 0} sent, ${d.simulatedCount || 0} simulated.`, 'success');
+                  },
+                })
+              }
+              className="h-9 px-3.5 bg-[#2B4C9D] hover:bg-[#203a7a] text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>Run Notes Reminders</span>
+            </button>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                <tr>
+                  <th className="py-2.5 px-4">Started (PST)</th>
+                  <th className="py-2.5 px-4">Job</th>
+                  <th className="py-2.5 px-4">Outcome</th>
+                  <th className="py-2.5 px-4">Triggered By</th>
+                  <th className="py-2.5 px-4 text-right">Duration</th>
+                  <th className="py-2.5 px-4">Summary</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {jobRuns.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-slate-400">
+                      No job executions logged yet. Use the button above to run a manual check.
+                    </td>
+                  </tr>
+                ) : (
+                  jobRuns.map((j) => (
+                    <tr key={j.id} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 px-4 whitespace-nowrap font-mono tabular-nums text-slate-500">
+                        {formatDateTimeMMDDYYYY(j.startedAt)}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">{j.jobName}</td>
+                      <td className="py-2.5 px-4 font-bold uppercase text-[11px]">
+                        <span
+                          className={
+                            j.outcome === 'success'
+                              ? 'text-emerald-700'
+                              : j.outcome === 'warning'
+                              ? 'text-amber-700'
+                              : 'text-rose-700'
+                          }
+                        >
+                          {j.outcome}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600">{j.triggeredBy}</td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500">{j.durationMs} ms</td>
+                      <td className="py-2.5 px-4 text-slate-700">{j.summary}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== 6. ERRORS & SERVER LOGS ===================== */}
+      {activeTab === 'errors' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="inline-flex bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setErrorView('groups')}
+                className={`px-3 py-1.5 rounded-md cursor-pointer ${errorView === 'groups' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'}`}
+              >
+                Grouped Errors ({errorGroups.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setErrorView('logs')}
+                className={`px-3 py-1.5 rounded-md cursor-pointer ${errorView === 'logs' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'}`}
+              >
+                Server Logs ({serverLogs.length})
+              </button>
             </div>
 
+            {errorView === 'groups' && (
+              <div className="flex items-center gap-2">
+                {(['UNRESOLVED', 'ALL', 'CRITICAL'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setErrorFilter(f)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                      errorFilter === f ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmAction({
+                      title: 'Clear Resolved Error Groups',
+                      description: 'Permanently removes resolved error groups from the developer log.',
+                      confirmLabel: 'Clear Resolved',
+                      danger: true,
+                      run: async () => {
+                        await fetch('/api/dev/observability/error-groups/clear-resolved', { method: 'POST' });
+                        addToast('Resolved error groups cleared.', 'info');
+                      },
+                    })
+                  }
+                  className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-600 hover:text-rose-700 cursor-pointer flex items-center gap-1"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Clear Resolved</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {errorView === 'groups' ? (
+            <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+              {filteredErrors.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500">
+                  <CheckCircle2 className="w-7 h-7 text-emerald-500 mx-auto mb-2" />
+                  No matching error groups. System is running cleanly.
+                </div>
+              ) : (
+                filteredErrors.map((g) => {
+                  const isOpen = expandedFingerprint === g.fingerprint;
+                  return (
+                    <div key={g.fingerprint} className="p-4 space-y-2">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <span
+                              className={`font-bold ${
+                                g.severity === 'CRITICAL'
+                                  ? 'text-rose-700'
+                                  : g.severity === 'WARNING'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-700'
+                              }`}
+                            >
+                              {g.severity}
+                            </span>
+                            <span aria-hidden="true">&middot;</span>
+                            <span className="font-mono text-slate-500">{g.source}</span>
+                            <span aria-hidden="true">&middot;</span>
+                            <span className="font-mono font-bold text-slate-800 tabular-nums">{g.count}x</span>
+                            {g.resolved && (
+                              <>
+                                <span aria-hidden="true">&middot;</span>
+                                <span className="text-emerald-700 font-semibold">Resolved</span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-xs font-semibold text-slate-900 break-words">{g.message}</p>
+                          <p className="text-[11px] font-mono text-slate-500">
+                            {g.path} &middot; Last seen {formatDateTimeMMDDYYYY(g.lastSeen)} &middot; {g.lastUserEmail}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {g.sampleStack && (
+                            <button
+                              type="button"
+                              onClick={() => setExpandedFingerprint(isOpen ? null : g.fingerprint)}
+                              className="px-2.5 py-1 border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer flex items-center gap-1"
+                            >
+                              {isOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                              <span>Stack</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleResolveGroup(g.fingerprint, !g.resolved)}
+                            className={`px-2.5 py-1 border rounded-lg text-[11px] font-semibold cursor-pointer ${
+                              g.resolved
+                                ? 'bg-slate-50 border-slate-200 text-slate-700'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {g.resolved ? 'Reopen' : 'Resolve'}
+                          </button>
+                        </div>
+                      </div>
+                      {isOpen && g.sampleStack && (
+                        <pre className="p-3 bg-slate-950 text-slate-200 rounded-lg text-[10px] font-mono overflow-x-auto leading-relaxed">
+                          {g.sampleStack}
+                        </pre>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="p-3 border-b border-slate-200 flex flex-wrap gap-2 items-center">
+                <input
+                  type="text"
+                  value={logSearch}
+                  onChange={(e) => setLogSearch(e.target.value)}
+                  placeholder="Search rolling server logs..."
+                  className="flex-1 min-w-[200px] h-8 px-3 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                />
+                {(['all', 'info', 'warn', 'error'] as const).map((lv) => (
+                  <button
+                    key={lv}
+                    type="button"
+                    onClick={() => setLogLevelFilter(lv)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer uppercase ${
+                      logLevelFilter === lv ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {lv}
+                  </button>
+                ))}
+              </div>
+              <div className="bg-slate-950 text-slate-200 p-4 font-mono text-[11px] max-h-96 overflow-y-auto space-y-1.5">
+                {filteredLogs.length === 0 ? (
+                  <p className="text-slate-500">No server log entries matching filter.</p>
+                ) : (
+                  filteredLogs.map((l) => (
+                    <div key={l.id} className="leading-relaxed">
+                      <span className="text-slate-500">{formatDateTimeMMDDYYYY(l.timestamp)}</span>{' '}
+                      <span
+                        className={
+                          l.level === 'error' ? 'text-rose-400 font-bold' : l.level === 'warn' ? 'text-amber-400 font-bold' : 'text-sky-400'
+                        }
+                      >
+                        [{l.level.toUpperCase()}]
+                      </span>{' '}
+                      <span className="text-purple-300">({l.scope})</span> {l.message}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ===================== 7. ALERTS, EMAIL SETTINGS & SESSIONS ===================== */}
+      {activeTab === 'alerts' && (
+        <div className="space-y-4">
+          {/* Developer Email Alert Settings */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-[#2B4C9D]" />
+                  <span>Automatic Developer Email Alerts (Major System Changes)</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Automatically emails the developer when critical errors, failed logins, schema drift, migrations, or role/access changes occur (deduplicated with cooldown).
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={alertConfig.enabled}
+                  onChange={(e) => void handleSaveAlertConfig({ ...alertConfig, enabled: e.target.checked })}
+                />
+                <span>{alertConfig.enabled ? 'Alerts Enabled' : 'Alerts Paused'}</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">Developer Email Recipients</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {alertConfig.recipients.map((em) => (
+                    <span key={em} className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs">
+                      <span>{em}</span>
+                      {alertConfig.recipients.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSaveAlertConfig({
+                              ...alertConfig,
+                              recipients: alertConfig.recipients.filter((x) => x !== em),
+                            })
+                          }
+                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="email"
+                    value={newAlertEmail}
+                    onChange={(e) => setNewAlertEmail(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddAlertRecipient();
+                      }
+                    }}
+                    placeholder="Add developer email..."
+                    className="flex-1 h-9 px-3 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddAlertRecipient}
+                    disabled={isSavingConfig}
+                    className="h-9 px-3.5 bg-[#2B4C9D] text-white rounded-lg text-xs font-semibold cursor-pointer"
+                  >
+                    Add
+                  </button>
+                </div>
+                <div className="flex items-center gap-2 text-xs text-slate-600 pt-1">
+                  <Clock className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Cooldown per identical alert:</span>
+                  <select
+                    value={alertConfig.cooldownMinutes}
+                    onChange={(e) =>
+                      void handleSaveAlertConfig({ ...alertConfig, cooldownMinutes: Number(e.target.value) })
+                    }
+                    className="h-7 px-2 bg-slate-50 border border-slate-200 rounded text-xs font-mono"
+                  >
+                    {[5, 15, 30, 60, 120].map((m) => (
+                      <option key={m} value={m}>{m} min</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">Notify On Categories</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+                  {Object.entries(ALERT_CATEGORY_LABELS).map(([key, label]) => (
+                    <label key={key} className="flex items-center gap-2 cursor-pointer text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={alertConfig.categories[key] !== false}
+                        onChange={(e) =>
+                          void handleSaveAlertConfig({
+                            ...alertConfig,
+                            categories: { ...alertConfig.categories, [key]: e.target.checked },
+                          })
+                        }
+                      />
+                      <span className="truncate">{label}</span>
+                    </label>
+                  ))}
+                </div>
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmAction({
+                        title: 'Send Test Alert Email',
+                        description: `Dispatches a test alert email immediately to ${alertConfig.recipients.join(', ')}.`,
+                        confirmLabel: 'Send Test',
+                        run: async () => {
+                          const r = await fetch('/api/dev/observability/alerts/test-email', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ actor: actorName }),
+                          });
+                          const d = await r.json();
+                          addToast(`Test email status: ${d?.alert?.emailStatus || 'sent'}.`, 'success');
+                        },
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                  >
+                    <Send className="w-3 h-3" />
+                    <span>Send Test Alert Email</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* System Change Alerts Inbox */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                Major System Change Alerts ({alerts.length})
+              </span>
+              {unreadAlertCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleMarkAlertsRead()}
+                  className="text-xs font-semibold text-[#2B4C9D] hover:underline cursor-pointer flex items-center gap-1"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Mark all read</span>
+                </button>
+              )}
+            </div>
+            <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
+              {alerts.length === 0 ? (
+                <p className="p-8 text-center text-xs text-slate-400">
+                  No major system alerts logged yet.
+                </p>
+              ) : (
+                alerts.map((a) => (
+                  <div key={a.id} className={`px-4 py-3 text-xs space-y-0.5 ${a.read ? 'opacity-70' : 'bg-blue-50/30'}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className={`font-bold uppercase text-[10px] ${a.severity === 'critical' ? 'text-rose-700' : a.severity === 'warning' ? 'text-amber-700' : 'text-[#2B4C9D]'}`}>
+                          {a.severity}
+                        </span>
+                        <span className="font-bold text-slate-900">{a.title}</span>
+                      </div>
+                      <span className="font-mono text-[10px] text-slate-500">
+                        Email: {a.emailStatus} &middot; {formatDateTimeMMDDYYYY(a.timestamp)}
+                      </span>
+                    </div>
+                    <p className="text-slate-600">{a.message}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Active Sessions */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-700">
+              <Users className="w-3.5 h-3.5" />
+              <span>Live Active Sessions ({onlineSessions.length})</span>
+            </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-500 font-bold">
-                    <th className="pb-3 px-3">Account Name</th>
-                    <th className="pb-3 px-3">Corporate Email</th>
-                    <th className="pb-3 px-3">System Role</th>
-                    <th className="pb-3 px-3">Access Level</th>
-                    <th className="pb-3 px-3">Last Login Date</th>
-                    <th className="pb-3 px-3">Auth Provider</th>
-                    <th className="pb-3 px-3">Status</th>
+              <table className="w-full text-xs text-left">
+                <thead className="border-b border-slate-200 text-[11px] text-slate-500 uppercase">
+                  <tr>
+                    <th className="py-2 px-4">User</th>
+                    <th className="py-2 px-4">Status</th>
+                    <th className="py-2 px-4">Current Tab</th>
+                    <th className="py-2 px-4 text-right">Session Duration</th>
+                    <th className="py-2 px-4 text-right">IP</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {accounts.map(acc => {
-                    const isSessionLive = onlineSessions.some(s => s.email.toLowerCase() === acc.email.toLowerCase());
-                    return (
-                      <tr key={acc.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-3 px-3 font-bold text-slate-900 flex items-center space-x-2">
-                          <span>{acc.name}</span>
-                          {isSessionLive && (
-                            <span className="w-2 h-2 rounded-full bg-emerald-500" title="Currently Online"></span>
-                          )}
+                  {onlineSessions.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-6 text-center text-slate-400">No active heartbeat sessions.</td>
+                    </tr>
+                  ) : (
+                    onlineSessions.map((s) => (
+                      <tr key={s.sessionId}>
+                        <td className="py-2 px-4">
+                          <div className="font-semibold text-slate-900">{s.name}</div>
+                          <div className="text-[11px] text-slate-400">{s.email} &middot; {s.role}</div>
                         </td>
-                        <td className="py-3 px-3 font-mono text-slate-600">{acc.email}</td>
-                        <td className="py-3 px-3">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
-                            {acc.systemRole}
-                          </span>
+                        <td className={`py-2 px-4 font-bold ${s.status === 'Online' ? 'text-emerald-700' : s.status === 'Idle' ? 'text-amber-700' : 'text-slate-400'}`}>
+                          {s.status}
                         </td>
-                        <td className="py-3 px-3 font-semibold text-slate-700">{acc.accessLevel}</td>
-                        <td className="py-3 px-3 font-mono text-slate-600">
-                          {acc.lastLogin || '2026-10-05'}
+                        <td className="py-2 px-4 font-mono text-slate-600">{s.currentTab || '—'}</td>
+                        <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-600">
+                          {s.sessionDurationMinutes} min
                         </td>
-                        <td className="py-3 px-3">
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            acc.authProvider === 'google' 
-                              ? 'bg-blue-50 text-blue-700 border border-blue-200' 
-                              : 'bg-slate-100 text-slate-700'
-                          }`}>
-                            {acc.authProvider === 'google' ? 'Google SSO' : 'Corporate Credential'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            {acc.status || 'Active'}
-                          </span>
-                        </td>
+                        <td className="py-2 px-4 text-right font-mono text-slate-400">{s.ip || '—'}</td>
                       </tr>
-                    );
-                  })}
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -783,257 +1609,42 @@ export const DeveloperSystemDashboard: React.FC<DeveloperSystemDashboardProps> =
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* TAB 3: REAL-TIME ACTIVITY STREAM                                          */}
-      {/* ========================================================================= */}
-      {activeTab === 'activity' && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-            <div>
-              <h3 className="text-base font-bold text-slate-900 flex items-center space-x-2">
-                <Clock className="w-5 h-5 text-purple-600" />
-                <span>Real-Time Audit &bull; User Action Stream</span>
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">Live event stream of every user action recorded</p>
-            </div>
-
-            <div className="relative w-full sm:w-64">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                placeholder="Filter activities..."
-                value={activitySearch}
-                onChange={e => setActivitySearch(e.target.value)}
-                className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500"
-              />
-            </div>
-          </div>
-
-          <div className="divide-y divide-slate-100 max-h-[600px] overflow-y-auto">
-            {filteredActivities.length === 0 ? (
-              <div className="py-12 text-center text-xs text-slate-400">
-                No activity matching filter query.
-              </div>
-            ) : (
-              filteredActivities.map(item => (
-                <div key={item.id} className="py-3 px-2 hover:bg-slate-50/80 rounded-xl flex items-start justify-between gap-4 text-xs transition-colors">
-                  <div className="flex items-start space-x-3">
-                    <div className="w-2.5 h-2.5 rounded-full bg-purple-500 mt-1 shrink-0"></div>
-                    <div>
-                      <p className="font-bold text-slate-900">{item.action}</p>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                        <span>User: <strong className="text-slate-700">{item.name}</strong></span>
-                        <span>&bull;</span>
-                        <span className="font-mono">{item.email}</span>
-                        {item.tab && (
-                          <>
-                            <span>&bull;</span>
-                            <span className="text-purple-700 font-semibold">{item.tab}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="text-right shrink-0 text-[10px] text-slate-400 font-mono">
-                    <div>{new Date(item.timestamp).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles' })} PST</div>
-                    <div className="text-slate-300">{item.ip}</div>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB 4: SERVICES & INFRASTRUCTURE HEALTH                                   */}
-      {/* ========================================================================= */}
-      {activeTab === 'health' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {(systemHealth?.services || []).map(svc => (
-              <div key={svc.name} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-                <div className="flex items-start justify-between">
-                  <div className="p-2.5 bg-blue-50 text-blue-700 rounded-xl">
-                    <Server className="w-5 h-5" />
-                  </div>
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    {svc.status}
-                  </span>
-                </div>
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900">{svc.name}</h4>
-                  <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">{svc.description}</p>
-                </div>
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-400 font-mono">
-                  <span>Latency:</span>
-                  <span className="font-bold text-emerald-600">{svc.latencyMs} ms</span>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Node.js Host Metrics */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
-            <h3 className="text-base font-bold text-slate-900 flex items-center space-x-2">
-              <Cpu className="w-5 h-5 text-purple-600" />
-              <span>Node.js Host Runtime Metrics</span>
-            </h3>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 pt-2">
-              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-400">Memory RSS</span>
-                <p className="text-xl font-bold text-slate-900 mt-1 font-mono">{systemHealth?.memory?.rssMb ?? 0} MB</p>
-                <p className="text-[10px] text-slate-400 mt-0.5">Resident Set Size</p>
-              </div>
-
-              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-400">Heap Used</span>
-                <p className="text-xl font-bold text-slate-900 mt-1 font-mono">{systemHealth?.memory?.heapUsedMb ?? 0} MB</p>
-                <p className="text-[10px] text-slate-400 mt-0.5">V8 Heap Allocations</p>
-              </div>
-
-              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-400">Requests Handled</span>
-                <p className="text-xl font-bold text-slate-900 mt-1 font-mono">{systemHealth?.metrics?.totalRequestsHandled ?? 0}</p>
-                <p className="text-[10px] text-slate-400 mt-0.5">Total API Cycles</p>
-              </div>
-
-              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-400">System Platform</span>
-                <p className="text-sm font-bold text-slate-900 mt-1 truncate">{systemHealth?.serverPlatform || 'Linux (x64)'}</p>
-                <p className="text-[10px] text-slate-400 mt-0.5">Node Environment</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB 5: REAL-TIME ERROR & EXCEPTION CONSOLE                                 */}
-      {/* ========================================================================= */}
-      {activeTab === 'errors' && (
-        <div className="space-y-6">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+      {/* Confirmation Modal for Safe Diagnostic Actions */}
+      {confirmAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className={`w-5 h-5 shrink-0 mt-0.5 ${confirmAction.danger ? 'text-rose-600' : 'text-[#2B4C9D]'}`} />
               <div>
-                <h3 className="text-base font-bold text-slate-900 flex items-center space-x-2">
-                  <Bug className="w-5 h-5 text-rose-600" />
-                  <span>Real-Time Error &amp; Exception Console</span>
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Live capture of unhandled client exceptions, HTTP errors, and API rejections
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleTriggerTestError}
-                  disabled={testErrorTriggering}
-                  className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                >
-                  {testErrorTriggering ? 'Dispatched...' : 'Trigger Test Error'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClearResolved}
-                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                >
-                  Clear Resolved
-                </button>
+                <h3 className="text-sm font-bold text-slate-900">{confirmAction.title}</h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">{confirmAction.description}</p>
               </div>
             </div>
-
-            {/* Error Filters Bar */}
-            <div className="flex items-center space-x-2 text-xs">
-              <span className="text-slate-400 font-semibold">Filter:</span>
-              {(['ALL', 'CRITICAL', 'ERROR', 'WARNING'] as const).map(sev => (
-                <button
-                  key={sev}
-                  type="button"
-                  onClick={() => setErrorSeverityFilter(sev)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    errorSeverityFilter === sev
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  {sev}
-                </button>
-              ))}
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                disabled={isRunningAction}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void executeConfirm()}
+                disabled={isRunningAction}
+                className={`px-4 py-2 text-white rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                  confirmAction.danger ? 'bg-rose-600 hover:bg-rose-700' : 'bg-[#2B4C9D] hover:bg-[#203a7a]'
+                }`}
+              >
+                {isRunningAction ? 'Running...' : confirmAction.confirmLabel}
+              </button>
             </div>
-
-            {/* Errors List */}
-            {filteredErrors.length === 0 ? (
-              <div className="py-12 text-center text-xs text-slate-400 bg-slate-50 rounded-xl">
-                <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
-                <p className="font-bold text-slate-700">Zero Active Errors</p>
-                <p className="text-[11px] text-slate-400 mt-0.5">Software is running normally with zero unresolved exceptions.</p>
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100 max-h-[600px] overflow-y-auto">
-                {filteredErrors.map(err => (
-                  <div key={err.id} className="py-3.5 px-3 hover:bg-slate-50/80 rounded-xl flex items-start justify-between gap-4 text-xs transition-colors">
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center space-x-2">
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          err.severity === 'CRITICAL' 
-                            ? 'bg-rose-100 text-rose-800' 
-                            : err.severity === 'WARNING'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-rose-50 text-rose-700'
-                        }`}>
-                          {err.severity}
-                        </span>
-                        {err.resolved && (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            RESOLVED
-                          </span>
-                        )}
-                        <span className="text-slate-400 text-[10px] font-mono">
-                          {new Date(err.timestamp).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles' })} PST &bull; {err.path}
-                        </span>
-                      </div>
-                      <p className="font-bold text-slate-900 break-words">{err.message}</p>
-                      {err.userEmail && (
-                        <p className="text-[11px] text-slate-500">User: <span className="font-mono">{err.userEmail}</span></p>
-                      )}
-                      {err.stack && (
-                        <button
-                          type="button"
-                          onClick={() => setSelectedError(selectedError?.id === err.id ? null : err)}
-                          className="text-[11px] font-bold text-purple-700 hover:underline"
-                        >
-                          {selectedError?.id === err.id ? 'Hide Stack Trace' : 'Inspect Stack Trace'}
-                        </button>
-                      )}
-                      {selectedError?.id === err.id && (
-                        <pre className="p-3 bg-slate-900 text-slate-200 rounded-xl text-[10px] font-mono overflow-x-auto max-h-48 mt-2">
-                          {err.stack}
-                        </pre>
-                      )}
-                    </div>
-
-                    <div className="shrink-0 flex items-center space-x-2">
-                      {!err.resolved && (
-                        <button
-                          type="button"
-                          onClick={() => handleResolveError(err.id)}
-                          className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
-                        >
-                          Mark Resolved
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         </div>
       )}
     </div>
   );
 };
+
+export default DeveloperSystemDashboard;

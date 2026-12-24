@@ -420,6 +420,7 @@ const MainContent: React.FC = () => {
         onClose={() => setIsNotificationOpen(false)}
         onSelectRecord={handleSelectRecord}
         onSelectProvider={handleSelectProvider}
+        onOpenObservability={() => setActiveTab('developer')}
       />
 
       {/* New Application Intake Modal */}

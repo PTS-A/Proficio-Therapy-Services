@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS public.notes (
   description TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed')),
   reminder_date DATE,
+  reminder_time TEXT DEFAULT '09:00',
+  reminder_recipients TEXT[] DEFAULT '{}'::text[],
   email_reminder_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   created_by_user_id TEXT,
   created_by_name TEXT,
@@ -25,6 +27,9 @@ CREATE TABLE IF NOT EXISTS public.notes (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.notes ADD COLUMN IF NOT EXISTS reminder_time TEXT DEFAULT '09:00';
+ALTER TABLE public.notes ADD COLUMN IF NOT EXISTS reminder_recipients TEXT[] DEFAULT '{}'::text[];
 
 CREATE INDEX IF NOT EXISTS idx_notes_status ON public.notes (status);
 CREATE INDEX IF NOT EXISTS idx_notes_scope ON public.notes (scope);

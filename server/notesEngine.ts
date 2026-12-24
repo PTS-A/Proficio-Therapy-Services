@@ -14,6 +14,8 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
   getPstTodayKey,
+  getPstNowTimeHHMM,
+  normalizeHHMM,
   addDaysPstMMDDYYYY,
   toPstComparableDateKey,
   formatPstMMDDYYYY,
@@ -52,6 +54,8 @@ export interface UnifiedNoteRecord {
   description: string;
   status: NoteStatus;
   reminderDate?: string | null; // YYYY-MM-DD
+  reminderTime?: string | null; // HH:MM (PST, default '09:00')
+  reminderRecipients?: string[]; // Emails to notify (defaults to creator)
   emailReminderEnabled: boolean;
   createdByUserId?: string;
   createdByName?: string;
@@ -198,8 +202,18 @@ export async function listAllNotes(): Promise<UnifiedNoteRecord[]> {
           list.push(l);
           logsByNote.set(l.noteId, list);
         }
-        return (Array.isArray(rawNotes) ? rawNotes : []).map((n) => ({
+        return (Array.isArray(rawNotes) ? rawNotes : []).map((n: any) => ({
           ...n,
+          reminderTime: normalizeHHMM(n.reminderTime || n.reminder_time || '09:00'),
+          reminderRecipients: Array.isArray(n.reminderRecipients || n.reminder_recipients)
+            ? Array.from(
+                new Set(
+                  (n.reminderRecipients || n.reminder_recipients)
+                    .map((e: any) => String(e || '').trim().toLowerCase())
+                    .filter((e: string) => e.includes('@'))
+                )
+              )
+            : [],
           assignments: Array.isArray(n.assignments) ? n.assignments : [],
           reminderLogs: logsByNote.get(n.id) || n.reminderLogs || [],
         }));
@@ -248,6 +262,16 @@ export async function listAllNotes(): Promise<UnifiedNoteRecord[]> {
       description: n.description || '',
       status: n.status,
       reminderDate: n.reminder_date || null,
+      reminderTime: normalizeHHMM(n.reminder_time || n.reminderTime || '09:00'),
+      reminderRecipients: Array.isArray(n.reminder_recipients || n.reminderRecipients)
+        ? Array.from(
+            new Set(
+              (n.reminder_recipients || n.reminderRecipients)
+                .map((e: any) => String(e || '').trim().toLowerCase())
+                .filter((e: string) => e.includes('@'))
+            )
+          )
+        : [],
       emailReminderEnabled: Boolean(n.email_reminder_enabled),
       createdByUserId: n.created_by_user_id || undefined,
       createdByName: n.created_by_name || undefined,
@@ -326,6 +350,7 @@ export async function processDueNoteReminders(): Promise<{
   const notes = await listAllNotes();
   const eligibleRecipients = await getEligibleCredentialingRecipients();
   const todayPstKey = getPstTodayKey();
+  const currentPstHHMM = getPstNowTimeHHMM();
   const twoDaysAheadKey = toPstComparableDateKey(addDaysPstMMDDYYYY(todayPstKey, 2));
 
   let evaluatedCount = 0;
@@ -350,9 +375,33 @@ export async function processDueNoteReminders(): Promise<{
       continue;
     }
 
+    const scheduledTime = normalizeHHMM(note.reminderTime || '09:00');
+    if (currentPstHHMM < scheduledTime) {
+      // Wait until the chosen PST reminder time before sending
+      continue;
+    }
+
     evaluatedCount++;
 
-    if (eligibleRecipients.length === 0) {
+    // Resolve target recipients: explicit list on note -> creator email -> legacy eligible pool
+    const configuredEmails = Array.from(
+      new Set(
+        (note.reminderRecipients || [])
+          .map((e) => String(e || '').trim().toLowerCase())
+          .filter((e) => e.includes('@'))
+      )
+    );
+    const creatorEmail = String(note.createdByEmail || '').trim().toLowerCase();
+    let targetEmails: string[] = [];
+    if (configuredEmails.length > 0) {
+      targetEmails = configuredEmails;
+    } else if (creatorEmail && creatorEmail.includes('@')) {
+      targetEmails = [creatorEmail];
+    } else {
+      targetEmails = eligibleRecipients.map((r) => r.email.toLowerCase().trim());
+    }
+
+    if (targetEmails.length === 0) {
       skippedCount++;
       continue;
     }
@@ -366,8 +415,7 @@ export async function processDueNoteReminders(): Promise<{
     const windowLabel = windowDue === 'two_day_before' ? '2-Day Advance Reminder' : 'Due Today Reminder';
     const formattedDate = formatPstMMDDYYYY(noteDateKey, noteDateKey);
 
-    for (const recipient of eligibleRecipients) {
-      const normalizedEmail = recipient.email.toLowerCase().trim();
+    for (const normalizedEmail of targetEmails) {
       const alreadyLogged = (note.reminderLogs || []).some(
         (l) =>
           l.reminderWindow === windowDue &&
@@ -387,6 +435,7 @@ Title: ${note.title}
 Scope: ${note.scope === 'group' ? 'Group Note' : 'Individual Note'}
 Assigned To: ${targetsLabel}
 Reminder Date: ${formattedDate}
+Reminder Time: ${scheduledTime} PST
 Created By: ${note.createdByName || 'Credentialing Team'}
 
 Details:
